@@ -30,7 +30,7 @@ import tempfile
 import threading
 import time
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 CONFIG_DIR = ".rex-crew"
 CONFIG_FILE = "crew.json"

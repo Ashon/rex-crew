@@ -60,7 +60,7 @@ git -C ~/git/rex-crew pull && ~/git/rex-crew/install.sh
 
 Running relays pick up the new `rex-crew` by themselves, once it compiles
 and runs `version` (see
-[How it works](#how-it-works)). A relay started by a version before that
+[How it works](#how-it-works)). A relay started by a version before 0.3.0
 needs one manual restart: stop it (its pid is in
 `~/.local/state/rex-crew/projects/NAME.relay.log`), and the next `rex-crew
 status` starts a new one.
