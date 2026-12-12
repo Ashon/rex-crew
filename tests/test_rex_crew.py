@@ -732,6 +732,14 @@ class HomeProjectTest(HomeCrewCase):
 
         with mock_attr(rc, "Rex", Down):
             results = rc.send_message(project, "fx", ["leader"], "hi")
+        self.assertEqual(results[0][1], "mailed")  # the mailbox needs no Rex
+        self.assertEqual(rc.read_mail(project)[0]["text"], "hi")
+
+        def unwritable(*a, **k):
+            raise OSError("read-only")
+
+        with mock_attr(rc, "Rex", Down), mock_attr(rc, "mail_message", unwritable):
+            results = rc.send_message(project, "fx", ["leader"], "hi")
         self.assertEqual(results[0][1], "outbox")
         self.assertIn(project.outbox_for("fx"), results[0][2])
         self.assertTrue(project.outbox_for("fx").startswith(far))
@@ -2238,12 +2246,14 @@ class ProcessOutboxTest(TempHomeCase):
         rc.write_outbox(self.project, "alpha", ["leader"], "done")
         delivered = rc.process_outbox(self.rex, self.project, self.world)
         self.assertEqual(delivered, 1)
-        self.assertEqual(self.rex.pastes, [("L", "[from alpha] done")])
-        self.assertEqual(self.rex.keys, [("L", "enter")])
+        self.assertEqual(self.rex.pastes, [])  # into the mailbox, not the prompt
         self.assertEqual(rc.outbox_files(self.project), [])
+        mail = rc.read_mail(self.project)
+        self.assertEqual([(m["seq"], m["from"], m["text"], m["via"]) for m in mail],
+                         [(1, "alpha", "done", "outbox")])
         entries = rc.read_log(self.project)
         self.assertEqual(len(entries), 1)
-        self.assertEqual(entries[0]["status"], "delivered")
+        self.assertEqual((entries[0]["status"], entries[0]["mail"]), ("mailed", 1))
         self.assertEqual(entries[0]["via"], "outbox")
 
     def test_unknown_sender_is_rejected(self):
@@ -2473,12 +2483,12 @@ class StatuslineTextTest(TempHomeCase):
         self.assertIn("alpha ● working", line)
         self.assertIn("bob ! blocked", line)
         self.assertIn("term ▪", line)
-        self.assertTrue(line.endswith("✉ 2 queued"))
+        self.assertTrue(line.endswith(" 2 queued"))
 
     def test_leader_counts_outbox(self):
         self.snap["outbox"] = 1
         line = rc.statusline_text(self.project, "leader", None, False, self.snap)
-        self.assertTrue(line.endswith("✉ 3 queued"))
+        self.assertTrue(line.endswith(" 3 queued"))
 
     def test_member_line(self):
         line = rc.statusline_text(self.project, "alpha", None, False, self.snap)
@@ -2684,7 +2694,7 @@ class ClaudeLinesTest(ClaudeConfigDirCase):
         lines = self.run_line("leader")
         self.assertEqual(len(lines), 2)
         self.assertTrue(lines[0].startswith("◆ demo · leader · repo crew │ alpha ● working"))
-        self.assertTrue(lines[0].endswith("✉ 1 queued"))
+        self.assertTrue(lines[0].endswith(" 1 queued"))
         self.assertEqual(lines[1], "Opus 5.5 · effort high · ctx 36% (144k)")
         self.assertEqual(self.base_calls, [])  # the user's own command doesn't run
 
@@ -3496,6 +3506,452 @@ class CodexLaunchTest(TempHomeCase):
         self.project.slot("bob")["block_id"] = "b2"
         ok, _ = rc.try_deliver(fake, self.project, FakeWorld(["b2"]), "bob", "hi")
         self.assertTrue(ok)  # Claude Code needs no reported state
+
+
+class MailboxTest(TempHomeCase):
+    def setUp(self):
+        TempHomeCase.setUp(self)
+        self.project = self.make_project()
+
+    def cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = rc.main(["-p", self.project.root] + list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_numbered_in_order(self):
+        for i, who in enumerate(["alpha", "bob", "alpha"]):
+            rc.mail_message(self.project, who, " msg %d \n" % i)
+        mail = rc.read_mail(self.project)
+        self.assertEqual([(m["seq"], m["from"], m["text"]) for m in mail],
+                         [(1, "alpha", "msg 0"), (2, "bob", "msg 1"), (3, "alpha", "msg 2")])
+        self.assertEqual(len({m["id"] for m in mail}), 3)
+        self.assertTrue(all(rc.iso_time(m["at"]) for m in mail))
+        self.assertEqual((rc.last_mail_seq(self.project), rc.unread_mail_count(self.project)),
+                         (3, 3))
+        self.assertEqual(oct(os.stat(rc.mail_path(self.project)).st_mode & 0o777), "0o600")
+
+    def test_concurrent_senders_keep_arrival_order(self):
+        senders, each = 8, 25
+        script = ("import importlib.machinery, importlib.util, sys\n"
+                  "l = importlib.machinery.SourceFileLoader('rc', %r)\n"
+                  "sp = importlib.util.spec_from_loader('rc', l)\n"
+                  "rc = importlib.util.module_from_spec(sp); l.exec_module(rc)\n"
+                  "p = rc.Project(%r)\n"
+                  "for i in range(%d):\n"
+                  "    rc.mail_message(p, sys.argv[1], '%%s %%d ' %% (sys.argv[1], i) + 'x' * 3000)\n"
+                  % (os.path.join(ROOT, "bin", "rex-crew"), self.project.root, each))
+        procs = [subprocess.Popen([sys.executable, "-c", script, "s%d" % n], env=os.environ)
+                 for n in range(senders)]
+        self.assertEqual([p.wait(120) for p in procs], [0] * senders)
+        with open(rc.mail_path(self.project), "rb") as f:
+            lines = f.read().split(b"\n")
+        self.assertEqual(lines[-1], b"")
+        mail = [json.loads(l) for l in lines[:-1]]  # every line whole
+        self.assertEqual([m["seq"] for m in mail], list(range(1, senders * each + 1)))
+        for n in range(senders):
+            mine = [int(m["text"].split()[1]) for m in mail if m["from"] == "s%d" % n]
+            self.assertEqual(mine, list(range(each)))  # each sender's order is kept
+        self.assertEqual(rc.last_mail_seq(self.project), senders * each)
+
+    def test_a_line_cut_short_is_skipped(self):
+        rc.mail_message(self.project, "alpha", "one")
+        with open(rc.mail_path(self.project), "a") as f:
+            f.write('{"seq": 2, "from": "bob", "te')  # a crash mid-write
+        self.assertEqual(rc.last_mail_seq(self.project), 1)
+        rc.mail_message(self.project, "bob", "two")
+        self.assertEqual([(m["seq"], m["text"]) for m in rc.read_mail(self.project)],
+                         [(1, "one"), (2, "two")])
+        with mock_attr(rc, "MAIL_TAIL_CHUNK", 7):  # lines longer than a chunk
+            self.assertEqual(rc.last_mail_seq(self.project), 2)
+
+    def test_next_reads_one_at_a_time(self):
+        rc.mail_message(self.project, "alpha", "first\nsecond line")
+        rc.mail_message(self.project, "bob", "other")
+        code, out, _ = self.cli("mail")
+        self.assertEqual(code, 0)
+        self.assertIn("2 unread", out)
+        self.assertIn("#1", out)
+        self.assertIn("alpha: first second line", out)
+        code, out, _ = self.cli("mail", "next")
+        lines = out.splitlines()
+        self.assertTrue(lines[0].startswith("[from alpha] #1 20"), lines[0])
+        self.assertEqual(lines[1:3], ["first", "second line"])
+        self.assertIn("1 more unread", out)
+        self.assertEqual(rc.unread_mail_count(self.project), 1)
+        code, out, _ = self.cli("mail", "next", "--json")
+        data = json.loads(out)
+        self.assertEqual((data["message"]["from"], data["message"]["text"], data["unread"]),
+                         ("bob", "other", 0))
+        code, out, _ = self.cli("mail", "next")
+        self.assertEqual(out.strip(), "no unread mail")
+        self.assertIsNone(json.loads(self.cli("mail", "next", "--json")[1])["message"])
+        self.assertEqual(json.loads(self.cli("mail", "--json")[1]),
+                         {"unread": 0, "messages": []})
+
+    def test_read_by_number_and_history(self):
+        for i in range(4):
+            rc.mail_message(self.project, "alpha", "m%d" % i)
+        code, out, _ = self.cli("mail", "read", "#3")
+        self.assertIn("m2", out)
+        self.assertEqual(rc.mail_state(self.project)["extra"], [3])
+        msg_id = rc.read_mail(self.project)[0]["id"]
+        self.cli("mail", "read", msg_id)
+        st = rc.mail_state(self.project)
+        self.assertEqual((st["upto"], st["extra"]), (1, [3]))
+        self.assertEqual([m["seq"] for m in rc.unread_mail(self.project)], [2, 4])
+        self.assertEqual(rc.unread_mail_count(self.project), 2)
+        self.assertEqual(rc.take_mail(self.project)[0]["seq"], 2)  # oldest unread
+        st = rc.mail_state(self.project)
+        self.assertEqual((st["upto"], st["extra"]), (3, []))
+        history = json.loads(self.cli("mail", "all", "--json")[1])
+        self.assertEqual([(m["seq"], m["read"]) for m in history],
+                         [(1, True), (2, True), (3, True), (4, False)])
+        out = self.cli("mail", "all")[1]
+        self.assertIn("* #4", out)
+        self.assertIn("  #1", out)
+        code, _, err = self.cli("mail", "read", "99")
+        self.assertNotEqual(code, 0)
+        self.assertIn("no message 99", err)
+        code, _, err = self.cli("mail", "read")
+        self.assertNotEqual(code, 0)
+
+    def test_pending_messages_move_to_the_mailbox(self):
+        old = [{"id": "a1", "at": "2026-01-01T00:00:00Z", "from": "alpha", "to": "leader",
+                "text": "[from alpha] old report", "status": "pending", "reason": "busy"},
+               {"id": "a2", "at": "2026-01-01T00:00:01Z", "from": "leader", "to": "bob",
+                "text": "a task", "status": "pending"},
+               {"id": "a3", "at": "2026-01-01T00:00:02Z", "from": "bob", "to": "leader",
+                "text": "[from bob] second", "status": "pending"},
+               {"id": "a4", "at": "2026-01-01T00:00:03Z", "from": "rex-crew", "to": "leader",
+                "text": "/reload-plugins", "status": "pending", "control": True},
+               {"id": "a5", "at": "2026-01-01T00:00:04Z", "from": "alpha", "to": "leader",
+                "text": "[from alpha] long ago", "status": "delivered"}]
+        rc.rewrite_log(self.project, old)
+        rc.flush_pending(FakeRex(), self.project, FakeWorld([]))
+        mail = rc.read_mail(self.project)
+        self.assertEqual([(m["seq"], m["from"], m["text"], m["sent_at"], m["via"]) for m in mail],
+                         [(1, "alpha", "old report", "2026-01-01T00:00:00Z", "migrated"),
+                          (2, "bob", "second", "2026-01-01T00:00:02Z", "migrated")])
+        log = {e["id"]: e for e in rc.read_log(self.project)}
+        self.assertEqual(len(log), 5)  # nothing added, nothing lost
+        self.assertEqual((log["a1"]["status"], log["a1"]["mail"]), ("mailed", 1))
+        self.assertNotIn("reason", log["a1"])
+        self.assertEqual(log["a2"]["status"], "pending")  # tasks to members stay
+        self.assertEqual(log["a4"]["status"], "pending")  # and agent commands
+        self.assertEqual(log["a5"]["status"], "delivered")
+        rc.flush_pending(FakeRex(), self.project, FakeWorld([]))
+        self.assertEqual(len(rc.read_mail(self.project)), 2)  # only once
+
+    def test_a_retry_after_a_crash_files_nothing_twice(self):
+        # Migration: filed, then the log rewrite failed.
+        rc.rewrite_log(self.project, [{"id": "p1", "at": "2026-01-01T00:00:00Z", "from": "alpha",
+                                        "to": "leader", "text": "[from alpha] old",
+                                        "status": "pending"}])
+
+        def crash(*a):
+            raise OSError("crash")
+
+        with mock_attr(rc, "rewrite_log", crash):
+            with self.assertRaises(OSError):
+                rc.migrate_log_to_mail(self.project)
+        self.assertEqual(rc.read_log(self.project)[0]["status"], "pending")
+        rc.migrate_log_to_mail(self.project)
+        self.assertEqual([m["src"] for m in rc.read_mail(self.project)], ["log:p1"])
+        self.assertEqual(rc.read_log(self.project)[0]["status"], "mailed")
+        # Outbox: filed, then the file couldn't be removed.
+        rc.write_outbox(self.project, "alpha", ["leader"], "from the outbox")
+        real_remove = os.remove
+        with mock_attr(os, "remove", crash):
+            with self.assertRaises(OSError):
+                rc.process_outbox(FakeRex(), self.project, FakeWorld([]))
+        self.assertEqual(len(rc.outbox_files(self.project)), 1)
+        with mock_attr(os, "remove", real_remove):
+            rc.process_outbox(FakeRex(), self.project, FakeWorld([]))
+        self.assertEqual(rc.outbox_files(self.project), [])
+        self.assertEqual([m["text"] for m in rc.read_mail(self.project)],
+                         ["old", "from the outbox"])
+        # A send whose log entry can't be written is still one filed message,
+        # not also an outbox copy.
+
+        class Down(object):
+            def __init__(self):
+                raise rc.CrewError("rex unreachable")
+
+        with mock_attr(rc, "log_message", crash), mock_attr(rc, "Rex", Down), \
+                mock_attr(rc, "ensure_relay", lambda *a: False):
+            results = rc.send_message(self.project, "alpha", ["leader"], "logless")
+        self.assertEqual(results[0][1], "mailed")
+        self.assertEqual(rc.outbox_files(self.project), [])
+        self.assertEqual([m["text"] for m in rc.read_mail(self.project)],
+                         ["old", "from the outbox", "logless"])
+
+    def test_source_ids_are_found_only_near_the_end(self):
+        rc.mail_message(self.project, "alpha", "x", src="outbox:a")
+        self.assertEqual(rc.mail_message(self.project, "alpha", "x", src="outbox:a")["seq"], 1)
+        with mock_attr(rc, "MAIL_SRC_SCAN", 10):  # long gone: not looked for
+            self.assertEqual(rc.mail_message(self.project, "alpha", "x", src="outbox:a")["seq"],
+                             2)
+        self.assertEqual(rc.mail_message(self.project, "alpha", "y")["seq"], 3)  # no src: always
+
+    def test_relay_files_older_pending_reports_before_the_outbox(self):
+        rc.rewrite_log(self.project, [{"id": "p1", "at": "2026-01-01T00:00:00Z", "from": "bob",
+                                        "to": "leader", "text": "[from bob] earlier",
+                                        "status": "pending"}])
+        rc.write_outbox(self.project, "alpha", ["leader"], "later")
+        os.makedirs(os.path.join(rc.state_home(), "projects"), exist_ok=True)
+        rex = FakeRex({"state": "working"})
+        rex.bin = "rex"
+        with mock_attr(rc, "Rex", lambda: rex), mock_attr(rc, "World", lambda r: FakeWorld([])), \
+                mock_attr(rc, "sync_sessions", lambda *a: False), \
+                mock_attr(rc, "project_window", lambda *a: None):
+            code, _, err = self.cli("relay", "--once")
+        self.assertEqual(code, 0, err)
+        self.assertEqual([(m["seq"], m["text"]) for m in rc.read_mail(self.project)],
+                         [(1, "earlier"), (2, "later")])
+
+    def test_status_shows_an_agent_without_state(self):
+        project = self.project
+        project.state["leader"] = {"block_id": "L"}
+        project.save_state()
+        rows = rc.member_rows(FakeRex(None), project, FakeWorld(["L"]))
+        self.assertIs(rows[0]["state_reported"], False)
+        rows = rc.member_rows(FakeRex({"state": "idle"}), project, FakeWorld(["L"]))
+        self.assertIs(rows[0]["state_reported"], True)
+        self.assertIsNone(rows[1]["state_reported"])  # no pane
+
+    def test_status_line_and_status_count_unread(self):
+        rc.mail_message(self.project, "alpha", "x")
+        rc.mail_message(self.project, "bob", "y")
+        snap = {"members": [{"name": "leader", "state": "idle"}]}
+        line = "".join(t for t, _ in rc.statusline_variants(self.project, "leader", snap)[0])
+        self.assertIn("✉ 2 unread", line)
+        rc.take_mail(self.project)
+        line = "".join(t for t, _ in rc.statusline_variants(self.project, "leader", snap)[0])
+        self.assertIn("✉ 1 unread", line)
+        rc.take_mail(self.project)
+        line = "".join(t for t, _ in rc.statusline_variants(self.project, "leader", snap)[0])
+        self.assertNotIn("✉", line)
+
+    def test_log_shows_the_mail_number(self):
+        rc.mail_message(self.project, "alpha", "x")
+        out = self.cli("log")[1]
+        self.assertIn("alpha -> leader: x  [mail #1]", out)
+
+
+class MailNoticeTest(TempHomeCase):
+    def setUp(self):
+        TempHomeCase.setUp(self)
+        self.project = self.make_project()
+        self.project.state["leader"] = {"block_id": "L"}
+        self.rex = FakeRex({"state": "idle"})
+        self.world = FakeWorld(["L"])
+        self.clock = [1700000000.0]
+        self.addCleanup(setattr, rc.time, "time", rc.time.time)
+        self.addCleanup(setattr, rc.time, "sleep", rc.time.sleep)
+        rc.time.time = lambda: self.clock[0]
+        rc.time.sleep = lambda s: None
+
+    def state(self, state, at=None):
+        self.rex._state = {"state": state, "at": at}
+
+    def notify(self):
+        before = len(self.rex.pastes)
+        typed = rc.notify_leader(self.rex, self.project, self.world)
+        self.assertEqual(typed, len(self.rex.pastes) > before)
+        return self.rex.pastes[-1][1] if typed else None
+
+    def mail(self, who="alpha"):
+        self.clock[0] += 1
+        rc.mail_message(self.project, who, "report")
+
+    def test_nothing_without_mail(self):
+        self.assertIsNone(self.notify())
+
+    def test_one_notice_for_an_idle_leader(self):
+        self.mail("alpha")
+        self.mail("bob")
+        self.mail("alpha")
+        text = self.notify()
+        self.assertEqual(text, "[mail] 3 new from alpha, bob: run `%s mail next`"
+                         % self.project.cli())
+        self.assertEqual(self.rex.keys[-1], ("L", "enter"))
+        self.assertIsNone(self.notify())  # not again while nothing changed
+
+    def test_never_into_a_busy_blocked_or_failed_leader(self):
+        self.mail()
+        for st in ("working", "blocked", "error"):
+            self.state(st)
+            self.assertIsNone(self.notify())
+        self.state("done")
+        self.assertIsNotNone(self.notify())
+
+    def test_a_leader_that_reports_no_state(self):
+        self.mail()
+        self.rex._state = None  # a custom agent: same rules, no state needed
+        self.assertIsNotNone(self.notify())
+        self.mail()
+        self.assertIsNone(self.notify())  # one per batch still
+        self.clock[0] += 120
+        self.assertTrue(self.notify().startswith("[mail] 2 new"))  # repeated after a while
+
+    def test_an_agent_that_always_reports_isnt_ready_without_state(self):
+        self.project.config["leader"] = {"agent": "codex"}  # status_required
+        self.mail()
+        self.rex._state = None
+        self.assertIsNone(self.notify())
+        self.state("idle")
+        self.assertIsNotNone(self.notify())
+
+    def notices_over(self, seconds, step=10):
+        count = 0
+        for _ in range(seconds // step):
+            self.clock[0] += step
+            count += self.notify() is not None
+        return count
+
+    def test_a_notice_seen_but_not_acted_on_is_repeated_with_backoff(self):
+        self.mail()
+        self.assertIsNotNone(self.notify())
+        self.state("working")
+        self.notify()  # the leader took it...
+        self.state("idle")  # ...and let it be
+        self.clock[0] += 110
+        self.assertIsNone(self.notify())
+        self.clock[0] += 10  # 2 minutes
+        self.assertIsNotNone(self.notify())
+        self.assertEqual(rc.mail_state(self.project)["notice"]["repeats"], 1)
+        self.clock[0] += 290
+        self.assertIsNone(self.notify())
+        self.clock[0] += 10  # 5 more minutes
+        self.assertIsNotNone(self.notify())
+        self.clock[0] += 590
+        self.assertIsNone(self.notify())
+        self.clock[0] += 10  # 10 more
+        self.assertIsNotNone(self.notify())
+        self.assertEqual(self.notices_over(3600), 6)  # then every 10 minutes: no storm
+
+    def test_a_swallowed_notice_is_repeated_too(self):
+        self.mail()
+        self.assertIsNotNone(self.notify())  # the state never changes after it
+        # Repeats at 2, 7, 17, 27, 37, 47 and 57 minutes.
+        self.assertEqual(self.notices_over(3600), 7)
+
+    def test_reading_resets_the_backoff(self):
+        self.mail()
+        self.mail()
+        self.notify()
+        self.clock[0] += 120
+        self.assertIsNotNone(self.notify())  # a repeat
+        rc.take_mail(self.project)
+        self.assertIsNotNone(self.notify())  # it read one: at once
+        self.assertEqual(rc.mail_state(self.project)["notice"]["repeats"], 0)
+        self.clock[0] += 119
+        self.assertIsNone(self.notify())
+        self.clock[0] += 1
+        self.assertIsNotNone(self.notify())
+
+    def test_not_while_the_count_only_grows(self):
+        self.mail()
+        self.assertIsNotNone(self.notify())
+        self.mail()  # arrives before the leader's turn started: same batch
+        self.assertIsNone(self.notify())
+        self.state("working")  # the leader takes the notice...
+        self.mail()
+        self.assertIsNone(self.notify())  # ...and is busy
+        self.state("idle")  # its turn ended without reading anything
+        text = self.notify()  # new mail since a notice it has seen
+        self.assertTrue(text.startswith("[mail] 3 new"), text)
+
+    def test_again_after_the_leader_read_something(self):
+        self.mail()
+        self.mail()
+        self.assertIsNotNone(self.notify())
+        rc.take_mail(self.project)  # it read one and ended its turn
+        self.assertTrue(self.notify().startswith("[mail] 1 new"))
+        self.assertIsNone(self.notify())
+
+    def test_seen_and_no_new_mail_means_no_repeat(self):
+        self.mail()
+        self.assertIsNotNone(self.notify())
+        self.state("working")
+        self.assertIsNone(self.notify())
+        self.state("idle")
+        self.assertIsNone(self.notify())  # it chose not to read it; the count shows it
+
+    def test_seen_from_the_state_record_time(self):
+        self.mail()
+        self.assertIsNotNone(self.notify())
+        self.mail()
+        later = datetime.datetime.fromtimestamp(self.clock[0] + 5, datetime.timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%S.123456789Z")
+        self.state("idle", at=later)  # a turn came and went between two looks
+        self.assertIsNotNone(self.notify())
+
+    def test_unread_mail_from_before_is_not_seen_by_old_record_time(self):
+        self.mail()
+        self.assertIsNotNone(self.notify())
+        self.mail()
+        self.state("idle", at="2020-01-01T00:00:00Z")
+        self.assertIsNone(self.notify())
+
+    def test_not_into_a_dead_pane_or_a_shell(self):
+        self.mail()
+        self.assertIsNone(rc.notify_leader(self.rex, self.project, FakeWorld([])) or None)
+        world = FakeWorld(["L"])
+        world.proc = lambda b: {"foreground": {"argv0": "zsh", "name": "zsh"}}
+        self.assertFalse(rc.notify_leader(self.rex, self.project, world))
+        self.assertEqual(self.rex.pastes, [])
+
+    def test_iso_time(self):
+        self.assertEqual(rc.iso_time("1970-01-01T00:00:10Z"), 10.0)
+        self.assertAlmostEqual(rc.iso_time("1970-01-01T00:00:10.5Z"), 10.5)
+        self.assertEqual(rc.iso_time("1970-01-01T01:00:10+01:00"), 10.0)
+        self.assertIsNone(rc.iso_time("yesterday"))
+
+    def test_a_failing_notice_is_only_a_warning(self):
+        rex = self.rex
+
+        def broken(*a):
+            raise OSError("disk full")
+
+        with mock_attr(rc, "Rex", lambda: rex), mock_attr(rc, "World", lambda r: self.world), \
+                mock_attr(rc, "ensure_relay", lambda *a: False), \
+                mock_attr(rc, "notify_leader", broken):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                results = rc.send_message(self.project, "alpha", ["leader"], "done")
+        self.assertEqual(results, [("leader", "mailed", "#1")])
+        self.assertIn("warning: the leader wasn't told about its mail yet (disk full)",
+                      err.getvalue())
+
+    def test_report_files_it_and_tells_an_idle_leader(self):
+        self.project.state["crew"]["alpha"] = {"block_id": "A"}
+        self.project.save_state()
+        rex = self.rex
+        with mock_attr(rc, "Rex", lambda: rex), mock_attr(rc, "World", lambda r: self.world), \
+                mock_attr(rc, "ensure_relay", lambda *a: False):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = rc.main(["-p", self.project.root, "report", "--from", "alpha", "done"])
+        self.assertEqual(code, 0)
+        self.assertIn("delivered to leader (mailbox #1", out.getvalue())
+        self.assertEqual(rc.read_mail(self.project)[0]["text"], "done")
+        self.assertEqual(rex.pastes, [("L", "[mail] 1 new from alpha: run `%s mail next`"
+                                       % self.project.cli())])
+        self.assertNotIn("[from alpha]", "".join(t for _, t in rex.pastes))
+
+
+class LeaderBriefMailTest(TempHomeCase):
+    def test_brief_says_how_to_read_mail(self):
+        project = self.make_project()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc.main(["-p", project.root, "brief", "leader"])
+        text = out.getvalue()
+        self.assertIn("mail next", text)
+        self.assertIn("one message at a time", text)
+        self.assertNotIn("report back by typing into your prompt", text)
 
 
 class FakeRexCli(object):

@@ -388,7 +388,7 @@ class Rex:
             roots = [r for r in records if not r.get("id")]
             rec = latest(roots or records)
         return {"state": rec.get("state"), "msg": rec.get("msg") or rec.get("title"),
-                "app": rec.get("app")}
+                "app": rec.get("app"), "at": rec.get("updated_at")}
 
     def resume_command(self, block):
         data = self.block_call(block, "program_resume_records") or {}
@@ -1559,7 +1559,7 @@ def deliver_control(rex, project, world, target, text):
 
 def flush_pending(rex, project, world):
     """Retry messages that could not be delivered earlier, oldest first."""
-    entries = read_log(project)
+    entries = migrate_log_to_mail(project)
     pending = [e for e in entries if e.get("status") == "pending"]
     if not pending:
         return 0
@@ -1653,6 +1653,12 @@ def process_outbox(rex, project, world):
             problem = "empty or unreadable message"
         elif sender != "leader" and not project.member(sender or ""):
             problem = "unknown sender %r" % sender
+        elif target == "leader":
+            mail_message(project, sender, text, sent_at=msg.get("at"), via="outbox",
+                         src="outbox:%s" % (msg.get("id") or os.path.basename(path)))
+            os.remove(path)
+            delivered += 1
+            continue
         elif target_agent(project, target or "") is None:
             problem = "unknown recipient %r" % target
         elif is_plain_shell(project, target):
@@ -1678,25 +1684,51 @@ def process_outbox(rex, project, world):
 
 def send_message(project, sender, targets, text, force=False):
     """Deliver now if Rex is reachable; otherwise queue in the project outbox.
+    A message to the leader goes to its mailbox instead (see mail_message).
 
     Returns (target, status, reason) tuples, where status is "delivered",
-    "pending" (kept in the log and retried) or "outbox".
+    "mailed" (reason: its mailbox number), "pending" (kept in the log and
+    retried) or "outbox".
     """
+    results = {}
+    direct = [t for t in targets if t != "leader"]
+    if "leader" in targets:
+        try:
+            # Under the project lock, like every change to the message log;
+            # reports an older rex-crew left pending go in first, as they came first.
+            with project.lock():
+                migrate_log_to_mail(project)
+                msg = mail_message(project, sender, text, src="send:" + secrets.token_hex(6))
+            results["leader"] = ("leader", "mailed", "#%d" % msg["seq"])
+        except OSError:
+            # Nothing was filed (mail_message raises only then): the state
+            # folder isn't writable here, so the outbox takes it.
+            direct.append("leader")
     try:
         rex = Rex()
         world = World(rex)
     except CrewError as e:
-        try:
-            write_outbox(project, sender, targets, text)
-        except OSError as oe:
-            raise CrewError("Rex is out of reach (%s) and %s is not writable (%s)"
-                            % (e, project.outbox_for(sender), oe))
-        return [(t, "outbox", "Rex is out of reach from here; the project's relay delivers "
-                 "it from %s" % project.outbox_for(sender)) for t in targets]
-    results = []
+        if direct:
+            try:
+                write_outbox(project, sender, direct, text)
+            except OSError as oe:
+                raise CrewError("Rex is out of reach (%s) and %s is not writable (%s)"
+                                % (e, project.outbox_for(sender), oe))
+        for t in direct:
+            results[t] = (t, "outbox", "Rex is out of reach from here; the project's relay "
+                          "delivers it from %s" % project.outbox_for(sender))
+        if results.get("leader", ("", ""))[1] == "mailed":
+            ensure_relay(project)  # it tells the leader
+        return [results[t] for t in targets]
     with project.lock():
         flush_pending(rex, project, world)
-        for target in targets:
+        for target in direct:
+            if target == "leader":  # the mailbox wasn't writable
+                write_outbox(project, sender, [target], text)
+                results[target] = (target, "outbox", "the leader's mailbox isn't writable "
+                                   "from here; the relay files it from %s"
+                                   % project.outbox_for(sender))
+                continue
             body = format_message(project, sender, target, text)
             ok, reason = try_deliver(rex, project, world, target, body, force=force)
             entry = {"id": secrets.token_hex(4), "at": now_iso(), "from": sender,
@@ -1705,9 +1737,376 @@ def send_message(project, sender, targets, text, force=False):
             if reason:
                 entry["reason"] = reason
             log_message(project, entry)
-            results.append((target, entry["status"], reason))
+            results[target] = (target, entry["status"], reason)
+        if results.get("leader", ("", ""))[1] == "mailed":
+            try:
+                notify_leader(rex, project, world)
+            except (CrewError, OSError) as e:
+                # It is filed; a failure here must not look like a failed
+                # send (a retry would file it twice). The relay tries again.
+                print("rex-crew: warning: the leader wasn't told about its mail yet (%s); "
+                      "the relay tries again" % e, file=sys.stderr)
     ensure_relay(project)
-    return results
+    return [results[t] for t in targets]
+
+
+# ---------------------------------------------------------------------------
+# The leader's mailbox
+#
+# Messages to the leader (reports, `send leader`, outbox messages) are not
+# typed into its prompt: they could land out of order or in the middle of its
+# turn. They are kept, in order of arrival, in the project's mailbox
+# (state_home/projects/NAME.mail.jsonl, one JSON line per message, numbered
+# under the mailbox lock). When the leader is idle with unread mail, the relay
+# types one line, "[mail] 3 new from dev, reviewer: run `rex-crew mail next`",
+# and the leader reads them one at a time with `rex-crew mail next`.
+#
+# Notices: one per batch. After a notice, another one comes when the leader
+# has read something since, or when new mail arrived and the leader has already
+# seen the last notice (its turn started after it). If it read nothing, the
+# same notice comes again after 2, 5, then every 10 minutes (a notice it saw
+# but let be, or one that got lost). Never while the leader is busy, blocked
+# or failed; a leader agent that reports no state gets them when idle or not.
+
+MAIL_TAIL_CHUNK = 8192
+MAIL_SRC_SCAN = 1 << 20    # bytes from the end searched for a message's source id
+
+
+def mail_path(project):
+    return os.path.join(state_home(), "projects", project.name + ".mail.jsonl")
+
+
+def mail_state_path(project):
+    return os.path.join(state_home(), "projects", project.name + ".mail.json")
+
+
+@contextlib.contextmanager
+def mail_lock(project):
+    """The mailbox's own lock. Taken alone or inside project.lock(), never
+    the other way around."""
+    path = os.path.join(state_home(), "projects", project.name + ".mail.lock")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def parse_mail_line(line):
+    try:
+        msg = json.loads(line.decode("utf-8") if isinstance(line, bytes) else line)
+        int(msg["seq"])
+        return msg
+    except (ValueError, KeyError, TypeError, AttributeError, UnicodeDecodeError):
+        return None  # a line cut short by a crash
+
+
+def last_mail_seq(project):
+    """The number of the newest message, 0 for an empty mailbox. Reads the
+    file from its end."""
+    try:
+        f = open(mail_path(project), "rb")
+    except FileNotFoundError:
+        return 0
+    with f:
+        f.seek(0, os.SEEK_END)
+        pos = f.tell()
+        buf = b""
+        while pos > 0:
+            step = min(MAIL_TAIL_CHUNK, pos)
+            pos -= step
+            f.seek(pos)
+            buf = f.read(step) + buf
+            lines = buf.split(b"\n")
+            for line in reversed(lines if pos == 0 else lines[1:]):
+                msg = parse_mail_line(line) if line.strip() else None
+                if msg:
+                    return int(msg["seq"])
+            buf = lines[0] if pos else b""  # complete lines were unreadable: go further back
+    return 0
+
+
+def mail_with_src(project, src):
+    """The message filed from source src, looking back MAIL_SRC_SCAN bytes from
+    the end of the mailbox: a retry after a crash comes soon after the first
+    try, so the first one is near the end."""
+    try:
+        f = open(mail_path(project), "rb")
+    except FileNotFoundError:
+        return None
+    with f:
+        f.seek(0, os.SEEK_END)
+        size = f.tell()
+        start = max(0, size - MAIL_SRC_SCAN)
+        f.seek(start)
+        lines = f.read().split(b"\n")
+    if start:
+        lines = lines[1:]  # cut in the middle
+    needle = json.dumps(src).encode("utf-8")
+    for line in reversed(lines):
+        if needle in line:
+            msg = parse_mail_line(line)
+            if msg and msg.get("src") == src:
+                return msg
+    return None
+
+
+def mail_message(project, sender, text, sent_at=None, via=None, src=None):
+    """File a message in the leader's mailbox and log it. Returns its record.
+    Callers hold project.lock() (the log is rewritten under it); the mailbox
+    lock orders the numbers.
+
+    src names where the message came from (a log entry, an outbox file, a
+    send). A message whose src is already in the mailbox isn't filed again:
+    a crash after filing but before the source was marked done (the log
+    rewritten, the outbox file removed) must not make a second copy. Only a
+    failure to file raises OSError; a failure to log is left at that."""
+    path = mail_path(project)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with mail_lock(project):
+        if src:
+            done = mail_with_src(project, src)
+            if done:
+                return done
+        msg = {"seq": last_mail_seq(project) + 1, "id": secrets.token_hex(4), "at": now_iso(),
+               "from": sender, "text": text.strip()}
+        if src:
+            msg["src"] = src
+        if sent_at and sent_at != msg["at"]:
+            msg["sent_at"] = sent_at
+        if via:
+            msg["via"] = via
+        data = (json.dumps(msg, ensure_ascii=False) + "\n").encode("utf-8")
+        fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            size = os.fstat(fd).st_size
+            if size and os.pread(fd, 1, size - 1) != b"\n":
+                data = b"\n" + data  # don't glue onto a line cut short
+            while data:
+                data = data[os.write(fd, data):]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    entry = {"id": msg["id"], "at": msg["at"], "from": sender, "to": "leader",
+             "text": msg["text"], "status": "mailed", "mail": msg["seq"]}
+    if via:
+        entry["via"] = via
+    if via != "migrated":  # the old entry itself becomes "mailed"
+        try:
+            log_message(project, entry)
+        except OSError:
+            pass  # the mailbox has it; the log is only the record
+    return msg
+
+
+def read_mail(project):
+    """Every message in the mailbox, oldest first."""
+    found = []
+    try:
+        with open(mail_path(project), "rb") as f:
+            for line in f:
+                msg = parse_mail_line(line) if line.strip() else None
+                if msg:
+                    found.append(msg)
+    except FileNotFoundError:
+        pass
+    found.sort(key=lambda m: int(m["seq"]))
+    return found
+
+
+def mail_state(project):
+    """What the leader has read, and the last notice."""
+    try:
+        st = read_json(mail_state_path(project), {}) or {}
+    except CrewError:
+        st = {}
+    return st if isinstance(st, dict) else {}
+
+
+def mail_is_read(st, seq):
+    return seq <= int(st.get("upto") or 0) or seq in (st.get("extra") or [])
+
+
+def mark_mail_read(st, seq):
+    upto = int(st.get("upto") or 0)
+    extra = set(st.get("extra") or [])
+    extra.add(seq)
+    while upto + 1 in extra:
+        upto += 1
+        extra.discard(upto)
+    st["upto"] = upto
+    st["extra"] = sorted(e for e in extra if e > upto)
+    st["reads"] = int(st.get("reads") or 0) + 1
+
+
+def unread_mail(project, st=None):
+    st = mail_state(project) if st is None else st
+    return [m for m in read_mail(project) if not mail_is_read(st, int(m["seq"]))]
+
+
+def unread_mail_count(project):
+    """Unread messages, without reading the whole mailbox (for the status line)."""
+    st = mail_state(project)
+    last = last_mail_seq(project)
+    upto = min(int(st.get("upto") or 0), last)
+    return max(0, last - upto - sum(1 for e in st.get("extra") or [] if upto < e <= last))
+
+
+def take_mail(project, ident=None):
+    """The oldest unread message (or the one numbered or with the id ident),
+    marked read. Returns (message or None, unread left)."""
+    with mail_lock(project):
+        st = mail_state(project)
+        msgs = read_mail(project)
+        if ident is None:
+            pick = next((m for m in msgs if not mail_is_read(st, int(m["seq"]))), None)
+        else:
+            key = str(ident).lstrip("#")
+            pick = next((m for m in msgs if str(m["seq"]) == key or m.get("id") == key), None)
+            if pick is None:
+                raise CrewError("no message %s in the mailbox (`rex-crew mail all` lists them)"
+                                % ident)
+        if pick is not None and not mail_is_read(st, int(pick["seq"])):
+            mark_mail_read(st, int(pick["seq"]))
+            write_json(mail_state_path(project), st)
+        left = sum(1 for m in msgs if not mail_is_read(st, int(m["seq"])))
+    return pick, left
+
+
+def strip_from(sender, text):
+    prefix = "[from %s] " % sender
+    return text[len(prefix):] if text.startswith(prefix) else text
+
+
+def migrate_pending_to_mail(project, entries):
+    """Messages an older rex-crew left pending for the leader go to the
+    mailbox. Changes entries in place; True if any moved."""
+    moved = False
+    for e in entries:
+        if e.get("status") == "pending" and e.get("to") == "leader" and not e.get("control"):
+            src = "log:" + (e.get("id") or hashlib.sha1(json.dumps(
+                [e.get("at"), e.get("from"), e.get("text")]).encode("utf-8")).hexdigest()[:12])
+            msg = mail_message(project, e.get("from") or "?", strip_from(e.get("from"),
+                               e.get("text") or ""), sent_at=e.get("at"), via="migrated",
+                               src=src)
+            e.update({"status": "mailed", "mail": msg["seq"], "mailed_at": msg["at"]})
+            e.pop("reason", None)
+            moved = True
+    return moved
+
+
+def migrate_log_to_mail(project):
+    """migrate_pending_to_mail on the message log; returns its entries. Run
+    it under project.lock()."""
+    entries = read_log(project)
+    if migrate_pending_to_mail(project, entries):
+        rewrite_log(project, entries)
+    return entries
+
+
+def mail_notice(project, unread):
+    senders = []
+    for m in unread:
+        if m.get("from") not in senders:
+            senders.append(m.get("from"))
+    return "[mail] %d new from %s: run `%s mail next`" % (
+        len(unread), ", ".join(str(s) for s in senders), project.cli())
+
+
+def iso_time(text):
+    """Seconds since the epoch for an ISO time with any fraction, or None."""
+    m = re.match(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?(Z|[+-]\d\d:?\d\d)?$",
+                 str(text or ""))
+    if not m:
+        return None
+    base = datetime.datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S")
+    zone = m.group(3) or "Z"
+    offset = 0
+    if zone != "Z":
+        sign = 1 if zone[0] == "+" else -1
+        digits = zone[1:].replace(":", "")
+        offset = sign * (int(digits[:2]) * 3600 + int(digits[2:]) * 60)
+    secs = (base - datetime.datetime(1970, 1, 1)).total_seconds() - offset
+    return secs + (float(m.group(2)) if m.group(2) else 0.0)
+
+
+def leader_saw_notice(notice, st):
+    """Whether the leader's turn started after the notice: it is busy now,
+    or its state changed since the notice was typed."""
+    if notice.get("seen"):
+        return True
+    if (st or {}).get("state") not in ("idle", "done", None):
+        return True
+    at = iso_time((st or {}).get("at"))
+    return at is not None and at > float(notice.get("time") or 0)
+
+
+MAIL_NOTICE_BACKOFF = (120, 300, 600)  # seconds before a notice is repeated: the
+                                       # 1st, 2nd and every later time
+
+
+def notice_backoff(repeats):
+    return MAIL_NOTICE_BACKOFF[min(repeats, len(MAIL_NOTICE_BACKOFF) - 1)]
+
+
+def notify_leader(rex, project, world):
+    """Type a mail notice into the leader's prompt when the rules allow it.
+    Returns True if one was typed. Run it under project.lock()."""
+    if unread_mail_count(project) == 0 or is_plain_shell(project, "leader"):
+        return False
+    slot = project.slot("leader")
+    block = slot.get("block_id")
+    if not world.alive(block):
+        return False
+    proc = world.proc(block)
+    if proc is None or is_shell_process(proc):
+        return False
+    st = rex.program_state(block, slot.get("session"))
+    state = (st or {}).get("state")
+    agent = project.leader_cfg()["agent"]
+    with mail_lock(project):
+        ms = mail_state(project)
+        notice = ms.get("notice")
+        if notice and not notice.get("seen") and leader_saw_notice(notice, st):
+            notice["seen"] = True
+            write_json(mail_state_path(project), ms)
+        if state is None:
+            # An agent that reports no state at all gets notices too, by the
+            # same rules; one that always reports (status_required) isn't ready.
+            if project.preset(agent).get("status_required"):
+                return False
+        elif state not in ("idle", "done"):
+            return False  # never into a busy, blocked or failed leader
+        unread = unread_mail(project, ms)
+        if not unread:
+            return False
+        repeats = 0
+        if notice:
+            read_since = int(ms.get("reads") or 0) > int(notice.get("reads") or 0)
+            new_since = int(unread[-1]["seq"]) > int(notice.get("seq") or 0)
+            if read_since or (new_since and notice.get("seen")):
+                pass
+            elif time.time() - float(notice.get("time") or 0) >= notice_backoff(
+                    int(notice.get("repeats") or 0)):
+                # Seen but not acted on, or swallowed (no turn followed it), and
+                # nothing read since: say it again, less and less often.
+                repeats = int(notice.get("repeats") or 0) + 1
+            else:
+                return False
+        reads = int(ms.get("reads") or 0)
+    started = time.time()
+    rex.paste(block, mail_notice(project, unread))
+    time.sleep(float(project.preset(agent).get("submit_delay", 0.5)))
+    rex.key(block, "enter")
+    with mail_lock(project):
+        ms = mail_state(project)
+        ms["notice"] = {"at": now_iso(), "time": started, "seq": int(unread[-1]["seq"]),
+                        "count": len(unread), "reads": reads, "seen": False,
+                        "repeats": repeats}
+        write_json(mail_state_path(project), ms)
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -1870,8 +2269,10 @@ def cmd_relay(args):
                 project = reload_project(project)
                 with project.lock():
                     world = World(rex)
+                    migrate_log_to_mail(project)  # older reports first, then the outbox
                     process_outbox(rex, project, world)
                     flush_pending(rex, project, world)
+                    notify_leader(rex, project, world)
                     if now - last_sync >= 10:
                         last_sync = now
                         if sync_sessions(rex, project, world):
@@ -1943,6 +2344,7 @@ def write_snapshot(project, rows, window_id):
     write_json(snapshot_path(project), {
         "at": now_iso(), "time": time.time(), "window_id": window_id,
         "outbox": len(outbox_files(project)),
+        "mail": unread_mail_count(project),
         "members": [{"name": r["name"], "agent": r["agent"], "state": row_state(r),
                      "msg": r["msg"], "pending": r["pending"]} for r in rows],
     })
@@ -1983,7 +2385,13 @@ def statusline_variants(project, name, snap):
         kind = (" · %s crew" % project_kind(project), "2")
         pending = sum(int(m.get("pending") or 0) for m in members.values())
         pending += int((snap or {}).get("outbox") or 0)
-        tail = [sep, ("✉ %d queued" % pending, "33")] if pending else []
+        try:
+            mail = unread_mail_count(project)  # read now: it changes between snapshots
+        except OSError:
+            mail = int((snap or {}).get("mail") or 0)
+        tail = [sep, ("✉ %d unread" % mail, "1;33")] if mail else []
+        if pending:
+            tail += [sep if not tail else (" · ", "2"), ("%d queued" % pending, "33")]
         if not snap:
             tail = [sep, ("crew status starting…", "2")]
         head = [("◆ %s" % project.name, "1"), (" · leader", None)]
@@ -3341,6 +3749,7 @@ def member_rows(rex, project, world):
         row = {"name": m["name"], "agent": m["agent"], "role": m.get("role", ""),
                "block_id": block, "pane": "open" if world.alive(block) else "missing",
                "running": False, "state": None, "msg": None, "session": slot.get("session"),
+               "state_reported": None,
                "pending": sum(1 for e in pending if e["to"] == m["name"])}
         if world.alive(block):
             proc = world.proc(block)
@@ -3350,6 +3759,8 @@ def member_rows(rex, project, world):
             if plain and proc is not None and is_shell_process(proc):
                 row["state"] = "shell"
             st = None if plain else rex.program_state(block, slot.get("session"))
+            if not plain and row["running"]:
+                row["state_reported"] = bool(st and st.get("state"))
             if st:
                 row["state"], row["msg"] = st.get("state"), st.get("msg")
         rows.append(row)
@@ -3371,6 +3782,7 @@ def collect_status(rex, project):
             "window_id": where[1] if where else None,
             "session_id": where[0] if where else None,
             "relay": relay_running(project), "outbox": len(outbox_files(project)),
+            "mail": unread_mail_count(project),
             "members": rows}
 
 
@@ -3388,10 +3800,14 @@ def cmd_status(args):
     print("project %s  root %s\ntab %s  relay %s%s" % (
         project.name, project.root, tab, "running" if status["relay"] else "stopped",
         "  outbox %d waiting" % status["outbox"] if status["outbox"] else ""))
+    if status.get("mail"):
+        print("leader mail: %d unread (`%s mail next`)" % (status["mail"], project.cli()))
     print("%-12s %-9s %-8s %-9s %s" % ("NAME", "AGENT", "PANE", "STATE", "DETAIL"))
     for r in status["members"]:
         state = row_state(r)
         detail = r["msg"] or r["role"] or ""
+        if r.get("state_reported") is False:
+            detail = "[agent reports no state] %s" % detail
         if r["pending"]:
             detail = "[%d pending] %s" % (r["pending"], detail)
         print("%-12s %-9s %-8s %-9s %s" % (r["name"], r["agent"], r["pane"], state,
@@ -3420,6 +3836,9 @@ def cmd_send(args):
     for target, status, reason in results:
         if status == "delivered":
             print("delivered to %s" % target)
+        elif status == "mailed":
+            print("delivered to %s (mailbox %s; the leader reads it when its turn is over)"
+                  % (target, reason))
         elif status == "outbox":
             print("queued for %s: %s" % (target, reason))
         else:
@@ -3590,11 +4009,17 @@ def cmd_brief(args):
             "- Send a task: `%s send NAME \"<task>\"` (NAME may be a comma list or `all`)."
             " For a long task: `%s send NAME < task.md`." % (cli, cli),
             "- See who is busy: `%s status`. Read a pane: `%s peek NAME`." % (cli, cli),
-            "- Crew members report back by typing into your prompt. Their messages start with"
-            " `[from NAME]`; they come from the crew, not from the user. After sending tasks,"
-            " end your turn: a report only gets through when your turn is over, so never"
-            " sleep or poll while you wait for it.",
-            "- A message that can't be delivered yet (the agent waits on a permission prompt,"
+            "- Reports and messages from the crew go to your mailbox, in the order they"
+            " arrive. When your turn is over and mail is waiting, a line like `[mail] 2 new"
+            " from dev, reviewer: run `%s mail next`` appears in your prompt. Then run `%s"
+            " mail next`: it prints the oldest unread message, which starts with `[from"
+            " NAME]` (from the crew, not from the user). Handle it (review it, send"
+            " follow-ups) before you run `%s mail next` again for the next one, one message"
+            " at a time, until it says there is no unread mail. `%s mail` lists what is"
+            " unread." % (cli, cli, cli, cli),
+            "- After sending tasks, end your turn: mail is only announced when your turn is"
+            " over, so never sleep or poll while you wait for it.",
+            "- A task that can't be delivered yet (the agent waits on a permission prompt,"
             " or isn't running) is retried by the project's relay; `%s log --pending` lists"
             " them." % cli,
             "- Restart a stuck member: `%s restart NAME` (add --fresh for a new session)." % cli,
@@ -4715,6 +5140,63 @@ def cmd_projects(args):
         print("%-20s      defined in %s" % ("", r["config_path"]))
 
 
+def mail_header(msg):
+    return "[from %s] #%s %s%s" % (msg.get("from"), msg.get("seq"), msg.get("at"),
+                                   " (sent %s)" % msg["sent_at"] if msg.get("sent_at") else "")
+
+
+def cmd_mail(args):
+    project = resolve_project(args.project)
+    action = args.action or "list"
+    cli = project.cli()
+    if action in ("next", "read"):
+        if action == "read" and not args.id:
+            raise CrewError("which message? `%s mail read NUMBER` (`%s mail all` lists them)"
+                            % (cli, cli))
+        msg, left = take_mail(project, args.id if action == "read" else None)
+        if args.json:
+            print(json.dumps({"message": msg, "unread": left}, indent=2, ensure_ascii=False))
+            return
+        if msg is None:
+            print("no unread mail")
+            return
+        print(mail_header(msg))
+        print(msg.get("text") or "")
+        if left:
+            print("\n(%d more unread: handle this one, then run `%s mail next`)" % (left, cli))
+        else:
+            print("\n(no more unread mail)")
+        return
+    if action == "all":
+        st = mail_state(project)
+        msgs = read_mail(project)[-args.lines:] if args.lines else read_mail(project)
+        if args.json:
+            print(json.dumps([dict(m, read=mail_is_read(st, int(m["seq"]))) for m in msgs],
+                             indent=2, ensure_ascii=False))
+            return
+        if not msgs:
+            print("the mailbox is empty")
+        for m in msgs:
+            mark = " " if mail_is_read(st, int(m["seq"])) else "*"
+            print("%s #%-4s %s %s: %s" % (mark, m["seq"], m.get("at"), m.get("from"),
+                                         short(" ".join((m.get("text") or "").split()), 100)))
+        return
+    unread = unread_mail(project)  # list
+    if args.json:
+        print(json.dumps({"unread": len(unread), "messages": [
+            {"seq": m["seq"], "id": m.get("id"), "at": m.get("at"), "from": m.get("from"),
+             "preview": short(" ".join((m.get("text") or "").split()), 100)}
+            for m in unread]}, indent=2, ensure_ascii=False))
+        return
+    if not unread:
+        print("no unread mail (`%s mail all` shows the history)" % cli)
+        return
+    print("%d unread (oldest first; `%s mail next` reads one):" % (len(unread), cli))
+    for m in unread:
+        print("  #%-4s %s %s: %s" % (m["seq"], m.get("at"), m.get("from"),
+                                     short(" ".join((m.get("text") or "").split()), 100)))
+
+
 def cmd_log(args):
     project = resolve_project(args.project)
     entries = read_log(project)
@@ -4724,8 +5206,12 @@ def cmd_log(args):
         print(json.dumps(entries[-args.lines:], indent=2, ensure_ascii=False))
         return
     for e in entries[-args.lines:]:
-        status = "" if e.get("status") == "delivered" else "  [%s: %s]" % (
-            e.get("status"), e.get("reason", ""))
+        if e.get("status") == "delivered":
+            status = ""
+        elif e.get("status") == "mailed":
+            status = "  [mail #%s]" % e.get("mail")
+        else:
+            status = "  [%s: %s]" % (e.get("status"), e.get("reason", ""))
         print("%s %s -> %s: %s%s" % (e.get("at", ""), e.get("from"), e.get("to"),
                                      short(e.get("text"), 120), status))
 
@@ -5235,6 +5721,14 @@ def build_parser():
     sp.add_argument("--client", help="the Rex app to switch (see `rex client ls`)")
     sp.add_argument("--refresh", action="store_true",
                     help="refresh the other hosts' list of open tabs and exit")
+    sp.add_argument("--json", action="store_true")
+
+    sp = add("mail", cmd_mail, "read the leader's mailbox: the crew's reports, in order")
+    sp.add_argument("action", nargs="?", choices=["list", "next", "read", "all"],
+                    help="list (default): unread messages; next: print the oldest unread one "
+                    "and mark it read; read ID: one message by number; all: the history")
+    sp.add_argument("id", nargs="?", help="the message number for `read`")
+    sp.add_argument("-n", "--lines", type=int, default=50, help="messages `all` shows (0: all)")
     sp.add_argument("--json", action="store_true")
 
     sp = add("log", cmd_log, "show recent crew messages")

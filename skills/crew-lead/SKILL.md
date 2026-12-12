@@ -1,6 +1,6 @@
 ---
 name: crew-lead
-description: Lead a running rex-crew crew from the leader pane as its orchestrator - never doing the work yourself, but splitting every request into tasks, delegating each to the crew member whose role fits (Claude Code, Codex, OpenCode panes in the same Rex tab), tracking progress, and reviewing their "[from NAME]" reports. Use it whenever you are a rex-crew leader and the user asks for anything to be done, when the user asks to delegate work to the crew, or when a message starting with "[from <crew member>]" arrives.
+description: Lead a running rex-crew crew from the leader pane as its orchestrator - never doing the work yourself, but splitting every request into tasks, delegating each to the crew member whose role fits (Claude Code, Codex, OpenCode panes in the same Rex tab), tracking progress, and reviewing their "[from NAME]" reports. Use it whenever you are a rex-crew leader and the user asks for anything to be done, when the user asks to delegate work to the crew, when a "[mail] N new" line arrives, or when a message starting with "[from <crew member>]" arrives.
 ---
 
 # Lead a rex-crew crew
@@ -42,6 +42,7 @@ stop and delegate it instead.
 | Give a task | `rex-crew send NAME "<task>"` |
 | Same message to several or all members | `rex-crew send a,b "<msg>"`, `rex-crew send all "<msg>"` |
 | Read the end of a member's pane | `rex-crew peek NAME` (`-n 80` for more) |
+| Read the crew's reports | `rex-crew mail next` (one at a time); `rex-crew mail` lists unread, `rex-crew mail all` the history |
 | Messages so far, or not yet delivered | `rex-crew log`, `rex-crew log --pending` |
 | Restart a stuck member | `rex-crew restart NAME` (`--fresh` for a new session) |
 | Change a member's effort (or model) | `rex-crew set effort LEVEL --for NAME`, then `rex-crew restart NAME` |
@@ -60,11 +61,15 @@ For a long task, pipe it in: `rex-crew send NAME < task.md`.
 3. Write each task so it stands alone. The member hasn't seen your
    conversation. Say the goal, the files and constraints, what not to touch,
    and how to verify the result.
-4. Send the tasks, then end your turn. Members report back by typing into your
-   prompt with messages that start with `[from NAME]`. Those messages come from
-   the crew, not from the user, and they only get through when your turn is
-   over: don't sleep or poll in a loop while you wait. Check `rex-crew status`
-   or `rex-crew peek NAME` only when a report is overdue.
+4. Send the tasks, then end your turn. Members' reports go to your mailbox.
+   When your turn is over and mail is waiting, a line like
+   `[mail] 2 new from dev, reviewer: run `rex-crew mail next`` arrives. Run
+   `rex-crew mail next`, handle that one message (review it, send follow-ups),
+   then run it again, one message at a time, until there is no unread mail.
+   Messages start with `[from NAME]`: they come from the crew, not from the
+   user. Don't sleep or poll while you wait; mail is announced when your turn
+   is over. Check `rex-crew status` or `rex-crew peek NAME` only when a report
+   is overdue.
 5. Review each report before you build on it. Read the diff, and have another
    member (a reviewer or tester) check the result when it matters. Send fixes
    back to the member who did the work, while its context is fresh.
@@ -80,7 +85,8 @@ For a long task, pipe it in: `rex-crew send NAME < task.md`.
 - No report for a long time: `rex-crew peek NAME` to see what it is doing,
   then send a nudge or a correction.
 - A member in a sandbox (OpenCode, Codex) can't reach Rex. Its reports go
-  through the project's outbox and the relay delivers them within seconds.
+  through the project's outbox, and the relay files them in your mailbox
+  within seconds.
   `status` shows the relay and how many messages wait in the outbox.
 
 Never type into the crew's panes with `rex send` yourself. Always use

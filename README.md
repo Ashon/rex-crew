@@ -326,7 +326,8 @@ The commands:
 | --- | --- |
 | `rex-crew status` | Each member's pane and agent state (`idle`, `working`, `blocked`, `stopped`…) |
 | `rex-crew send NAME "task"` | Types a message into a member's prompt. `a,b` or `all` for several |
-| `rex-crew report "summary"` | A crew member reporting to the leader |
+| `rex-crew report "summary"` | A crew member reporting to the leader (into its mailbox) |
+| `rex-crew mail` | The leader's unread mail; `mail next` reads the oldest, see [The leader's mailbox](#the-leaders-mailbox) |
 | `rex-crew peek NAME` | The end of a member's pane |
 | `rex-crew log` | Messages so far; `--pending` for ones not delivered yet |
 | `rex-crew restart NAME` | Restarts a member's agent (`--fresh` for a new session) |
@@ -334,11 +335,44 @@ The commands:
 | `rex-crew add` / `remove` | Changes the crew; run `up` or `open` afterwards |
 | `rex-crew set effort\|model VALUE` | Sets the crew default (a model per agent: `--agent`), or one member's with `--for NAME` (`--for leader`); see [Effort and model](#effort-and-model) |
 
-Messages arrive as `[from NAME] …` in the receiver's prompt, with a line that
-tells it how to answer. A message to an agent that waits for the user (a
-permission or folder-trust question) is held and delivered when it is free.
-Messages are never typed into a plain shell pane, except as a command you send
-to a `shell` member yourself.
+A message to a crew member arrives as `[from NAME] …` in its prompt, with a
+line that tells it how to answer. A message to an agent that waits for the
+user (a permission or folder-trust question) is held and delivered when it is
+free. Messages are never typed into a plain shell pane, except as a command
+you send to a `shell` member yourself. Messages to the leader go to its
+mailbox instead.
+
+### The leader's mailbox
+
+Reports and other messages to the leader (`report`, `send leader`, and the
+outbox) are kept in order in its mailbox, not typed into its prompt, so they
+never land in the middle of its turn or out of order. When the leader is idle
+with unread mail, it gets one line:
+
+```
+[mail] 2 new from dev, reviewer: run `rex-crew mail next`
+```
+
+The leader then reads one message at a time and handles it before the next.
+There is one notice per batch. After the leader reads something, or when new
+mail arrives after it has seen the last notice, the next one comes at once.
+While nothing is read, the notice repeats after 2 minutes, then 5, then
+every 10. None comes while the leader is busy or blocked. A leader whose
+agent reports no state (`status` marks it `[agent reports no state]`) still
+gets notices, except Codex, which only gets them once it reports a state.
+If the notice can't be typed after a
+message was filed, `send`/`report` only warns; the relay tries again.
+
+| Command | Does |
+| --- | --- |
+| `rex-crew mail` | Lists the unread messages, oldest first |
+| `rex-crew mail next` | Prints the oldest unread message and marks it read |
+| `rex-crew mail read N` | One message by number |
+| `rex-crew mail all` | The history, `*` for unread (`-n N` for the last N, default 50; `0` for all) |
+
+Each takes `--json`. The leader's status line shows `✉ N unread`, and
+`rex-crew status` shows the leader's mail. Reports an older rex-crew left
+pending for the leader are moved into the mailbox once.
 
 ### Status lines
 
@@ -346,13 +380,14 @@ Each agent shows who it is in the crew, under its prompt. In a Claude Code
 pane that is two lines:
 
 ```
-◆ demo · leader │ bob ● working  carol ! blocked  dev ○ │ ✉ 1 queued · home crew
+◆ demo · leader │ bob ● working  carol ! blocked  dev ○ │ ✉ 2 unread · 1 queued · home crew
 opus · effort high · ctx 42% (84k) · services/api
 ```
 
 The first is the crew line. The leader sees every member's state (`●`
-working, `○` idle, `✓` done, `!` blocked, `✗` stopped or error), how many
-messages wait for delivery, and `home crew` or `repo crew` when there's room.
+working, `○` idle, `✓` done, `!` blocked, `✗` stopped or error), its unread
+mail, how many messages to members wait for delivery, and `home crew` or
+`repo crew` when there's room.
 A crew member sees its name, its role and the leader's state. The second
 line is rex-crew's own: the model, the effort, the context used (a colored
 percentage, with the tokens) and the working directory when it isn't the
@@ -542,7 +577,10 @@ between pasting and pressing Enter), and `effort_args`, `efforts`,
   `~/.local/state/rex-crew` (`$XDG_STATE_HOME` or `$REX_CREW_HOME` to change
   it): `projects.json` lists the projects, and `projects/NAME.json` holds the
   tab, the panes and each agent's session. Messages are logged to
-  `projects/NAME.log.jsonl`.
+  `projects/NAME.log.jsonl`. The leader's mailbox is
+  `projects/NAME.mail.jsonl` (one numbered message per line), with what was
+  read and the last notice in `projects/NAME.mail.json` and its lock in
+  `projects/NAME.mail.lock`.
 - **Delivery.** `send` pastes the message into the receiver's pane and presses
   Enter, but only when the pane runs an agent that isn't waiting on the user.
   Otherwise the message is kept and retried.
@@ -566,9 +604,9 @@ between pasting and pressing Enter), and `effort_args`, `efforts`,
 
 ## Notes and limits
 
-- The leader's prompt receives crew reports as typed input. If you are typing
-  in the leader pane at that moment, the texts can mix; `rex-crew log` keeps
-  every message.
+- The leader's prompt receives the one-line mail notice as typed input. If
+  you are typing in the leader pane at that moment, the texts can mix; the
+  messages themselves stay in the mailbox.
 - An agent that asks the user something (folder trust on first use, a login,
   a permission it can't decide in auto mode) shows up as `blocked` in
   `status`. Answer it in its pane.
