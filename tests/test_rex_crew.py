@@ -1688,6 +1688,83 @@ class NormalizeLuaListsTest(unittest.TestCase):
                          ([], [], [], "h"))
 
 
+class BlockTargetTest(unittest.TestCase):
+    def test_every_block_command_names_the_blocks_session(self):
+        calls = []
+
+        class FakeRex(rc.Rex):
+            def __init__(self):
+                self.bin = "rex"
+
+            def run(self, args, input_text=None, check=True):
+                calls.append(list(args))
+                return subprocess.CompletedProcess(args, 0, "{}", "")
+
+        rex = FakeRex()
+        b = "block:01-x"
+        rex.process(b)
+        rex.type_text(b, "hi")
+        rex.key(b, "enter")
+        for argv in calls:
+            i = argv.index("-b")
+            self.assertEqual(argv[i - 2:i + 2], ["-s", b, "-b", b], argv)
+        self.assertEqual(len(calls), 3)
+        self.assertIsNone(rex.close_block(b))
+        self.assertEqual(calls[-1], ["block", "close", "-s", b, b])
+
+
+class CloseFailureTest(TempHomeCase):
+    """A pane that didn't close stays in its slot, and the command says so."""
+
+    class Rex(object):
+        def __init__(self):
+            self.closed = []
+
+        def close_block(self, block):
+            self.closed.append(block)
+            return 'block target "%s" not found' % block
+
+    def project(self):
+        p = self.make_project()
+        p.state["crew"] = {"alpha": {"block_id": "block:a"}, "bob": {"block_id": "block:b"}}
+        p.save_state()
+        return p
+
+    def test_down_keeps_the_slot_and_fails(self):
+        p = self.project()
+        rex = self.Rex()
+
+        class World(object):
+            def __init__(self, r):
+                self.blocks = {"block:a": {}, "block:b": {}}
+
+            def alive(self, b):
+                return b in self.blocks
+
+        out, err = io.StringIO(), io.StringIO()
+        with mock_attr(rc, "Rex", lambda: rex), mock_attr(rc, "World", World), \
+                mock_attr(rc, "sync_sessions", lambda *a: False), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = rc.main(["-p", p.root, "down", "alpha"])
+        self.assertEqual(code, 1)
+        self.assertNotIn("closed alpha", out.getvalue())
+        self.assertIn("couldn't close alpha (block:a): block target", err.getvalue())
+        self.assertIn("alpha still open", err.getvalue())
+        state = rc.read_json(p.state_path)
+        self.assertEqual(state["crew"]["alpha"]["block_id"], "block:a")  # not orphaned
+
+    def test_remove_reports_the_open_pane(self):
+        p = self.project()
+        rex = self.Rex()
+        err = io.StringIO()
+        with mock_attr(rc, "Rex", lambda: rex), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(err):
+            code = rc.main(["-p", p.root, "remove", "alpha", "--close"])
+        self.assertEqual(code, 1)
+        self.assertEqual(rex.closed, ["block:a"])
+        self.assertIn("its pane block:a is still open", err.getvalue())
+
+
 class CliNameTest(unittest.TestCase):
     """How briefs and prompts spell the rex-crew command."""
 
@@ -3008,6 +3085,41 @@ class RexServerTest(unittest.TestCase):
             cls.proc.kill()
         cls.log.close()
         shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def new_session(self, label):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("REX_")}
+        out = subprocess.run([self.rex, "-S", self.addr, "new", label, "--json"], env=env,
+                             capture_output=True, text=True, timeout=20, check=True).stdout
+        sid = json.loads(out)["session_id"]
+        self.addCleanup(subprocess.run, [self.rex, "-S", self.addr, "kill", sid],
+                        env=env, capture_output=True, timeout=20)
+        return json.loads(out)["initial_windows"][0]["block_ids"][0]
+
+    def test_blocks_of_another_session_are_reachable(self):
+        # A pane in session A (REX_BLOCK) works with a crew pane in session B:
+        # `rex-crew -p OTHER status` from another project's tab.
+        mine, theirs = self.new_session("rc-a"), self.new_session("rc-b")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("REX_")}
+        env.update(REX_SERVER=self.addr, REX_BLOCK=mine)
+        with mock_env(env):
+            rex = rc.Rex()
+            proc = rex.process(theirs)
+            self.assertIsNotNone(proc, "block call found no block in the other session")
+            self.assertTrue(proc.get("foreground") or proc.get("child"), proc)
+            rex.type_text(theirs, "echo cross-session-$((6*7))")
+            rex.key(theirs, "enter")
+            deadline = time.monotonic() + 10
+            seen = ""
+            while time.monotonic() < deadline and "cross-session-42" not in seen:
+                time.sleep(0.2)
+                seen = rex.run(["capture"] + rc.block_target(theirs) + ["--trim"]).stdout
+            self.assertIn("cross-session-42", seen)
+            # The plain -b form is what failed.
+            old = rex.run(["block", "call", "-b", theirs, "process"], check=False)
+            self.assertNotEqual(old.returncode, 0)
+            old = rex.run(["block", "close", theirs], check=False)
+            self.assertNotEqual(old.returncode, 0)
+            self.assertIsNone(rex.close_block(theirs))  # closes it from the other session
 
     def test_crew_projects_reports_the_servers_host_id(self):
         host_id, rows = rc.host_projects(self.rex, self.addr, timeout=10)

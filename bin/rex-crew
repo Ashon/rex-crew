@@ -265,6 +265,14 @@ def find_rex():
     raise CrewError("the rex command was not found; install Rex or set REX_BIN")
 
 
+def block_target(block):
+    """Rex CLI arguments that name a block wherever it is. -b alone looks in
+    the caller's session (the one REX_BLOCK is in), so from another project's
+    pane a crew's block would be "not found"; a block ID given as the session
+    makes Rex use the session that holds it."""
+    return ["-s", block, "-b", block]
+
+
 class Rex:
     """Thin wrapper over the rex CLI. Every call is one subprocess."""
 
@@ -295,7 +303,7 @@ class Rex:
         return json.loads(out) if out else {}
 
     def block_call(self, block, method):
-        p = self.run(["block", "call", "-b", block, method], check=False)
+        p = self.run(["block", "call"] + block_target(block) + [method], check=False)
         if p.returncode != 0:
             return None
         try:
@@ -372,13 +380,17 @@ class Rex:
             "type": "paste", "payload": {"text": text}}}, session=block)
 
     def type_text(self, block, text):
-        self.run(["send", "-b", block, text])
+        self.run(["send"] + block_target(block) + [text])
 
     def key(self, block, key):
-        self.run(["send-key", "-b", block, key])
+        self.run(["send-key"] + block_target(block) + [key])
 
     def close_block(self, block):
-        self.run(["block", "close", block], check=False)
+        """Close a pane wherever it is. None when it closed, else why not."""
+        p = self.run(["block", "close", "-s", block, block], check=False)
+        if p.returncode == 0:
+            return None
+        return first_line(p.stderr or p.stdout) or "exit status %d" % p.returncode
 
 
 # ---------------------------------------------------------------------------
@@ -2639,10 +2651,13 @@ def cmd_remove(args):
     project.save_config()
     with project.lock():
         rec = project.state["crew"].pop(args.name, None)
+        err = None
         if args.close and rec and rec.get("block_id"):
-            Rex().close_block(rec["block_id"])
+            err = Rex().close_block(rec["block_id"])
         project.save_state()
     print("removed %s" % args.name)
+    if err:
+        raise CrewError("but its pane %s is still open: %s" % (rec["block_id"], err))
 
 
 def ensure_up(rex, project, world, adopt_block=None, session_hint=None, fresh=False,
@@ -2705,7 +2720,11 @@ def ensure_up(rex, project, world, adopt_block=None, session_hint=None, fresh=Fa
         for name, rec in sorted(project.state["crew"].items()):
             b = rec.get("block_id")
             if world.alive(b) and world.blocks[b]["window_id"] != window_id:
-                rex.close_block(b)
+                err = rex.close_block(b)
+                if err:  # it stays where it is, still this member's pane
+                    print("rex-crew: couldn't move %s's pane here: %s" % (name, err),
+                          file=sys.stderr)
+                    continue
                 world.blocks.pop(b, None)
                 world.forget(b)
                 rec.pop("block_id", None)
@@ -3081,7 +3100,7 @@ def cmd_peek(args):
     block = project.slot(args.name).get("block_id")
     if not block:
         raise CrewError("%s has no pane yet" % args.name)
-    p = rex.run(["capture", "-b", block, "--trim", "--unwrap"])
+    p = rex.run(["capture"] + block_target(block) + ["--trim", "--unwrap"])
     lines = [ln.rstrip() for ln in p.stdout.splitlines()]
     while lines and not lines[-1].strip():
         lines.pop()
@@ -3142,13 +3161,21 @@ def cmd_down(args):
     with project.lock():
         world = World(rex)
         sync_sessions(rex, project, world)
+        failed = []
         for name in names:
             rec = project.state["crew"].get(name) or {}
             if world.alive(rec.get("block_id")):
-                rex.close_block(rec["block_id"])
+                err = rex.close_block(rec["block_id"])
+                if err:  # the pane runs on: keep it in the slot
+                    failed.append(name)
+                    print("rex-crew: couldn't close %s (%s): %s" % (name, rec["block_id"], err),
+                          file=sys.stderr)
+                    continue
                 print("closed %s" % name)
             rec.pop("block_id", None)
         project.save_state()
+    if failed:
+        raise CrewError("%s still open" % ", ".join(failed))
 
 
 def cmd_brief(args):
