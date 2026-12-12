@@ -52,11 +52,44 @@ run, and the exit status is 1.
 | `--rex` | Adds the **Crew: Open Project…** palette action (alt+cmd+o), **Crew: Next/Previous Project** (shift+cmd+k / shift+cmd+j) and session resume rules to Rex's `init.lua` |
 | `--uninstall` | Removes all of the above. Home crews and project `.rex-crew/` folders are kept |
 
-To update:
+### Updating
 
 ```sh
-git -C ~/git/rex-crew pull && ~/git/rex-crew/install.sh
+rex-crew update                  # pull and apply
+rex-crew update --check          # say what would change; change nothing
+rex-crew update --restart-idle   # also restart this project's idle crew members
+rex-crew update --all-hosts      # this machine and every other host
 ```
+
+`rex-crew update` pulls the checkout rex-crew runs from (fast-forward only),
+reloads Rex's config, brings the Claude Code plugin's recorded version in step,
+and confirms from their logs that the relays restarted on the new code. Rex
+never reloads its config on its own, so after a plain `git pull` run
+`rex config reload` yourself.
+
+- **Skills.** Claude Code reads the plugin from the checkout, and every agent
+  loads skills when its session starts (or with `/reload-plugins` in Claude
+  Code). When skills changed, `--restart-idle` restarts this project's idle
+  crew members (`--all-projects` for every project on this machine); it
+  never restarts the leader or a busy member. Restart the leader by hand.
+- **Other hosts.** `--host HOST` (repeatable; `local` is this machine) or
+  `--all-hosts` (`rex hosts`, or `$REX_CREW_HOSTS`) runs the update there
+  through that host's **Crew: Update rex-crew** action (`crew_update`), with
+  `--timeout` seconds per host (default 240). A host's first update to this
+  version has to be done by hand, since its Rex needs the action first.
+  When an action runs rex-crew (this one, the palette actions or the cycling
+  keys), it talks only to the Rex server that ran the action, and refuses if
+  its environment points at another one. Background processes it starts
+  (a relay, a refresh) keep only that server's address, so they still work
+  after Rex restarts.
+- **Refusals.** It changes nothing when the checkout has uncommitted changes
+  to tracked files, is on a branch without an upstream (merge `main` by
+  hand, then run `rex-crew update` to apply it), has a detached HEAD, or has
+  history that diverged from its upstream.
+- **Git.** Hooks in the checkout run as with a normal `git merge`. The update
+  never prompts: git gets no terminal, and ssh runs in batch mode (unless you
+  set your own ssh command), so a key that needs a passphrase makes it fail
+  instead of asking.
 
 Running relays pick up the new `rex-crew` by themselves, once it compiles
 and runs `version` (see
@@ -64,9 +97,6 @@ and runs `version` (see
 needs one manual restart: stop it (its pid is in
 `~/.local/state/rex-crew/projects/NAME.relay.log`), and the next `rex-crew
 status` starts a new one.
-
-Claude Code loads the plugin from the clone, so new skills reach it at the next
-session start (or `/reload-plugins`).
 
 In Claude Code you can also install just the plugin from the clone:
 `claude plugin marketplace add ~/git/rex-crew` and then

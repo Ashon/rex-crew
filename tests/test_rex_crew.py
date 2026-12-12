@@ -59,6 +59,9 @@ def _unmocked(name):
 
 
 rc.rex_hosts = _unmocked("rex_hosts")
+# A worktree shares this repo's .git: nothing may update or reload from it.
+REAL_CHECKOUT_ROOT = rc.checkout_root
+rc.checkout_root = _unmocked("checkout_root")
 rc.refresh_in_background = _unmocked("refresh_in_background")
 
 BASE_CONFIG = {
@@ -2954,6 +2957,475 @@ class EnvIdentityTest(TempHomeCase):
                 rc.resolve_project()
 
 
+def git_in(root, *argv):
+    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
+               GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid",
+               GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    return subprocess.run(["git", "-C", root] + list(argv), env=env, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+@unittest.skipUnless(shutil.which("git"), "no git")
+class UpdatePlanTest(TempHomeCase):
+    """`rex-crew update` against a clone of a throwaway repo, never this checkout."""
+
+    def setUp(self):
+        TempHomeCase.setUp(self)
+        self.tmp = tempfile.mkdtemp(prefix="rex-crew-upd-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.origin = os.path.join(self.tmp, "origin.git")
+        self.seed = os.path.join(self.tmp, "seed")
+        self.work = os.path.join(self.tmp, "work")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", self.origin], check=True)
+        subprocess.run(["git", "init", "-q", "-b", "main", self.seed], check=True)
+        self.write(self.seed, "bin/rex-crew", 'VERSION = "1.0.0"\n')
+        self.write(self.seed, "skills/crew-lead/SKILL.md", "one\n")
+        self.write(self.seed, "rex/rex_crew.lua", "-- lua\n")
+        git_in(self.seed, "add", "-A")
+        git_in(self.seed, "commit", "-qm", "one")
+        git_in(self.seed, "remote", "add", "origin", self.origin)
+        git_in(self.seed, "push", "-q", "-u", "origin", "main")
+        subprocess.run(["git", "clone", "-q", self.origin, self.work], check=True)
+
+    def write(self, root, rel, text):
+        path = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+
+    def push(self, files, msg="two"):
+        for rel, text in files.items():
+            self.write(self.seed, rel, text)
+        git_in(self.seed, "add", "-A")
+        git_in(self.seed, "commit", "-qm", msg)
+        git_in(self.seed, "push", "-q")
+
+    def head(self):
+        return git_in(self.work, "rev-parse", "HEAD")
+
+    def update(self, **kw):
+        steps = []
+        with mock_attr(rc, "find_rex", lambda: "rex"), \
+                mock_attr(rc, "reload_rex", lambda b, r: steps.append("reload") or
+                          {"ok": True, "generation": 7, "diagnostics": []}), \
+                mock_attr(rc, "schedule_reload", lambda: steps.append("later")), \
+                mock_attr(rc, "claude_plugin_step", lambda r, **k: steps.append("claude") or
+                          {"installed": False}), \
+                mock_attr(rc, "relay_restarts", lambda p, since, wait=0: steps.append("relays")
+                          or []), \
+                mock_attr(rc, "known_projects", lambda: []):
+            res = rc.update_here(root=self.work, **kw)
+        return res, steps
+
+    def test_up_to_date(self):
+        res, steps = self.update()
+        self.assertEqual((res["status"], res["old_version"], steps), ("up to date", "1.0.0", []))
+        self.assertIn("up to date", rc.update_summary(res)[0])
+
+    def test_check_reports_without_changing(self):
+        self.push({"bin/rex-crew": 'VERSION = "1.1.0"\n'})
+        before = self.head()
+        res, steps = self.update(check=True)
+        self.assertEqual(res["status"], "would update")
+        self.assertEqual((res["old_version"], res["new_version"]), ("1.0.0", "1.1.0"))
+        self.assertEqual(res["files"], ["bin/rex-crew"])
+        self.assertEqual(len(res["commits"]), 1)
+        self.assertEqual((self.head(), steps), (before, []))
+        self.assertIn("would update", rc.update_summary(res)[0])
+
+    def test_update_applies(self):
+        self.push({"bin/rex-crew": 'VERSION = "1.1.0"\n', "skills/crew-lead/SKILL.md": "two\n"})
+        res, steps = self.update()
+        self.assertEqual(res["status"], "updated")
+        self.assertEqual(self.head(), res["new"])
+        self.assertEqual(steps, ["reload", "claude", "relays"])
+        self.assertTrue(any("new skills" in n for n in res["needs"]))
+        text = "\n".join(rc.update_summary(res))
+        self.assertIn("1.0.0 -> 1.1.0", text)
+        self.assertIn("Rex config reloaded (generation 7), no problems", text)
+        self.assertIn("still needs a restart", text)
+
+    def test_no_relay_check_without_new_relay_code(self):
+        self.push({"rex/rex_crew.lua": "-- new\n"})
+        res, steps = self.update(reload_later=True)
+        self.assertEqual(steps, ["claude", "later"])  # no relay wait; the reload comes last
+        self.assertEqual(res["reload"], {"scheduled": True})
+        self.assertEqual(res["needs"], [])
+
+    def refused(self, why):
+        before = self.head()
+        res, steps = self.update()
+        self.assertEqual(res["status"], "refused")
+        self.assertIn(why, res["reason"])
+        self.assertEqual((self.head(), steps), (before, []))
+        return res
+
+    def test_dirty_tree_is_refused(self):
+        self.push({"bin/rex-crew": 'VERSION = "1.1.0"\n'})
+        self.write(self.work, "skills/crew-lead/SKILL.md", "local edit\n")
+        self.refused("uncommitted changes")
+
+    def test_untracked_files_dont_block(self):
+        self.write(self.work, "notes.txt", "mine\n")
+        res, _ = self.update()
+        self.assertEqual(res["status"], "up to date")
+
+    def test_branch_without_upstream_is_refused(self):
+        git_in(self.work, "checkout", "-q", "-b", "pro-wip")
+        res = self.refused("has no upstream")
+        self.assertIn("git merge origin/main", res["reason"])
+
+    def test_detached_head_is_refused(self):
+        git_in(self.work, "checkout", "-q", "--detach")
+        self.refused("detached HEAD")
+
+    def test_not_a_checkout_is_refused(self):
+        plain = os.path.join(self.tmp, "plain")
+        os.makedirs(plain)
+        with self.assertRaises(rc.UpdateRefused):
+            rc.plan_update(plain)
+
+    def test_diverged_is_refused(self):
+        self.push({"bin/rex-crew": 'VERSION = "1.1.0"\n'})
+        self.write(self.work, "local.txt", "x\n")
+        git_in(self.work, "add", "-A")
+        git_in(self.work, "commit", "-qm", "local")
+        self.refused("not a fast-forward")
+
+    def test_local_commits_only(self):
+        self.write(self.work, "local.txt", "x\n")
+        git_in(self.work, "add", "-A")
+        git_in(self.work, "commit", "-qm", "local")
+        res, steps = self.update()
+        self.assertEqual(res["status"], "up to date")
+        self.assertIn("1 commit(s) not in origin/main", res["notes"][0])
+
+    def test_cli_exit_status_and_json(self):
+        git_in(self.work, "checkout", "-q", "-b", "pro-wip")
+        out, err = io.StringIO(), io.StringIO()
+        with mock_attr(rc, "checkout_root", lambda: self.work), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = rc.main(["update", "--json"])
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out.getvalue())["status"], "refused")
+        self.assertIn("didn't go through", err.getvalue())
+
+
+class UpdateStepsTest(TempHomeCase):
+    def test_reload_and_where_rex_loads_from(self):
+        root = "/src/rex-crew"
+        answers = {
+            "config": (0, json.dumps({"generation": 4, "diagnostics": []}), ""),
+            "actions": (0, json.dumps({"actions": [
+                {"name": "crew_open", "source": root + "/rex/rex_crew.lua:320"}]}), "")}
+        with mock_attr(rc, "run_rex", lambda b, argv, t: answers[argv[0]]), \
+                mock_attr(os.path, "realpath", lambda p: p):
+            out = rc.reload_rex("rex", root)
+        self.assertEqual((out["ok"], out["generation"], out["note"]), (True, 4, None))
+        answers["actions"] = (0, json.dumps([{"name": "crew_open",
+                                              "source": "/rexd/plugins/x/rex/rex_crew.lua:9"}]),
+                              "")
+        answers["config"] = (1, json.dumps({"generation": 5, "diagnostics": [
+            {"severity": "error", "message": "boom"}]}), "")
+        with mock_attr(rc, "run_rex", lambda b, argv, t: answers[argv[0]]), \
+                mock_attr(os.path, "realpath", lambda p: p):
+            out = rc.reload_rex("rex", root)
+        self.assertFalse(out["ok"])
+        self.assertIn("not from this checkout", out["note"])
+        self.assertIn("boom", "\n".join(rc.update_summary({
+            "status": "updated", "reload": out, "files": [], "commits": []})))
+        answers["actions"] = (0, json.dumps([{"name": "crew_open",
+                                              "source": "rex-crew/rex/rex_crew.lua:9"}]), "")
+        with mock_attr(rc, "run_rex", lambda b, argv, t: answers[argv[0]]), \
+                mock_attr(os.path, "realpath", lambda p: p):
+            self.assertIsNone(rc.reload_rex("rex", root)["note"])  # relative to init.lua
+        answers["actions"] = (0, json.dumps({"actions": []}), "")
+        with mock_attr(rc, "run_rex", lambda b, argv, t: answers[argv[0]]):
+            self.assertIn("install.sh --rex", rc.reload_rex("rex", root)["note"])
+
+    def stub_claude(self, entries):
+        d = tempfile.mkdtemp(prefix="rex-crew-claude-")
+        self.addCleanup(shutil.rmtree, d, True)
+        path = os.path.join(d, "claude")
+        with open(path, "w") as f:
+            f.write("#!%s\nimport json, sys\nargs = sys.argv[1:]\n"
+                    "open(%r, 'a').write(' '.join(args) + '\\n')\n"
+                    "if args[:3] == ['plugin', 'list', '--json']:\n"
+                    "    print(json.dumps(%s))\n" % (sys.executable, path + ".log",
+                                                     json.dumps(entries)))
+        os.chmod(path, 0o755)
+        return path
+
+    def calls(self, claude):
+        try:
+            with open(claude + ".log") as f:
+                return [l.strip() for l in f if not l.startswith("plugin list")]
+        except OSError:
+            return []
+
+    def test_claude_plugin(self):
+        root = os.path.realpath(tempfile.mkdtemp(prefix="rex-crew-co-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        entry = {"id": "rex-crew@rex-crew", "version": "0.3.0", "readFromFolder": root,
+                 "folderVersion": "0.3.0"}
+        claude = self.stub_claude([entry])
+        res = rc.claude_plugin_step(root, claude=claude)
+        self.assertEqual((res["installed"], res["updated"], self.calls(claude)), (True, False, []))
+        claude = self.stub_claude([dict(entry, folderVersion="0.4.0")])
+        self.assertIn("would run", rc.claude_plugin_step(root, check=True, claude=claude)["note"])
+        res = rc.claude_plugin_step(root, claude=claude)
+        self.assertEqual((res["updated"], res["version"]), (True, "0.4.0"))
+        self.assertEqual(self.calls(claude), ["plugin update rex-crew@rex-crew"])
+        claude = self.stub_claude([dict(entry, readFromFolder="/elsewhere")])
+        self.assertIn("not this checkout", rc.claude_plugin_step(root, claude=claude)["note"])
+        self.assertEqual(self.calls(claude), [])
+        claude = self.stub_claude([{"id": "rex-crew@mine", "version": "0.3.0"}])  # a copy
+        self.assertTrue(rc.claude_plugin_step(root, claude=claude)["updated"])
+        self.assertEqual(self.calls(claude), ["plugin marketplace update mine",
+                                              "plugin update rex-crew@mine"])
+        claude = self.stub_claude([{"id": "other@x"}])
+        self.assertEqual(rc.claude_plugin_step(root, claude=claude), {"installed": False})
+        with mock_attr(shutil, "which", lambda n: None):
+            self.assertEqual(rc.claude_plugin_step(root), {"installed": False})
+
+    def test_relay_restarts(self):
+        class P(object):
+            def __init__(self, name):
+                self.name = name
+
+        logs = {"a": ["2026-01-01T00:00:00Z relay 1: rex-crew changed on disk; restarting x",
+                      "2026-01-02T00:00:05Z relay 1: rex-crew changed on disk; restarting the "
+                      "relay with the new code"],
+                "b": ["2026-01-02T00:00:05Z relay 2: new code in x doesn't load (boom); keeping"],
+                "c": ["2026-01-01T00:00:00Z relay 3: rex-crew changed on disk; restarting old"]}
+        os.makedirs(os.path.join(rc.state_home(), "projects"))
+        for n, lines in logs.items():
+            with open(os.path.join(rc.state_home(), "projects", n + ".relay.log"), "w") as f:
+                f.write("\n".join(lines) + "\n")
+        running = {"a": True, "b": True, "c": True, "d": False}
+        with mock_attr(rc, "relay_running", lambda p: running[p.name]):
+            out = rc.relay_restarts([P(n) for n in "abcd"], "2026-01-02T00:00:00Z", wait=0,
+                                    sleep=lambda s: None)
+        self.assertEqual([(r["project"], r["status"]) for r in out],
+                         [("a", "restarted"), ("b", "rejected"), ("c", "unconfirmed"),
+                          ("d", "not running")])
+
+    def test_restart_idle_members(self):
+        project = self.make_project()
+        rows = [{"name": "leader", "pane": "open", "running": True, "state": "idle"},
+                {"name": "alpha", "pane": "open", "running": True, "state": "idle"},
+                {"name": "bob", "pane": "open", "running": True, "state": "working"},
+                {"name": "term", "pane": "open", "running": True, "state": "shell",
+                 "shell": True}]
+        done = []
+        fake = types.SimpleNamespace(bin="rex", program_state=lambda b, s: {"state": "idle"})
+        with mock_attr(rc, "Rex", lambda: fake), \
+                mock_attr(rc, "World", lambda r: None), \
+                mock_attr(rc, "member_rows", lambda r, p, w: [dict(x) for x in rows]), \
+                mock_attr(rc, "restart_member", lambda r, p, w, m, fresh=False:
+                          done.append(m["name"])), \
+                mock_attr(rc, "ensure_relay", lambda *a: None):
+            restarted, skipped = rc.restart_idle_members([project])
+            self.assertEqual(done, ["alpha"])  # never the leader, a busy member or a shell
+            self.assertEqual({s["name"]: s["reason"] for s in skipped},
+                             {"bob": "working", "term": "a plain shell"})
+            done[:] = []
+            restarted, skipped = rc.restart_idle_members([project], me=("demo", "alpha"))
+            self.assertEqual(done, [])  # not the pane running the update
+            self.assertIn({"project": "demo", "name": "alpha", "reason": "this pane"}, skipped)
+
+    def test_update_on_host(self):
+        calls = []
+        replies = [{"result": json.dumps({"status": "updated", "reload": {"scheduled": True},
+                                          "old": "a" * 40, "new": "b" * 40, "files": [],
+                                          "commits": ["x"], "old_version": "1",
+                                          "new_version": "2"})},
+                   {"result": json.dumps({"scheduled_at": 1, "done": False})},
+                   {"result": json.dumps({"done": True, "ok": True, "generation": 9,
+                                          "diagnostics": []})}]
+
+        def action(rex_bin, host, name, args=None, timeout=None):
+            calls.append((host, name, args))
+            return replies[len(calls) - 1]
+
+        with mock_attr(rc, "host_action", action):
+            res = rc.update_on_host("rex", "pro.ts.net", False, True, False,
+                                    sleep=lambda s: None)
+        self.assertEqual(calls[0], ("pro.ts.net", "crew_update",
+                                    {"check": False, "restart_idle": True, "all_projects": True}))
+        self.assertEqual([c[2] for c in calls[1:]], [{"reload_report": True}] * 2)
+        self.assertEqual((res["host"], res["reload"]["generation"]), ("pro.ts.net", 9))
+        self.assertIn("pro: rex-crew updated", rc.update_summary(res)[0])
+
+        def old_host(*a, **k):
+            raise rc.CrewError("pro.ts.net: no crew_update action there (rex-crew is missing "
+                               "or older than this one)")
+
+        with mock_attr(rc, "host_action", old_host):
+            res = rc.update_on_host("rex", "pro.ts.net", False, False, False)
+        self.assertEqual(res["status"], "error")
+        self.assertIn("older than this one", rc.update_summary(res)[0])
+
+    def test_hosts_honor_rex_crew_hosts(self):
+        seen = []
+        with mock_attr(rc, "find_rex", lambda: "rex"), \
+                mock_attr(rc, "rex_hosts", lambda *a: ["h1.ts.net", "h2.ts.net"]), \
+                mock_attr(rc, "update_here", lambda *a, **k: {"status": "up to date",
+                                                              "old": "c" * 40,
+                                                              "old_version": "1"}), \
+                mock_attr(rc, "update_on_host", lambda b, h, *a: seen.append(h) or
+                          {"host": h, "status": "refused", "reason": "branch pro-wip has no "
+                           "upstream"}), \
+                contextlib.redirect_stdout(io.StringIO()) as out, \
+                contextlib.redirect_stderr(io.StringIO()):
+            code = rc.main(["update", "--all-hosts"])
+        self.assertEqual((seen, code), (["h1.ts.net", "h2.ts.net"], 1))
+        self.assertIn("h1: rex-crew not updated: branch pro-wip has no upstream", out.getvalue())
+
+
+class PinnedServerTest(TempHomeCase):
+    def whoami(self, instance):
+        calls = []
+
+        def fake(rex_bin, argv, timeout):
+            calls.append(argv)
+            if argv[0] == "whoami":
+                return 0, json.dumps({"instance_id": instance}), ""
+            return 0, json.dumps({"generation": 2, "diagnostics": []}), ""
+        return fake, calls
+
+    def test_outside_an_action_nothing_is_checked(self):
+        fake, calls = self.whoami("x")
+        env = {k: v for k, v in os.environ.items() if k != "REX_CREW_SERVER_INSTANCE"}
+        with mock_env(env), mock_attr(rc, "run_rex", fake):
+            rc.check_pinned_server("rex")
+        self.assertEqual(calls, [])
+
+    def test_the_server_that_asked(self):
+        fake, calls = self.whoami("inst-1")
+        with mock_env(dict(os.environ, REX_CREW_SERVER_INSTANCE="inst-1")), \
+                mock_attr(rc, "run_rex", fake):
+            rc.check_pinned_server("rex")
+            out = rc.reload_rex("rex", "/nowhere")
+        self.assertIsNone(out["error"])
+        self.assertIn(["config", "reload", "--json"], calls)
+
+    def test_another_server_is_never_reloaded(self):
+        fake, calls = self.whoami("the-real-one")
+        with mock_env(dict(os.environ, REX_CREW_SERVER_INSTANCE="inst-1",
+                           REX_SERVER="unix:///real.sock")), mock_attr(rc, "run_rex", fake):
+            with self.assertRaises(rc.CrewError) as e:
+                rc.check_pinned_server("rex")
+            self.assertIn("not the one that ran this action", str(e.exception))
+            out = rc.reload_rex("rex", "/nowhere")
+            with self.assertRaises(rc.CrewError):
+                rc.Rex()  # crew_projects --tabs and the rest go through Rex()
+        self.assertFalse(out["ok"])
+        self.assertIn("refusing", out["error"])
+        self.assertNotIn(["config", "reload", "--json"], calls)
+
+
+class OutlivingEnvTest(TempHomeCase):
+    def test_detached_children_drop_the_instance_pin(self):
+        seen = []
+
+        def popen(argv, **kw):
+            seen.append(kw.get("env"))
+            return types.SimpleNamespace(pid=0)
+
+        project = self.make_project()
+        os.makedirs(os.path.join(rc.state_home(), "projects"), exist_ok=True)
+        env = dict(os.environ, REX_CREW_SERVER_INSTANCE="i-1", REX_SERVER="unix:///x.sock")
+        env.pop("REX_CREW_NO_RELAY", None)
+        with mock_env(env), mock_attr(subprocess, "Popen", popen), \
+                mock_attr(rc, "relay_running", lambda p: False):
+            rc.ensure_relay(project, "rex")
+            REAL_REFRESH_IN_BACKGROUND()
+        self.assertEqual(len(seen), 2)
+        for e in seen:
+            self.assertNotIn("REX_CREW_SERVER_INSTANCE", e)
+            self.assertEqual(e["REX_SERVER"], "unix:///x.sock")  # the socket path survives
+        self.assertNotIn("REX_BLOCK", seen[0])
+
+
+class UpdateSafetyTest(TempHomeCase):
+    def test_git_cant_prompt(self):
+        seen = []
+
+        def fake_run(argv, **kw):
+            seen.append((argv, kw))
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        env = {k: v for k, v in os.environ.items() if k not in ("GIT_SSH_COMMAND", "GIT_SSH")}
+        with mock_env(env), mock_attr(subprocess, "run", fake_run):
+            rc.git("/repo", "fetch", "origin")
+        argv, kw = seen[-1]
+        self.assertEqual(argv[-2:], ["fetch", "origin"])
+        self.assertTrue(kw["start_new_session"])
+        self.assertEqual(kw["env"]["GIT_TERMINAL_PROMPT"], "0")
+        self.assertEqual(kw["env"]["GIT_SSH_COMMAND"], "ssh -o BatchMode=yes")
+        with mock_env(dict(env, GIT_SSH_COMMAND="ssh -i key")), \
+                mock_attr(subprocess, "run", fake_run):
+            rc.git("/repo", "fetch")
+        self.assertEqual(seen[-1][1]["env"]["GIT_SSH_COMMAND"], "ssh -i key")
+
+        def own_ssh(argv, **kw):
+            seen.append((argv, kw))
+            out = "ssh -i mine" if "core.sshCommand" in argv else ""
+            return subprocess.CompletedProcess(argv, 0, out, "")
+
+        with mock_env(env), mock_attr(subprocess, "run", own_ssh):
+            rc.git("/repo", "fetch")
+        self.assertNotIn("GIT_SSH_COMMAND", seen[-1][1]["env"])  # core.sshCommand rules
+
+    def test_action_budget_fits_the_lua_limit(self):
+        a = rc.UPDATE_ACTION_LIMITS
+        self.assertLess(a["fetch"] + a["plugin_list"] + 2 * a["plugin"] + a["relays"], 220)
+        with open(os.path.join(ROOT, "rex", "rex_crew.lua")) as f:
+            self.assertIn("crew(argv, 220, true)", f.read())
+        seen = {}
+        with mock_attr(rc, "plan_update", lambda root, fetch=True, fetch_timeout=0:
+                       seen.update(fetch=fetch_timeout) or {
+                           "old": "a", "new": "b", "files": ["bin/rex-crew"], "commits": [],
+                           "branch": "main", "upstream": "origin/main", "ahead": 0}), \
+                mock_attr(rc, "git", lambda *a, **k: (0, "", "")), \
+                mock_attr(rc, "find_rex", lambda: "rex"), \
+                mock_attr(rc, "schedule_reload", lambda: None), \
+                mock_attr(rc, "claude_plugin_step", lambda r, limits=None:
+                          seen.update(plugin=limits["plugin"]) or {}), \
+                mock_attr(rc, "relay_restarts", lambda p, since, wait=0:
+                          seen.update(relays=wait) or []), \
+                mock_attr(rc, "known_projects", lambda: []):
+            rc.update_here(root="/r", reload_later=True)
+        self.assertEqual(seen, {"fetch": 60, "plugin": 40, "relays": 10})
+
+    def test_summary_names_the_folder_claude_reads(self):
+        res = {"status": "updated", "root": "/src/rex-crew", "files": [], "commits": [],
+               "claude_plugin": {"installed": True, "id": "rex-crew@rex-crew",
+                                 "folder": "/elsewhere/rex-crew"}}
+        text = "\n".join(rc.update_summary(res))
+        self.assertIn("reads /elsewhere/rex-crew", text)
+        self.assertNotIn("reads this checkout", text)
+        res["claude_plugin"]["folder"] = "/src/rex-crew"
+        self.assertIn("reads this checkout", "\n".join(rc.update_summary(res)))
+
+    def test_member_busy_by_restart_time_is_left_alone(self):
+        project = self.make_project()
+        project.state["crew"] = {"alpha": {"block_id": "b-a", "session": "s"}}
+        project.save_state()
+        rows = [{"name": "leader", "pane": "open", "running": True, "state": "idle"},
+                {"name": "alpha", "pane": "open", "running": True, "state": "idle"}]
+        done = []
+        fake = types.SimpleNamespace(bin="rex", program_state=lambda b, s: {"state": "working"})
+        with mock_attr(rc, "Rex", lambda: fake), mock_attr(rc, "World", lambda r: None), \
+                mock_attr(rc, "member_rows", lambda r, p, w: [dict(x) for x in rows]), \
+                mock_attr(rc, "restart_member", lambda *a, **k: done.append(1)), \
+                mock_attr(rc, "ensure_relay", lambda *a: None):
+            restarted, skipped = rc.restart_idle_members([project])
+        self.assertEqual((done, restarted), ([], []))
+        self.assertEqual(skipped, [{"project": "demo", "name": "alpha", "reason": "now working"}])
+
+
 class PaneEnvTest(TempHomeCase):
     def test_opencode_member_loads_plugin(self):
         project = self.make_project()
@@ -3663,9 +4135,11 @@ class RexServerTest(unittest.TestCase):
             f.write("\n".join(rc.rex_loader_lines(rc.rex_lua_dir(), sys.executable, cls.rex))
                     + "\n")
         env = {k: v for k, v in os.environ.items() if not k.startswith("REX_")}
-        # The server's rex-crew must not see the user's home crews either.
-        env.update(REX_CREW_HOME=cls.home, REX_SERVER=cls.addr,
-                   REX_CREW_CONFIG_HOME=os.path.join(cls.home, "config"))
+        # The server's rex-crew must not see the user's home crews either. Its
+        # REX_SERVER names a server that isn't there: what rex-crew runs from
+        # an action must reach this server all the same (rex_crew.lua pins it).
+        env.update(REX_CREW_HOME=cls.home, REX_SERVER="unix://%s/decoy.sock" % cls.tmp,
+                   REX_CREW_CONFIG_HOME=os.path.join(cls.home, "config"), REX_CREW_HOSTS="")
         cls.log = open(os.path.join(cls.tmp, "server.log"), "w")
         cls.proc = subprocess.Popen(
             [cls.rex, "server", "run", "--listen", cls.addr, "--config", init,
@@ -3725,6 +4199,76 @@ class RexServerTest(unittest.TestCase):
             old = rex.run(["block", "close", theirs], check=False)
             self.assertNotEqual(old.returncode, 0)
             self.assertIsNone(rex.close_block(theirs))  # closes it from the other session
+
+    def stale_pin_crew(self, name):
+        crew_dir = os.path.join(self.home, "config", "crews", name)
+        os.makedirs(crew_dir, exist_ok=True)
+        self.addCleanup(shutil.rmtree, crew_dir, True)
+        root = tempfile.mkdtemp(prefix="rc-pin-", dir=self.tmp)
+        with open(os.path.join(crew_dir, "crew.json"), "w") as f:
+            json.dump({"project": name, "root": root, "crew": []}, f)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("REX_")}
+        os.makedirs(os.path.join(self.home, "projects"), exist_ok=True)
+        # An instance id from before a Rex restart, inherited from an action.
+        env.update(REX_SERVER=self.addr, REX_CREW_SERVER_INSTANCE="instance-before-restart",
+                   REX_CREW_HOME=self.home, REX_CREW_CONFIG_HOME=os.path.join(self.home, "config"),
+                   REX_CREW_HOSTS="", REX_BIN=self.rex)
+        return env
+
+    def test_a_relay_outlives_its_actions_instance_pin(self):
+        env = self.stale_pin_crew("stalepin")
+        cli = [sys.executable, os.path.join(ROOT, "bin", "rex-crew"), "-p", "stalepin"]
+        # The pin is live: a plain command with the stale id refuses...
+        p = subprocess.run(cli + ["status"], env=env, capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("refusing", p.stderr)
+        # ...but a relay (also a re-exec'd one, which keeps its environment) doesn't.
+        p = subprocess.run(cli + ["relay", "--once"], env=env, capture_output=True, text=True,
+                           timeout=30)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("refusing", p.stderr + p.stdout)
+        # A relay ensure_relay starts runs on, without the pin in its environment.
+        project = rc.Project(config_path=os.path.join(self.home, "config", "crews", "stalepin",
+                                                      "crew.json"))
+        with mock_env(env):
+            self.assertTrue(rc.ensure_relay(project, self.rex))
+            log = os.path.join(rc.state_home(), "projects", "stalepin.relay.log")
+            text = ""
+            for _ in range(50):
+                time.sleep(0.2)
+                with open(log) as f:
+                    text = f.read()
+                if "started for" in text:
+                    break
+            time.sleep(1.5)  # a refusing relay would be dead by now
+            alive = rc.relay_running(project)
+        pid = int(re.search(r"relay (\d+): started", text).group(1))
+        try:
+            os.kill(pid, 15)
+        except ProcessLookupError:
+            pass
+        self.assertTrue(alive, text)
+        self.assertNotIn("refusing", text)
+
+    def test_actions_reach_the_server_that_ran_them(self):
+        # A home crew on the throwaway server whose leader pane is open there:
+        # crew_projects{tabs} only finds the tab if its rex-crew asks this
+        # server, not the decoy REX_SERVER the server inherited.
+        block = self.new_session("rc-pin")
+        crew_dir = os.path.join(self.home, "config", "crews", "pinned")
+        os.makedirs(crew_dir, exist_ok=True)
+        self.addCleanup(shutil.rmtree, crew_dir, True)
+        self.addCleanup(lambda: os.path.exists(os.path.join(self.home, "projects", "pinned.json"))
+                        and os.remove(os.path.join(self.home, "projects", "pinned.json")))
+        with open(os.path.join(crew_dir, "crew.json"), "w") as f:
+            json.dump({"project": "pinned", "root": self.tmp, "crew": []}, f)
+        os.makedirs(os.path.join(self.home, "projects"), exist_ok=True)
+        with open(os.path.join(self.home, "projects", "pinned.json"), "w") as f:
+            json.dump({"leader": {"block_id": block}, "crew": {}}, f)
+        _, rows = rc.host_projects(self.rex, self.addr, timeout=20, tabs=True)
+        tab = [r for r in rows if r["name"] == "pinned"][0]["tab"]
+        self.assertIsNotNone(tab)
+        self.assertIn(block, tab["blocks"])
 
     def test_crew_projects_reports_the_servers_host_id(self):
         host_id, rows = rc.host_projects(self.rex, self.addr, timeout=10)
@@ -4082,6 +4626,9 @@ class RexConfigCheckTest(unittest.TestCase):
         names = [a["name"] for a in report["actions"]]
         self.assertIn("crew_next", names)
         self.assertIn("crew_prev", names)
+        update = [a for a in report["actions"] if a["name"] == "crew_update"][0]["args"]
+        for arg in ("check", "restart_idle", "all_projects", "reload_report"):
+            self.assertIn(arg, json.dumps(update))
         lists = [a for a in report["actions"] if a["name"] == "crew_projects"][0]["args"]
         self.assertIn("tabs", json.dumps(lists))
 

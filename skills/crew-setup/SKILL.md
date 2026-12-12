@@ -136,3 +136,5 @@ the gaps by doing the work itself.
 - Close every crew pane but keep yours: `rex-crew down`. The relay keeps
   running and stops by itself about a minute after the tab is closed.
 - Start a member over in a new session: `rex-crew restart NAME --fresh`.
+- Update rex-crew itself: `rex-crew update` (`--restart-idle` also restarts
+  idle crew members so they load new skills).

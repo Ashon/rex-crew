@@ -7,6 +7,8 @@
 --   * "Crew: Next Project" and "Crew: Previous Project" (Shift-Cmd-K and
 --     Shift-Cmd-J): go to the next or previous crew project whose tab is open,
 --     here or on another host, without opening or repairing anything
+--   * "Crew: Update rex-crew" (`rex -S HOST do crew_update`), which
+--     `rex-crew update --host` calls to update another host
 --   * the "Crew: List Projects" action (`rex -S HOST do crew_projects`), which
 --     other machines call to list this host's projects
 --   * resume rules so OpenCode and Codex crew members come back after Rex restarts
@@ -108,17 +110,40 @@ local function binding_for(key)
   return nil
 end
 
+-- This server's own address and instance. rex-crew runs from an action must
+-- reach this server, not whatever REX_SERVER the server inherited when it was
+-- started (a throwaway server started from a pane of the real one, say).
+local function this_server()
+  local ok, st = pcall(rex.call, "server.status")
+  if not ok or type(st) ~= "table" then return nil, nil end
+  local endpoint
+  for _, l in ipairs(st.listeners or {}) do
+    if type(l) == "table" and l.transport == "unix" and type(l.endpoint) == "string" then
+      if l.primary or endpoint == nil then endpoint = l.endpoint end
+    end
+  end
+  return endpoint, st.instance_id
+end
+
 local function crew_runner(cfg)
-  return function(argv, timeout)
+  -- allow_fail returns stdout even when the command exits non-zero (it still
+  -- printed JSON saying why).
+  return function(argv, timeout, allow_fail)
     local cmd = {}
     if cfg.python then cmd[#cmd + 1] = cfg.python end
     cmd[#cmd + 1] = cfg.cli
     for _, a in ipairs(argv) do cmd[#cmd + 1] = a end
+    local endpoint, instance = this_server()
     local r, err = rex.exec(cmd, {
-      env = { REX_BIN = cfg.rex_bin, REX_BLOCK = false },
+      -- false removes a variable; rex-crew checks the instance before it
+      -- acts on a server (check_pinned_server).
+      env = { REX_BIN = cfg.rex_bin, REX_BLOCK = false, REX_SESSION = false,
+              REX_SERVER = endpoint or false,
+              REX_CREW_SERVER_INSTANCE = instance or false },
       timeout = timeout or 25,
     })
     if r == nil then error("rex-crew: " .. tostring(err), 0) end
+    if not r.ok and allow_fail and r.stdout ~= "" then return r.stdout end
     if not r.ok then
       local msg = r.stderr ~= "" and r.stderr or r.stdout
       error(msg:gsub("%s+$", ""), 0)
@@ -258,6 +283,35 @@ local function define_actions(crew, cfg)
       run = cycle(crew, cfg, a[2]),
     }
   end
+
+  -- `rex-crew update --host HOST` runs this on HOST. The update can't reload
+  -- Rex's config itself (a reload cancels the action that asked for it), so
+  -- it does that from a detached process afterwards; reload_report then says
+  -- how that went.
+  rex.action{
+    name = "crew_update",
+    title = "Crew: Update rex-crew",
+    description = "Update this host's rex-crew checkout (git pull --ff-only) and apply it "
+      .. "(used by `rex-crew update --host` on other machines)",
+    category = "Crew",
+    keywords = "rex-crew crew update upgrade pull reload host",
+    args = { check = "boolean?", restart_idle = "boolean?", all_projects = "boolean?",
+             reload_report = "boolean?" },
+    run = function(ctx, args)
+      args = args or {}
+      local argv
+      if args.reload_report then
+        argv = { "update", "--reload-report" }
+      else
+        argv = { "update", "--json", "--reload-later" }
+        if args.check then argv[#argv + 1] = "--check" end
+        if args.restart_idle then argv[#argv + 1] = "--restart-idle" end
+        if args.all_projects then argv[#argv + 1] = "--all-projects" end
+      end
+      -- Kept as JSON text, like crew_projects.
+      return { result = crew(argv, 220, true) }
+    end,
+  }
 
   -- Other machines list this host's projects with `rex -S HOST do crew_projects`.
   rex.action{

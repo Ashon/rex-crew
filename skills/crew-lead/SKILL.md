@@ -45,6 +45,7 @@ stop and delegate it instead.
 | Messages so far, or not yet delivered | `rex-crew log`, `rex-crew log --pending` |
 | Restart a stuck member | `rex-crew restart NAME` (`--fresh` for a new session) |
 | Change a member's effort (or model) | `rex-crew set effort LEVEL --for NAME`, then `rex-crew restart NAME` |
+| Update rex-crew (the user asks) | `rex-crew update --restart-idle` (`--check` first to see what changes); then tell the user to restart the leader by hand |
 | Bring the tab back in shape | `rex-crew open` |
 
 For a long task, pipe it in: `rex-crew send NAME < task.md`.

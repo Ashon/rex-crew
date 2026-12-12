@@ -275,12 +275,34 @@ def block_target(block):
     return ["-s", block, "-b", block]
 
 
+def check_pinned_server(rex_bin):
+    """When an action runs rex-crew, rex_crew.lua names the server that ran it
+    (REX_CREW_SERVER_INSTANCE) and points REX_SERVER at it. Make sure the rex
+    CLI really reaches that server, and not one REX_SERVER was inherited from,
+    before acting on it. Raises CrewError on a mismatch; does nothing outside
+    an action."""
+    want = os.environ.get("REX_CREW_SERVER_INSTANCE")
+    if not want:
+        return
+    code, out, err = run_rex(rex_bin, ["whoami", "--json"], 10)
+    try:
+        have = (json.loads(out) or {}).get("instance_id") if code == 0 else None
+    except ValueError:
+        have = None
+    if have != want:
+        raise CrewError("the rex CLI reaches server %s (REX_SERVER=%s), not the one that ran "
+                        "this action (%s); refusing to act on it"
+                        % (have or "?(%s)" % (first_line(err) or "no answer"),
+                           os.environ.get("REX_SERVER") or "unset", want))
+
+
 class Rex:
     """Thin wrapper over the rex CLI. Every call is one subprocess."""
 
     def __init__(self):
         self.bin = find_rex()
         self._sessions = None
+        check_pinned_server(self.bin)
 
     def run(self, args, input_text=None, check=True):
         try:
@@ -1708,11 +1730,21 @@ def relay_running(project):
     return False
 
 
+def outliving_env(env=None):
+    """The environment for a process that outlives the action that started it
+    (a relay, a background refresh). The pinned server's instance id goes: it
+    changes when Rex restarts, and such a process would then refuse every Rex
+    call. REX_SERVER (the server's socket path) stays; it survives restarts."""
+    env = dict(os.environ if env is None else env)
+    env.pop("REX_CREW_SERVER_INSTANCE", None)
+    return env
+
+
 def ensure_relay(project, rex_bin=None):
     """Start the project's relay unless one is running. Returns True if started."""
     if os.environ.get("REX_CREW_NO_RELAY") or relay_running(project):
         return False
-    env = dict(os.environ)
+    env = outliving_env()
     env.pop("REX_BLOCK", None)
     try:
         env["REX_BIN"] = rex_bin or find_rex()
@@ -1817,6 +1849,9 @@ def cmd_relay(args):
     say = lambda text: print("%s relay %d: %s" % (now_iso(), os.getpid(), text), flush=True)
     if not args.once:
         say("started for %s" % project.root)
+    # A relay outlives the action that may have started it; a re-exec keeps
+    # this environment, so drop the instance pin here too (see outliving_env).
+    os.environ.pop("REX_CREW_SERVER_INSTANCE", None)
     rex = Rex()
     gone = 0
     last_tick = last_check = last_sync = last_code = 0.0
@@ -2321,7 +2356,8 @@ def start_base_refresh(cache, key, command, data):
     subprocess.Popen([sys.executable, os.path.realpath(__file__), "statusline",
                       "--claude-refresh", cache, "--key", key, "--base-command", command],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                     stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
+                     stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True,
+                     env=outliving_env())
 
 
 def claude_base_refresh(args):
@@ -3448,18 +3484,25 @@ def cmd_restart(args):
         raise CrewError("no crew member named %r" % args.name)
     world = World(rex)
     with project.lock():
-        slot = project.slot(args.name)
-        block = slot.get("block_id")
-        if not world.alive(block):
-            raise CrewError("%s has no open pane; run `rex-crew open`" % args.name)
-        learn_session(rex, project, member, slot, world.proc(block))
-        if not is_shell_process(world.proc(block)):
-            if not stop_agent(rex, block, world.proc(block)):
-                raise CrewError("could not stop the agent in %s's pane" % args.name)
-        argv = launch(rex, project, member, slot, fresh=args.fresh)
+        argv = restart_member(rex, project, world, member, fresh=args.fresh)
         project.save_state()
     ensure_relay(project, rex.bin)
     print("restarted %s: %s" % (args.name, shell_join(argv) if argv else "(shell)"))
+
+
+def restart_member(rex, project, world, member, fresh=False):
+    """Stop the agent in a member's pane and start it again (resuming its
+    session unless fresh). Returns the command typed. Hold project.lock()."""
+    name = member["name"]
+    slot = project.slot(name)
+    block = slot.get("block_id")
+    if not world.alive(block):
+        raise CrewError("%s has no open pane; run `rex-crew open`" % name)
+    learn_session(rex, project, member, slot, world.proc(block))
+    if not is_shell_process(world.proc(block)):
+        if not stop_agent(rex, block, world.proc(block)):
+            raise CrewError("could not stop the agent in %s's pane" % name)
+    return launch(rex, project, member, slot, fresh=fresh)
 
 
 def cmd_down(args):
@@ -3963,7 +4006,8 @@ def refresh_in_background():
     try:
         subprocess.Popen([sys.executable, os.path.realpath(__file__), "cycle", "--refresh"],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True)
+                         stderr=subprocess.DEVNULL, start_new_session=True,
+                         env=outliving_env())
     except OSError:
         pass
 
@@ -4089,6 +4133,548 @@ def cmd_cycle(args):
     print("%s (%d of %d)" % (result["target"]["label"], i + 1, len(tabs)))
     if note:
         print("rex-crew: %s" % note, file=sys.stderr)
+
+
+# ---------------------------------------------------------------------------
+# Updating rex-crew
+#
+# `rex-crew update` brings the checkout rex-crew runs from up to date (a
+# fast-forward of its branch's upstream) and applies what it can:
+#   * Rex's config is reloaded: Rex doesn't watch the Lua files. A reload
+#     cancels the action that asked for it, so when an action runs the update
+#     (crew_update, for --host) the reload runs afterwards, detached.
+#   * Claude Code reads the plugin from this folder at each session start; its
+#     recorded version is brought in step (`claude plugin update`).
+#   * Relays restart on the new code by themselves; their logs are read to
+#     confirm it.
+#   * Running agents keep the skills they loaded: --restart-idle restarts the
+#     idle crew members (never a busy one, the leader or this pane), and the
+#     summary names what else needs a restart.
+
+UPDATE_RELAY_WAIT = 25      # seconds to wait for the relays to log their restart
+# Inside crew_update (another host asked; rex_crew.lua gives the command 220s)
+# every step gets less: fetch 60 + plugin 30 + 2 x 40 + relays 10 < 220.
+UPDATE_ACTION_LIMITS = {"fetch": 60, "plugin": 40, "plugin_list": 30, "relays": 10}
+UPDATE_LIMITS = {"fetch": 120, "plugin": 120, "plugin_list": 60, "relays": UPDATE_RELAY_WAIT}
+UPDATE_HOST_TIMEOUT = 240   # seconds for a whole update on another host
+UPDATE_RELOAD_DELAY = 2     # seconds a deferred reload waits for its action to end
+VERSION_RE = re.compile(r'^VERSION = "([^"]+)"', re.M)
+SKILL_DIRS = ("skills/", ".claude-plugin/", ".agents/", ".codex-plugin/", "rex/opencode/")
+
+
+class UpdateRefused(CrewError):
+    """The checkout can't be updated as it is; nothing was changed."""
+
+
+def checkout_root():
+    """The folder rex-crew runs from (bin/rex-crew's parent's parent)."""
+    return os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+
+
+def git(root, *argv, timeout=60):
+    """git in root. It can't prompt: no terminal (its own session, so ssh can't
+    open /dev/tty either), no credential prompt, and ssh in batch mode unless
+    the user configured an ssh command of their own."""
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C")
+    if not env.get("GIT_SSH_COMMAND") and not env.get("GIT_SSH"):
+        try:
+            own = subprocess.run(["git", "-C", root, "config", "core.sshCommand"],
+                                 capture_output=True, text=True, timeout=10,
+                                 stdin=subprocess.DEVNULL).stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            own = ""
+        if not own:
+            env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes"
+    try:
+        p = subprocess.run(["git", "-C", root] + list(argv), capture_output=True, text=True,
+                           timeout=timeout, stdin=subprocess.DEVNULL, env=env,
+                           start_new_session=True)
+    except FileNotFoundError:
+        return 127, "", "git is not installed"
+    except subprocess.TimeoutExpired:
+        return 124, "", "git %s took over %ds" % (argv[0], timeout)
+    return p.returncode, p.stdout.strip(), p.stderr.strip()
+
+
+def version_at(root, rev):
+    code, text, _ = git(root, "show", "%s:bin/rex-crew" % rev)
+    m = VERSION_RE.search(text) if code == 0 else None
+    return m.group(1) if m else None
+
+
+def plan_update(root, fetch=True, fetch_timeout=120):
+    """What updating the checkout would do: {root, branch, upstream, old, new,
+    ahead, commits, files, old_version, new_version}. Raises UpdateRefused."""
+    code, top, _ = git(root, "rev-parse", "--show-toplevel")
+    if code != 0:
+        raise UpdateRefused("%s isn't a git checkout; update rex-crew the way it was "
+                            "installed" % root)
+    if os.path.realpath(top) != os.path.realpath(root):
+        raise UpdateRefused("%s is inside the git checkout %s, not one of its own" % (root, top))
+    code, branch, _ = git(root, "symbolic-ref", "--short", "-q", "HEAD")
+    if code != 0:
+        raise UpdateRefused("%s has no branch checked out (detached HEAD); check one out "
+                            "first" % root)
+    code, upstream, _ = git(root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
+    if code != 0:
+        raise UpdateRefused(
+            "branch %s in %s has no upstream, so there is nothing to pull. Merge main into it "
+            "by hand (git fetch origin && git merge origin/main), then run `rex-crew update` "
+            "again to apply it" % (branch, root))
+    code, dirty, _ = git(root, "status", "--porcelain", "--untracked-files=no")
+    if code != 0 or dirty:
+        raise UpdateRefused("%s has uncommitted changes; commit or stash them first:\n%s"
+                            % (root, dirty or "(git status failed)"))
+    if fetch:
+        code, remote, _ = git(root, "config", "branch.%s.remote" % branch)
+        if code == 0 and remote and remote != ".":
+            code, _, err = git(root, "fetch", "--quiet", remote, timeout=fetch_timeout)
+            if code != 0:
+                raise UpdateRefused("git fetch %s failed: %s" % (remote, first_line(err)))
+    _, old, _ = git(root, "rev-parse", "HEAD")
+    _, new, _ = git(root, "rev-parse", "@{u}")
+    _, base, _ = git(root, "merge-base", "HEAD", "@{u}")
+    plan = {"root": root, "branch": branch, "upstream": upstream, "old": old, "new": new,
+            "ahead": 0, "commits": [], "files": [],
+            "old_version": version_at(root, "HEAD"), "new_version": version_at(root, "@{u}")}
+    if base == new:  # nothing new upstream; maybe local commits on top
+        _, ahead, _ = git(root, "rev-list", "--count", "@{u}..HEAD")
+        plan["ahead"] = int(ahead or 0)
+        plan["new"], plan["new_version"] = old, plan["old_version"]
+        return plan
+    if base != old:
+        _, ahead, _ = git(root, "rev-list", "--count", "@{u}..HEAD")
+        raise UpdateRefused("%s has %s commit(s) that %s doesn't: not a fast-forward. Merge "
+                            "%s by hand, then run `rex-crew update` again to apply it"
+                            % (branch, ahead or "some", upstream, upstream))
+    _, log, _ = git(root, "log", "--oneline", "--no-decorate", "HEAD..@{u}")
+    _, files, _ = git(root, "diff", "--name-only", "HEAD", "@{u}")
+    plan["commits"] = log.splitlines()
+    plan["files"] = files.splitlines()
+    return plan
+
+
+def reload_rex(rex_bin, root):
+    """`rex config reload` here, and where Rex loads rex_crew.lua from.
+    {ok, generation, diagnostics, error, loaded_from, note}."""
+    out = {"ok": False, "generation": None, "diagnostics": [], "error": None,
+           "loaded_from": None, "note": None}
+    try:
+        check_pinned_server(rex_bin)  # never reload a server nobody asked about
+    except CrewError as e:
+        out["error"] = str(e)
+        return out
+    code, text, err = run_rex(rex_bin, ["config", "reload", "--json"], 30)
+    try:
+        data = json.loads(text) if text.strip() else {}
+    except ValueError:
+        data = {}
+    out["generation"] = data.get("generation") if isinstance(data, dict) else None
+    out["diagnostics"] = (data.get("diagnostics") or []) if isinstance(data, dict) else []
+    out["ok"] = code == 0
+    if code != 0 and not out["diagnostics"]:
+        out["error"] = first_line(err) or "rex config reload exited %d" % code
+    code, text, _ = run_rex(rex_bin, ["actions", "--json"], 15)
+    try:
+        data = json.loads(text) if code == 0 and text.strip() else None
+    except ValueError:
+        data = None
+    actions = data.get("actions", data) if isinstance(data, dict) else data
+    if isinstance(actions, list):
+        found = [a for a in actions if isinstance(a, dict) and a.get("name") == "crew_open"]
+        source = (found[0].get("source") or "") if found else ""
+        path = re.sub(r":\d+$", "", source)
+        if not found:
+            out["note"] = "Rex hasn't loaded rex-crew's actions; run `install.sh --rex`"
+        elif path:
+            out["loaded_from"] = path
+            mine = os.path.join(os.path.realpath(root), "rex", "rex_crew.lua")
+            # Rex gives a file below the config's folder relative to it.
+            same = os.path.realpath(path) == mine if os.path.isabs(path) else \
+                mine.endswith(os.sep + os.path.normpath(path))
+            if not same:
+                out["note"] = ("Rex loads rex-crew from %s, not from this checkout; update "
+                               "that copy (rexd?) too" % path)
+    return out
+
+
+def reload_state_path():
+    return os.path.join(state_home(), "update-reload.json")
+
+
+def schedule_reload():
+    """Reload Rex's config from a detached process once the action that runs
+    this update has ended: a reload cancels a running action. It keeps the
+    pinned instance id on purpose: it lives two seconds, and if Rex restarted
+    meanwhile it must not reload whichever server answers now."""
+    os.makedirs(state_home(), exist_ok=True)
+    write_json(reload_state_path(), {"scheduled_at": time.time(), "done": False})
+    subprocess.Popen([sys.executable, os.path.realpath(__file__), "update", "--reload-now"],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
+
+
+def deferred_reload():
+    time.sleep(UPDATE_RELOAD_DELAY)
+    try:
+        result = reload_rex(find_rex(), checkout_root())
+    except CrewError as e:
+        result = {"ok": False, "error": str(e), "diagnostics": []}
+    state = read_json(reload_state_path(), {}) or {}
+    state.update(result, done=True, done_at=time.time())
+    write_json(reload_state_path(), state)
+
+
+def claude_plugin_step(root, check=False, claude=None, limits=None):
+    """Bring Claude Code's record of the rex-crew plugin in step with this
+    checkout. {installed, id, version, folder, updated, note}."""
+    limits = limits or UPDATE_LIMITS
+    claude = claude or shutil.which("claude")
+    if not claude:
+        return {"installed": False}
+    try:
+        p = subprocess.run([claude, "plugin", "list", "--json"], capture_output=True, text=True,
+                           timeout=limits["plugin_list"], stdin=subprocess.DEVNULL)
+        entries = json.loads(p.stdout) if p.returncode == 0 and p.stdout.strip() else None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        entries = None
+    if isinstance(entries, dict):
+        entries = entries.get("installed") or entries.get("plugins")
+    if not isinstance(entries, list):
+        return {"installed": None, "note": "couldn't read `claude plugin list --json`"}
+    mine = [e for e in entries if isinstance(e, dict) and str(e.get("id", "")).startswith(
+        "rex-crew@")]
+    if not mine:
+        return {"installed": False}
+    e = mine[0]
+    res = {"installed": True, "id": e["id"], "version": e.get("version"),
+           "folder": e.get("readFromFolder"), "updated": False, "note": None}
+    folder = e.get("readFromFolder")
+    if folder and os.path.realpath(folder) != os.path.realpath(root):
+        res["note"] = "Claude Code reads rex-crew from %s, not this checkout" % folder
+        return res
+    if folder and e.get("folderVersion") in (None, e.get("version")):
+        return res  # read from here, and its recorded version is current
+    if check:
+        res["note"] = "would run `claude plugin update %s`" % e["id"]
+        return res
+    calls = [] if folder else [[claude, "plugin", "marketplace", "update",
+                                e["id"].split("@", 1)[1]]]
+    calls.append([claude, "plugin", "update", e["id"]])
+    for argv in calls:
+        try:
+            p = subprocess.run(argv, capture_output=True, text=True, timeout=limits["plugin"],
+                               stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired) as err:
+            res["note"] = "`%s` failed: %s" % (" ".join(argv[1:]), err)
+            return res
+        if p.returncode != 0:
+            res["note"] = "`%s` failed: %s" % (" ".join(argv[1:]),
+                                               first_line(p.stderr or p.stdout))
+            return res
+    res["updated"] = True
+    res["version"] = e.get("folderVersion") or res["version"]
+    return res
+
+
+def known_projects():
+    """Every project on this machine that can be loaded."""
+    out = []
+    for name in sorted(set(load_registry()) | set(home_crews())):
+        try:
+            out.append(load_project_by_name(name))
+        except CrewError:
+            pass
+    return out
+
+
+def relay_restarts(projects, since, wait=UPDATE_RELAY_WAIT, sleep=time.sleep):
+    """Read the relays' logs for their restart on the new code. since is an
+    ISO time; returns [{project, status, line}] with status "restarted",
+    "rejected" (the new code didn't load; the old relay runs on), "unconfirmed"
+    (nothing logged in time) or "not running"."""
+    waiting, out = {}, []
+    for project in projects:
+        try:
+            running = relay_running(project)
+        except OSError:
+            running = False
+        if not running:
+            out.append({"project": project.name, "status": "not running", "line": None})
+            continue
+        waiting[project.name] = os.path.join(state_home(), "projects",
+                                             project.name + ".relay.log")
+    deadline = time.monotonic() + wait
+    while True:
+        for name, path in list(waiting.items()):
+            try:
+                with open(path, errors="replace") as f:
+                    lines = f.read().splitlines()[-200:]
+            except OSError:
+                lines = []
+            for line in lines:
+                if line[:20] < since:
+                    continue
+                if "changed on disk; restarting" in line:
+                    out.append({"project": name, "status": "restarted", "line": line})
+                elif "doesn't load" in line:
+                    out.append({"project": name, "status": "rejected", "line": line})
+                else:
+                    continue
+                del waiting[name]
+                break
+        if not waiting or time.monotonic() >= deadline:
+            break
+        sleep(1)
+    out += [{"project": n, "status": "unconfirmed", "line": None} for n in waiting]
+    return sorted(out, key=lambda r: r["project"])
+
+
+def restart_idle_members(projects, me=None):
+    """Restart crew members whose agent is idle or done so they load new skills.
+    Never the leader, a busy member, a plain shell, or the pane running this
+    (me = (project, name)). Returns (restarted, skipped) lists of dicts."""
+    rex = Rex()
+    world = World(rex)
+    restarted, skipped = [], []
+    for project in projects:
+        rows = member_rows(rex, project, world)
+        for row in rows[1:]:
+            who = {"project": project.name, "name": row["name"]}
+            state = row_state(row)
+            why = None
+            if me and (project.name, row["name"]) == tuple(me):
+                why = "this pane"
+            elif row.get("shell") or state == "shell":
+                why = "a plain shell"
+            elif row["pane"] != "open" or not row["running"]:
+                why = "not running"
+            elif state not in ("idle", "done"):
+                why = state
+            if why:
+                skipped.append(dict(who, reason=why))
+                continue
+            try:
+                with project.lock():
+                    # The state above can be seconds old: ask again, just before.
+                    slot = project.slot(row["name"])
+                    now = (rex.program_state(slot.get("block_id"), slot.get("session"))
+                           or {}).get("state")
+                    if now not in ("idle", "done"):
+                        skipped.append(dict(who, reason="now %s" % (now or "unknown")))
+                        continue
+                    restart_member(rex, project, world, project.member(row["name"]))
+                    project.save_state()
+                restarted.append(who)
+            except CrewError as e:
+                skipped.append(dict(who, reason=str(e)))
+        if any(r["project"] == project.name for r in restarted):
+            ensure_relay(project, rex.bin)
+    return restarted, skipped
+
+
+def update_here(check=False, restart_idle=False, all_projects=False, project_arg=None,
+                reload_later=False, fetch=True, root=None):
+    """Update this machine's checkout and apply it. Returns the result dict."""
+    root = root or checkout_root()
+    limits = UPDATE_ACTION_LIMITS if reload_later else UPDATE_LIMITS
+    res = {"host": None, "root": root, "status": None, "reason": None, "needs": [],
+           "notes": []}
+    try:
+        plan = plan_update(root, fetch=fetch, fetch_timeout=limits["fetch"])
+    except UpdateRefused as e:
+        res.update(status="refused", reason=str(e))
+        return res
+    res.update(plan)
+    if plan["old"] == plan["new"]:
+        res["status"] = "up to date"
+        if plan["ahead"]:
+            res["notes"].append("%s has %d commit(s) not in %s"
+                                % (plan["branch"], plan["ahead"], plan["upstream"]))
+        return res
+    if check:
+        res["status"] = "would update"
+        return res
+    since = now_iso()
+    code, _, err = git(root, "merge", "--ff-only", "--quiet", plan["new"])
+    if code != 0:
+        res.update(status="failed", reason="git merge --ff-only failed: %s" % first_line(err))
+        return res
+    res["status"] = "updated"
+    files = plan["files"]
+    # Rex's config.
+    try:
+        rex_bin = find_rex()
+    except CrewError as e:
+        rex_bin = None
+        res["reload"] = {"ok": False, "error": str(e)}
+    if rex_bin and not reload_later:
+        res["reload"] = reload_rex(rex_bin, root)
+    # Claude Code's plugin record.
+    res["claude_plugin"] = claude_plugin_step(root, limits=limits)
+    # Relays: they watch bin/rex-crew.
+    projects = known_projects()
+    if "bin/rex-crew" in files:
+        res["relays"] = relay_restarts(projects, since, wait=limits["relays"])
+    # Agents keep what they loaded.
+    skills = [f for f in files if f.startswith(SKILL_DIRS)]
+    if skills:
+        if restart_idle:
+            try:
+                mine = projects if all_projects else [resolve_project(project_arg)]
+                me = identify_block(os.environ.get("REX_BLOCK"))
+                res["restarted"], res["not_restarted"] = restart_idle_members(mine, me)
+            except CrewError as e:  # the update itself went through
+                res["notes"].append("restarting idle members failed: %s" % e)
+        res["needs"].append(
+            "agents that should use the new skills: a Claude Code, Codex or OpenCode "
+            "session loads them when it starts (or /reload-plugins in Claude Code)"
+            + ("; busy members and the leader were left alone" if restart_idle else
+               "; `rex-crew update --restart-idle` restarts the idle crew members, "
+               "`rex-crew restart NAME` one member, and the leader is restarted by hand"))
+    if rex_bin and reload_later:
+        # Last: the reload cancels the action running this, so it must come
+        # after everything else, once the action has returned.
+        schedule_reload()
+        res["reload"] = {"scheduled": True}
+    return res
+
+
+def update_summary(res):
+    """Short text lines for an update result."""
+    host = res.get("host")
+    where = "" if not host else "%s: " % host_short(host)
+    short_sha = lambda s: (s or "?")[:7]
+    status = res.get("status")
+    if status in ("refused", "failed", "error"):
+        return ["%srex-crew not updated: %s" % (where, res.get("reason"))]
+    ver = lambda a, b: a if a == b else "%s -> %s" % (a, b)
+    if status == "up to date":
+        lines = ["%srex-crew is up to date (%s, %s)" % (where, short_sha(res.get("old")),
+                                                        res.get("old_version"))]
+        return lines + ["  " + n for n in res.get("notes") or []]
+    lines = ["%srex-crew %s: %s -> %s (%s), %d commit(s), %d file(s)" % (
+        where, "would update" if status == "would update" else "updated",
+        short_sha(res.get("old")), short_sha(res.get("new")),
+        ver(res.get("old_version"), res.get("new_version")), len(res.get("commits") or []),
+        len(res.get("files") or []))]
+    if status == "would update":
+        lines += ["  " + c for c in (res.get("commits") or [])[:10]]
+        return lines
+    rl = res.get("reload") or {}
+    if rl.get("scheduled"):
+        lines.append("  Rex config: reload scheduled")
+    elif rl.get("ok") and not rl.get("diagnostics"):
+        lines.append("  Rex config reloaded (generation %s), no problems" % rl.get("generation"))
+    elif rl:
+        problems = rl.get("diagnostics") or [rl.get("error")]
+        lines.append("  Rex config reload: %s" % "; ".join(
+            str(p.get("message", p) if isinstance(p, dict) else p) for p in problems if p))
+    if rl.get("note"):
+        lines.append("  note: %s" % rl["note"])
+    cp = res.get("claude_plugin") or {}
+    if cp.get("installed"):
+        folder = cp.get("folder")
+        if not folder:
+            text = "installed as a copy"
+        elif os.path.realpath(folder) == os.path.realpath(res.get("root") or checkout_root()):
+            text = "reads this checkout"
+        else:
+            text = "reads %s" % folder
+        if cp.get("updated"):
+            text += "; recorded version brought to %s" % cp.get("version")
+        lines.append("  Claude Code plugin %s: %s" % (cp.get("id"), text))
+    if cp.get("note"):
+        lines.append("  note: %s" % cp["note"])
+    relays = res.get("relays")
+    if relays:
+        by = {}
+        for r in relays:
+            by.setdefault(r["status"], []).append(r["project"])
+        lines.append("  relays: " + "; ".join("%s %s" % (k, ", ".join(v))
+                                              for k, v in sorted(by.items())))
+    elif "bin/rex-crew" not in (res.get("files") or []):
+        lines.append("  relays: no new relay code")
+    if res.get("restarted") is not None:
+        lines.append("  restarted idle members: %s" % (", ".join(
+            "%s/%s" % (r["project"], r["name"]) for r in res["restarted"]) or "none"))
+    for n in res.get("notes") or []:
+        lines.append("  note: %s" % n)
+    for n in res.get("needs") or []:
+        lines.append("  still needs a restart: %s" % n)
+    return lines
+
+
+def update_on_host(rex_bin, host, check, restart_idle, all_projects,
+                   timeout=UPDATE_HOST_TIMEOUT, sleep=time.sleep):
+    """Run `rex-crew update` on another host through its crew_update action.
+    There is no current project there, so --restart-idle covers them all."""
+    args = {"check": bool(check), "restart_idle": bool(restart_idle),
+            "all_projects": bool(all_projects or restart_idle)}
+    try:
+        raw = host_action(rex_bin, host, "crew_update", args, timeout=timeout)
+        res = json.loads(raw.get("result")) if isinstance(raw, dict) else None
+        if not isinstance(res, dict):
+            raise ValueError
+    except CrewError as e:
+        return {"host": host, "status": "error", "reason": str(e)}
+    except (TypeError, ValueError):
+        return {"host": host, "status": "error", "reason": "crew_update's answer isn't JSON"}
+    res["host"] = host
+    if (res.get("reload") or {}).get("scheduled"):
+        deadline = time.monotonic() + UPDATE_RELOAD_DELAY + 20
+        while time.monotonic() < deadline:
+            sleep(1)
+            try:
+                raw = host_action(rex_bin, host, "crew_update", {"reload_report": True},
+                                  timeout=15)
+                rep = json.loads(raw.get("result") or "{}")
+            except (CrewError, TypeError, ValueError, AttributeError):
+                continue
+            if isinstance(rep, dict) and rep.get("done"):
+                rep.pop("done", None)
+                res["reload"] = rep
+                break
+        else:
+            res["reload"] = {"ok": False, "error": "no reload report within 20s"}
+    return res
+
+
+def cmd_update(args):
+    if args.reload_now:
+        return deferred_reload()
+    if args.reload_report:
+        print(json.dumps(read_json(reload_state_path(), {}) or {}))
+        return
+    named = list(args.host or [])
+    rex_bin = None
+    hosts = []
+    if args.all_hosts or named:
+        rex_bin = find_rex()
+        hosts = rex_hosts(rex_bin) if args.all_hosts else []
+        hosts += [h for h in named if h not in hosts]
+    local = not named or args.all_hosts or any(is_local_host(h) for h in named)
+    results = []
+    if local:
+        results.append(update_here(args.check, args.restart_idle, args.all_projects,
+                                   args.project, reload_later=args.reload_later))
+    for h in hosts:
+        if is_local_host(h):
+            continue
+        results.append(update_on_host(rex_bin, h, args.check, args.restart_idle,
+                                      args.all_projects, args.timeout))
+    failed = any(r.get("status") in ("refused", "failed", "error") for r in results)
+    if args.json:
+        print(json.dumps(results[0] if len(results) == 1 and not hosts else results,
+                         indent=2, ensure_ascii=False))
+    else:
+        for r in results:
+            print("\n".join(update_summary(r)))
+    if failed:
+        sys.stdout.flush()
+        raise CrewError("%d of %d update(s) didn't go through" % (
+            sum(r.get("status") in ("refused", "failed", "error") for r in results),
+            len(results)))
 
 
 def cmd_projects(args):
@@ -4613,6 +5199,28 @@ def build_parser():
     sp.add_argument("--tabs", action="store_true",
                     help="add each project's open tab (\"tab\" in --json; slower)")
     sp.add_argument("--json", action="store_true")
+
+    sp = add("update", cmd_update, "update rex-crew's checkout (git pull --ff-only) and apply "
+             "it: reload Rex, update the Claude Code plugin's record, check the relays")
+    sp.add_argument("--check", action="store_true", help="only say what would change")
+    sp.add_argument("--restart-idle", action="store_true",
+                    help="also restart idle crew members (this project's, or every project's "
+                    "with --all-projects) so they load new skills; never a busy one or the "
+                    "leader")
+    sp.add_argument("--all-projects", action="store_true",
+                    help="with --restart-idle: every project on this machine")
+    sp.add_argument("--host", action="append", metavar="HOST",
+                    help="update this host instead, through Rex (repeatable; `local` is "
+                    "this machine)")
+    sp.add_argument("--all-hosts", action="store_true",
+                    help="update this machine and every host in `rex hosts` "
+                    "($REX_CREW_HOSTS replaces that list)")
+    sp.add_argument("--timeout", type=positive_seconds, default=UPDATE_HOST_TIMEOUT,
+                    help="seconds for each other host (default: %g)" % UPDATE_HOST_TIMEOUT)
+    sp.add_argument("--json", action="store_true")
+    sp.add_argument("--reload-later", action="store_true", help=argparse.SUPPRESS)
+    sp.add_argument("--reload-now", action="store_true", help=argparse.SUPPRESS)
+    sp.add_argument("--reload-report", action="store_true", help=argparse.SUPPRESS)
 
     sp = add("cycle", cmd_cycle, "go to the next or previous crew project tab that is open, "
              "on this machine and other hosts (what shift+cmd+k / shift+cmd+j do)")
