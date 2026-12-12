@@ -1,0 +1,7 @@
+{
+  "name": "rex-crew-statusline",
+  "version": "0.1.0",
+  "description": "OpenCode TUI plugin: shows the rex-crew status line under the prompt",
+  "type": "module",
+  "license": "MIT"
+}

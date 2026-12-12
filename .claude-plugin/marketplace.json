@@ -1,0 +1,15 @@
+{
+  "name": "rex-crew",
+  "owner": { "name": "ashon" },
+  "metadata": {
+    "description": "rex-crew: agent crews in Rex tabs"
+  },
+  "plugins": [
+    {
+      "name": "rex-crew",
+      "source": "./",
+      "description": "Run an agent crew in one Rex tab per project: this session leads, and Claude Code, Codex or OpenCode crew members work in panes beside it.",
+      "category": "productivity"
+    }
+  ]
+}

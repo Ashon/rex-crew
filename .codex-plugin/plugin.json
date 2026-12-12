@@ -1,0 +1,18 @@
+{
+  "name": "rex-crew",
+  "version": "0.2.0",
+  "description": "Run an agent crew in one Rex tab per project: this session leads, and Claude Code, Codex or OpenCode crew members work in panes beside it.",
+  "author": { "name": "ashon" },
+  "license": "MIT",
+  "keywords": ["rex", "agents", "crew", "multi-agent", "terminal"],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "rex-crew",
+    "shortDescription": "Agent crews in Rex tabs",
+    "longDescription": "Set up a crew of coding agents for a project in one Rex tab. The current session leads; Claude Code, Codex and OpenCode crew members run in panes beside it in auto permission mode, and the tab can be reopened after Rex restarts.",
+    "developerName": "ashon",
+    "category": "Developer Tools",
+    "capabilities": ["Interactive", "Write"],
+    "defaultPrompt": ["Set up a crew for this project", "Delegate this task to the crew"]
+  }
+}

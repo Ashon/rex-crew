@@ -1,0 +1,252 @@
+# rex-crew
+
+Run a crew of coding agents in Rex, one tab per
+project. The session you chat with is the leader, on the left. Crew members run
+in terminal panes beside it: Claude Code, Codex, OpenCode, a plain shell, or any
+CLI agent you define. Every agent starts in auto permission mode. When Rex or
+the computer restarts, one command or palette entry brings the tab back and
+resumes each agent's session.
+
+```
+┌──────────────────────────┬──────────────────────────┐
+│ leader (claude)          │ backend (codex)          │
+│                          ├──────────────────────────┤
+│ you talk to this one     │ frontend (claude)        │
+│                          ├──────────────────────────┤
+│                          │ reviewer (opencode)      │
+└──────────────────────────┴──────────────────────────┘
+               one Rex tab for the project
+```
+
+The crew is described in `.rex-crew/crew.json` in the project. No agent owns
+that file. Claude Code, Codex and OpenCode all set up and drive the crew with
+the same `rex-crew` command, so the config doesn't depend on which agent leads.
+
+## Install
+
+Requirements: macOS with Rex, `python3` 3.8 or later (the one that ships with
+the Xcode command line tools is fine), and the agents you want to use.
+
+```sh
+git clone https://github.com/Ashon/rex-crew.git ~/git/rex-crew
+~/git/rex-crew/install.sh
+```
+
+With no options, `install.sh` does all of this:
+
+| Option | What it does |
+| --- | --- |
+| `--bin` | Links `rex-crew` into `~/.local/bin` (set `REX_CREW_BIN_DIR` to change it) |
+| `--skills` | Links the skills into `~/.agents/skills`, where Codex and OpenCode find them |
+| `--claude` | Adds this folder as a Claude Code plugin marketplace and installs `rex-crew@rex-crew` |
+| `--rex` | Adds the **Crew: Open Project…** palette action and session resume rules to Rex's `init.lua` |
+| `--uninstall` | Removes all of the above. Project `.rex-crew/` folders are kept |
+
+`--rex` writes `~/.config/rex/rex_crew.lua` and adds one line to `init.lua`
+(a backup is saved as `init.lua.rex-crew.bak`). Run `rex-crew install-rex
+--uninstall` to take it out again.
+
+In Claude Code you can also install just the plugin from the clone:
+`claude plugin marketplace add ~/git/rex-crew` and then
+`claude plugin install rex-crew@rex-crew`. The skills need the `rex-crew`
+command, so run `install.sh --bin` too, or let the crew-setup skill do it.
+
+Codex can also install the plugin from this folder: it holds a Codex plugin
+(`.codex-plugin/plugin.json`) and a marketplace (`.agents/plugins/marketplace.json`).
+
+## Quick start
+
+Ask your agent, in a Rex pane in the project:
+
+> Set up a crew: a codex member for the backend, a claude member for the UI,
+> and an opencode reviewer.
+
+The agent runs the **crew-setup** skill (`/rex-crew:crew-setup` in Claude
+Code). Or do it yourself:
+
+```sh
+cd ~/src/myapp
+rex-crew init --leader claude
+rex-crew add backend  --agent codex    --role "Implements API and database changes"
+rex-crew add frontend --agent claude   --role "Builds UI components and pages"
+rex-crew add reviewer --agent opencode --role "Reviews diffs and runs the tests"
+rex-crew up --lead      # from a plain shell: open the crew, then start the leader here
+```
+
+From an agent already running in the pane, `rex-crew up` without `--lead`
+makes that agent the leader.
+
+Each member starts with a prompt to run `rex-crew brief NAME`, which tells it
+its role, the other members, and how to report back.
+
+## After Rex restarts
+
+Rex restores tabs and panes, and resumes agents that it knows how to resume.
+To get a project's tab in shape, or rebuild it if it is gone:
+
+- Rex command palette: **Crew: Open Project…**, then pick the project, or
+- a terminal: `rex-crew open myapp` (`rex-crew projects` lists them).
+
+Panes that are missing are created, agents that aren't running are started
+again with their previous session, and the tab is brought to the front.
+
+## Working with the crew
+
+The leader is an orchestrator. It talks with you, plans, hands every piece of
+work to the crew member whose role fits, follows up, and reviews the results.
+It does not edit files or run the work itself, even for small changes. The
+crew members do the hands-on work and report back. Both sides get this rule
+from their briefs, and the leader also from the **crew-lead** skill.
+
+The commands:
+
+| Command | Does |
+| --- | --- |
+| `rex-crew status` | Each member's pane and agent state (`idle`, `working`, `blocked`, `stopped`…) |
+| `rex-crew send NAME "task"` | Types a message into a member's prompt. `a,b` or `all` for several |
+| `rex-crew report "summary"` | A crew member reporting to the leader |
+| `rex-crew peek NAME` | The end of a member's pane |
+| `rex-crew log` | Messages so far; `--pending` for ones not delivered yet |
+| `rex-crew restart NAME` | Restarts a member's agent (`--fresh` for a new session) |
+| `rex-crew down` | Closes the crew panes; the leader stays |
+| `rex-crew add` / `remove` | Changes the crew; run `up` or `open` afterwards |
+
+Messages arrive as `[from NAME] …` in the receiver's prompt, with a line that
+tells it how to answer. A message to an agent that waits for the user (a
+permission or folder-trust question) is held and delivered when it is free.
+Messages are never typed into a plain shell pane, except as a command you send
+to a `shell` member yourself.
+
+### Status lines
+
+Each agent shows who it is in the crew, under its prompt:
+
+```
+◆ demo · leader │ bob ● working  carol ! blocked  dev ○ │ ✉ 1 queued
+◇ demo · bob (crew) · Writes shell scripts │ leader ✓ done
+```
+
+The leader sees every member's state (`●` working, `○` idle, `✓` done, `!`
+blocked, `✗` stopped or error) and how many messages wait for delivery. A
+crew member sees its role and the leader's state. Narrow panes get a shorter
+form. `rex-crew statusline` prints the line for the pane it runs in.
+
+- **Claude Code** runs it as its status line: `--settings` on the panes
+  rex-crew starts, and `.claude/settings.local.json` in the project for a
+  leader you started yourself (`up` adds it and keeps it out of git;
+  `rex-crew statusline --remove` takes it out). Your own status line keeps
+  showing below the crew line. It runs in the background and its last output
+  is reused, so a slow one doesn't hold up the display.
+- **OpenCode** loads the TUI plugin in `rex/opencode/` through
+  `OPENCODE_CLI_CONFIG_CONTENT` in the pane's environment.
+- **Codex** only shows its built-in items, so rex-crew names the session
+  `PROJECT/NAME` with `/rename` and shows the title, the run state, the model,
+  the context left and the git branch.
+
+The relay writes a snapshot of every member's state every few seconds to
+`projects/NAME.status.json`, and the status lines read it.
+
+## crew.json
+
+```json
+{
+  "version": 1,
+  "project": "myapp",
+  "leader": { "agent": "claude" },
+  "layout": { "leader_ratio": 0.5 },
+  "brief": "Run `make test` before you report. Don't touch migrations/.",
+  "crew": [
+    { "name": "backend", "agent": "codex", "role": "Implements API and database changes" },
+    { "name": "frontend", "agent": "claude", "role": "Builds UI", "args": ["--model", "sonnet"] },
+    { "name": "web", "agent": "shell", "cwd": "web" }
+  ],
+  "agents": {
+    "aider": {
+      "start": ["aider", "--yes-always"],
+      "prompt": "--message",
+      "session": "none"
+    }
+  }
+}
+```
+
+- `leader.agent` and each member's `agent`: `claude`, `codex`, `opencode`,
+  `shell`, or a name under `agents`.
+- `args`: extra arguments for that member's agent. `cwd`: a directory relative
+  to the project root, for example a git worktree.
+- `brief` and `.rex-crew/brief.md`: notes every member reads in its brief.
+- `agents`: new agents, or overrides of the built-in presets below.
+
+Commit `.rex-crew/crew.json` (and `brief.md`). `.rex-crew/outbox/` is ignored
+by the `.gitignore` that `init` writes.
+
+### Agent presets
+
+| Agent | Starts with | Session is resumed with |
+| --- | --- | --- |
+| `claude` | `claude --permission-mode auto -n PROJECT/NAME` | `claude --resume ID` (ID from Rex's resume records) |
+| `codex` | `codex --approve-for-me -c sandbox_workspace_write.network_access=true` | `codex resume ID` (ID from `~/.codex/sessions`) |
+| `opencode` | `opencode --auto --session ses_rc…` | the same command; rex-crew picks the ID |
+| `shell` | nothing, a plain terminal | – |
+
+The fields of a preset: `start` and `resume` (argv; `{project}`, `{name}`,
+`{session}` are filled in), `resume_last`, `prompt` (`positional`, a flag
+such as `--prompt`, or `none`), `session` (`reported`, `assigned`, `codex`,
+`none`), `statusline` (extra argv that shows the crew status line), `env`
+(the pane's environment, filled in like argv), `rename` (a command typed into
+a new session once its first turn is over), and `submit_delay` (seconds
+between pasting and pressing Enter).
+
+## How it works
+
+- **Rex.** `rex-crew` talks to Rex through the `rex` CLI. A project tab is
+  created in one step from a layout, and panes carry labels (`leader`,
+  `backend`, …) so a restored tab is recognized.
+- **State.** Pane and session IDs live outside the project, in
+  `~/.local/state/rex-crew` (`$XDG_STATE_HOME` or `$REX_CREW_HOME` to change
+  it): `projects.json` lists the projects, and `projects/NAME.json` holds the
+  tab, the panes and each agent's session. Messages are logged to
+  `projects/NAME.log.jsonl`.
+- **Delivery.** `send` pastes the message into the receiver's pane and presses
+  Enter, but only when the pane runs an agent that isn't waiting on the user.
+  Otherwise the message is kept and retried.
+- **Outbox and relay.** Agents in a sandbox, such as an OpenCode service under
+  a seatbelt profile or Codex in `workspace-write` mode, can't reach the Rex
+  socket. `rex-crew` then writes the message to `.rex-crew/outbox/` in the
+  project, which the sandbox can write, and a small relay process outside the
+  sandbox delivers it. The relay accepts only messages from configured members
+  to agent panes, so a sandboxed agent can't use it to run commands in a shell.
+  `up`, `open` and `status` start the relay; it exits after the tab is gone.
+- **Restarts.** Rex resumes Claude Code through its program resume protocol.
+  For OpenCode and Codex, `install-rex` adds resume rules that recognize the
+  commands rex-crew starts. `open` fills any gaps.
+
+## Notes and limits
+
+- The leader's prompt receives crew reports as typed input. If you are typing
+  in the leader pane at that moment, the texts can mix; `rex-crew log` keeps
+  every message.
+- An agent that asks the user something (folder trust on first use, a login,
+  a permission it can't decide in auto mode) shows up as `blocked` in
+  `status`. Answer it in its pane.
+- OpenCode runs its tools in a background service, so they don't see the
+  pane's environment. Briefs therefore give every member exact commands with
+  `-p PROJECT_ROOT` and `--from NAME`.
+- If your agents run in a sandbox, keep the `rex-crew` script where the
+  sandbox can read it, or the agents can't run it.
+- Codex asks once per new session whether to trust hooks that are new or
+  changed in your Codex config, until you review them in Codex (`/hooks`).
+  Answer it in the pane; rex-crew holds messages until Codex is ready.
+
+## Development
+
+```sh
+python3 -m unittest discover -s tests -v
+```
+
+`bin/rex-crew` is a single Python file with no dependencies outside the
+standard library.
+
+## License
+
+MIT

@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "project": "rex-crew",
+  "leader": {
+    "agent": "claude"
+  },
+  "layout": {
+    "leader_ratio": 0.5
+  },
+  "brief": "",
+  "crew": [
+    {
+      "name": "dev",
+      "agent": "claude",
+      "role": "Implements features and fixes in bin/rex-crew, rex/ and skills/"
+    },
+    {
+      "name": "reviewer",
+      "agent": "claude",
+      "role": "Reviews diffs, runs the unit tests and end-to-end checks"
+    },
+    {
+      "name": "helper",
+      "agent": "opencode",
+      "role": "Small mechanical tasks: unit tests, docs, renames"
+    }
+  ]
+}

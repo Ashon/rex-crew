@@ -1,0 +1,2477 @@
+#!/usr/bin/env python3
+"""rex-crew: run an agent crew in one Rex tab per project.
+
+The leader is the main chat pane; crew members (Claude Code, Codex, OpenCode,
+or any CLI agent) run in terminal panes beside it. Crew settings live in the
+project's .rex-crew/crew.json and do not depend on any one agent. Runtime
+state (pane IDs, agent sessions, messages) lives under ~/.local/state/rex-crew.
+
+Only the Python standard library is used, and Python 3.8+ is enough.
+"""
+
+import argparse
+import contextlib
+import datetime
+import fcntl
+import glob
+import hashlib
+import json
+import os
+import re
+import secrets
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+VERSION = "0.2.0"
+
+CONFIG_DIR = ".rex-crew"
+CONFIG_FILE = "crew.json"
+TERMINAL_FLAVOR = "com.superlogical.terminal.shell"
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+RESERVED_NAMES = {"leader", "all", "user", "crew"}
+SHELLS = {
+    "zsh", "bash", "fish", "sh", "dash", "ksh", "mksh", "oksh", "pdksh",
+    "tcsh", "csh", "nu", "yash", "ash", "elvish", "xonsh", "pwsh", "login",
+}
+DEFAULT_LEADER_RATIO = 0.5
+MAX_STACK = 4  # crew panes per column before a second column is used
+
+CREW_PROMPT = (
+    "You are crew member '{name}' of the rex-crew project '{project}'. "
+    "Run `{cli} brief {name}` now and follow it. Tasks from the leader arrive later as new "
+    "messages."
+)
+LEADER_PROMPT = (
+    "You lead the rex-crew project '{project}'. You orchestrate: every piece of work "
+    "goes to a crew member, and you don't do it yourself. "
+    "Run `{cli} brief leader` now and follow it."
+)
+OUTBOX_DIR = "outbox"
+
+# Built-in agent presets. crew.json "agents" overrides or extends them.
+#   start         argv that starts a new agent session
+#   resume        argv that continues a known session ({session})
+#   resume_last   argv that continues the latest session when none is known
+#   prompt        how the first prompt is passed: "positional", a flag such as
+#                 "--prompt", or "none"
+#   session       how the agent's session ID is learned:
+#                   reported  from Rex's program resume records (Claude Code)
+#                   assigned  rex-crew picks the ID up front (OpenCode)
+#                   codex     from Codex's rollout files
+#                   none      not tracked
+#   session_flag  for "reported": the flag whose value is the session ID
+#   statusline    extra argv that shows the crew status line in the agent
+#   env           environment for the member's pane (values are filled in like argv)
+#   rename        a command typed into the agent once its first turn is over, to
+#                 name a new session after the member
+#   status_required  deliver only while the agent reports its state (Codex reports
+#                 nothing while its startup questions are on screen)
+#   submit_delay  seconds between pasting a message and pressing Enter
+# Codex's status line takes only its built-in items; the thread title carries the crew name.
+CODEX_STATUS_LINE = ('tui.status_line=["thread-title","run-state","model-with-reasoning",'
+                     '"context-remaining","git-branch"]')
+
+AGENT_PRESETS = {
+    "claude": {
+        "start": ["claude", "--permission-mode", "auto", "-n", "{project}/{name}"],
+        "resume": ["claude", "--resume", "{session}", "--permission-mode", "auto",
+                   "-n", "{project}/{name}"],
+        "statusline": ["--settings", "{claude_settings}"],
+        "prompt": "positional",
+        "session": "reported",
+        "session_flag": "--resume",
+        "submit_delay": 0.6,
+    },
+    "codex": {
+        "start": ["codex", "--approve-for-me",
+                  "-c", "sandbox_workspace_write.network_access=true"],
+        "resume": ["codex", "resume", "{session}", "--approve-for-me",
+                   "-c", "sandbox_workspace_write.network_access=true"],
+        "resume_last": ["codex", "resume", "--last", "--approve-for-me",
+                        "-c", "sandbox_workspace_write.network_access=true"],
+        "statusline": ["-c", CODEX_STATUS_LINE],
+        "rename": "/rename {project}/{name}",
+        "status_required": True,
+        "prompt": "positional",
+        "session": "codex",
+        "submit_delay": 0.6,
+    },
+    "opencode": {
+        "start": ["opencode", "--auto", "--session", "{session}"],
+        "resume": ["opencode", "--auto", "--session", "{session}"],
+        "env": {"OPENCODE_CLI_CONFIG_CONTENT": "{opencode_cli_config}"},
+        "prompt": "--prompt",
+        "session": "assigned",
+        "session_prefix": "ses_rc",
+        "submit_delay": 0.5,
+    },
+    "shell": {
+        "start": None,
+        "prompt": "none",
+        "session": "none",
+        "submit_delay": 0.1,
+    },
+}
+
+
+class CrewError(Exception):
+    """An error to report to the user without a traceback."""
+
+    def __init__(self, message, code=1):
+        super().__init__(message)
+        self.code = code
+
+
+# ---------------------------------------------------------------------------
+# Small helpers
+
+
+def now_iso():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_iso(text):
+    if not text:
+        return None
+    try:
+        return datetime.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=datetime.timezone.utc)
+    except ValueError:
+        return None
+
+
+def state_home():
+    base = os.environ.get("REX_CREW_HOME")
+    if base:
+        return base
+    xdg = os.environ.get("XDG_STATE_HOME") or os.path.join(
+        os.path.expanduser("~"), ".local", "state")
+    return os.path.join(xdg, "rex-crew")
+
+
+def read_json(path, default=None):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except OSError:
+        return default  # missing, or unreadable inside an agent's sandbox
+    except json.JSONDecodeError as e:
+        raise CrewError("%s is not valid JSON: %s" % (path, e))
+
+
+def write_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = "%s.tmp.%d" % (path, os.getpid())
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+def slugify(text):
+    slug = re.sub(r"[^a-z0-9_-]+", "-", text.lower()).strip("-_")
+    return (slug or "project")[:32]
+
+
+def shell_join(argv):
+    return " ".join(shlex.quote(a) for a in argv)
+
+
+def short(text, width):
+    text = " ".join((text or "").split())
+    return text if len(text) <= width else text[: max(0, width - 1)] + "…"
+
+
+def is_shell_process(proc):
+    """True when the pane's foreground program is a shell (no agent running)."""
+    fg = (proc or {}).get("foreground") or {}
+    if not fg:
+        return True
+    argv0 = os.path.basename((fg.get("argv0") or "").lstrip("-"))
+    name = os.path.basename(fg.get("name") or "")
+    return argv0 in SHELLS or (not argv0 and name in SHELLS)
+
+
+def fill(argv, values):
+    out = []
+    for arg in argv:
+        try:
+            out.append(arg.format(**values))
+        except (KeyError, IndexError, ValueError):
+            out.append(arg)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Rex access
+
+
+def find_rex():
+    env = os.environ.get("REX_BIN")
+    if env:
+        return env
+    found = shutil.which("rex")
+    if found:
+        return found
+    candidates = [
+        os.path.expanduser("~/Library/Application Support/com.superlogical.rex/RexServer/"
+                           "Versions/Current/Rex Server.app/Contents/MacOS/rex"),
+        "/Applications/Rex.app/Contents/MacOS/rex",
+        "/usr/local/bin/rex",
+        "/opt/homebrew/bin/rex",
+        "/usr/bin/rex",
+    ]
+    for c in candidates:
+        if os.access(c, os.X_OK):
+            return c
+    raise CrewError("the rex command was not found; install Rex or set REX_BIN")
+
+
+class Rex:
+    """Thin wrapper over the rex CLI. Every call is one subprocess."""
+
+    def __init__(self):
+        self.bin = find_rex()
+        self._sessions = None
+
+    def run(self, args, input_text=None, check=True):
+        try:
+            p = subprocess.run([self.bin] + list(args), input=input_text,
+                               capture_output=True, text=True, timeout=30)
+        except subprocess.TimeoutExpired:
+            raise CrewError("rex %s timed out" % " ".join(args[:3]))
+        if check and p.returncode != 0:
+            msg = (p.stderr or p.stdout).strip() or "exit status %d" % p.returncode
+            raise CrewError("rex %s: %s" % (" ".join(args[:3]), msg))
+        return p
+
+    def api(self, method, payload=None, session=None, check=True):
+        args = ["api", "call"]
+        if session:
+            args += ["-s", session]
+        args += [method, json.dumps(payload or {})]
+        p = self.run(args, check=check)
+        if p.returncode != 0:
+            return None
+        out = p.stdout.strip()
+        return json.loads(out) if out else {}
+
+    def block_call(self, block, method):
+        p = self.run(["block", "call", "-b", block, method], check=False)
+        if p.returncode != 0:
+            return None
+        try:
+            return json.loads(p.stdout or "{}")
+        except json.JSONDecodeError:
+            return None
+
+    # -- discovery --------------------------------------------------------
+
+    def sessions(self):
+        if self._sessions is None:
+            data = self.api("session.list") or {}
+            self._sessions = data.get("sessions") or []
+        return self._sessions
+
+    def blocks_index(self):
+        """block_id -> {session_id, window_id, label} for every placed block."""
+        index = {}
+        for s in self.sessions():
+            sid = s.get("session_id")
+            data = self.api("session.list_blocks", session=sid, check=False) or {}
+            for b in data.get("blocks") or []:
+                if b.get("placement", "placed") != "placed" or not b.get("window_id"):
+                    continue
+                index[b["block_id"]] = {
+                    "session_id": sid,
+                    "window_id": b.get("window_id"),
+                    "label": b.get("label"),
+                }
+        return index
+
+    def view(self, session):
+        return self.api("session.view", session=session, check=False) or {}
+
+    def process(self, block):
+        return self.block_call(block, "process")
+
+    def program_state(self, block, session=None):
+        """The agent's reported state: idle, working, blocked, done or error.
+
+        Some agents (OpenCode) report a record per session, with the session
+        ID as the record's id, next to a root record for the whole program.
+        When the member's session is known, its own record wins; records of
+        other sessions in the same pane don't describe this member.
+        """
+        data = self.block_call(block, "program_status") or {}
+        records = data.get("records") or []
+        if not records:
+            return None
+        latest = lambda rs: max(rs, key=lambda r: r.get("updated_at") or "")
+        with_id = [r for r in records if r.get("id")]
+        if session and with_id:
+            own = [r for r in with_id if r.get("id") == session]
+            if not own:
+                return {"state": "idle", "msg": None, "app": with_id[0].get("app")}
+            rec = latest(own)
+        else:
+            roots = [r for r in records if not r.get("id")]
+            rec = latest(roots or records)
+        return {"state": rec.get("state"), "msg": rec.get("msg") or rec.get("title"),
+                "app": rec.get("app")}
+
+    def resume_command(self, block):
+        data = self.block_call(block, "program_resume_records") or {}
+        for rec in data.get("records") or []:
+            if rec.get("chosen"):
+                return rec.get("command") or rec.get("reported_command")
+        return None
+
+    # -- actions ----------------------------------------------------------
+
+    def paste(self, block, text):
+        self.api("block.event", {"block_id": block, "event": {
+            "type": "paste", "payload": {"text": text}}}, session=block)
+
+    def type_text(self, block, text):
+        self.run(["send", "-b", block, text])
+
+    def key(self, block, key):
+        self.run(["send-key", "-b", block, key])
+
+    def close_block(self, block):
+        self.run(["block", "close", block], check=False)
+
+
+# ---------------------------------------------------------------------------
+# Projects: config, registry, state
+
+
+def find_project_root(start):
+    path = os.path.abspath(start)
+    while True:
+        if os.path.isfile(os.path.join(path, CONFIG_DIR, CONFIG_FILE)):
+            return path
+        parent = os.path.dirname(path)
+        if parent == path:
+            return None
+        path = parent
+
+
+def registry_path():
+    return os.path.join(state_home(), "projects.json")
+
+
+def load_registry():
+    return read_json(registry_path(), {}) or {}
+
+
+def register(name, root):
+    reg = load_registry()
+    other = reg.get(name)
+    if other and os.path.realpath(other.get("root", "")) != os.path.realpath(root):
+        if os.path.isfile(os.path.join(other["root"], CONFIG_DIR, CONFIG_FILE)):
+            raise CrewError(
+                "project name %r is already used by %s; set a different \"project\" "
+                "in %s/%s" % (name, other["root"], CONFIG_DIR, CONFIG_FILE))
+    reg[name] = {"root": root}
+    write_json(registry_path(), reg)
+
+
+def validate_config(cfg, path):
+    if not isinstance(cfg, dict):
+        raise CrewError("%s must hold a JSON object" % path)
+    cfg.setdefault("version", 1)
+    cfg.setdefault("leader", {"agent": "claude"})
+    cfg.setdefault("crew", [])
+    if not isinstance(cfg["crew"], list):
+        raise CrewError("%s: \"crew\" must be a list" % path)
+    seen = set()
+    for m in cfg["crew"]:
+        name = m.get("name") if isinstance(m, dict) else None
+        if not name or not NAME_RE.match(name) or name in RESERVED_NAMES:
+            raise CrewError("%s: bad crew name %r (use a-z, 0-9, - and _; not %s)"
+                            % (path, name, ", ".join(sorted(RESERVED_NAMES))))
+        if name in seen:
+            raise CrewError("%s: crew name %r appears twice" % (path, name))
+        seen.add(name)
+        m.setdefault("agent", "claude")
+    return cfg
+
+
+def cli_name():
+    """The rex-crew command as other agents' shells can run it.
+
+    The bare name when the user's PATH finds this script. Claude Code puts a
+    plugin's bin/ on PATH for its own tools only, so a copy found there
+    doesn't count: other agents get the full path instead.
+    """
+    me = os.path.realpath(os.path.abspath(__file__))
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        if not d or "/.claude/plugins/" in d + "/":
+            continue
+        cand = os.path.join(d, "rex-crew")
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            if os.path.realpath(cand) == me:
+                return "rex-crew"
+            break
+    return shlex.quote(me)
+
+
+class Project:
+    def __init__(self, root):
+        self.root = os.path.realpath(root)
+        self.config_path = os.path.join(self.root, CONFIG_DIR, CONFIG_FILE)
+        self.config = validate_config(read_json(self.config_path) or {}, self.config_path)
+        self.name = self.config.get("project") or slugify(os.path.basename(self.root))
+        if not NAME_RE.match(self.name):
+            raise CrewError("%s: bad project name %r" % (self.config_path, self.name))
+        self.state_path = os.path.join(state_home(), "projects", self.name + ".json")
+        self.log_path = os.path.join(state_home(), "projects", self.name + ".log.jsonl")
+        self.lock_path = os.path.join(state_home(), "projects", self.name + ".lock")
+        self.state = read_json(self.state_path, {}) or {}
+        self.state.setdefault("crew", {})
+
+    # -- config -----------------------------------------------------------
+
+    def save_config(self):
+        write_json(self.config_path, self.config)
+
+    def members(self):
+        return list(self.config.get("crew") or [])
+
+    def member(self, name):
+        for m in self.members():
+            if m["name"] == name:
+                return m
+        return None
+
+    def leader_cfg(self):
+        leader = dict(self.config.get("leader") or {})
+        leader.setdefault("agent", "claude")
+        leader["name"] = "leader"
+        return leader
+
+    def preset(self, agent):
+        base = dict(AGENT_PRESETS.get(agent) or {})
+        override = (self.config.get("agents") or {}).get(agent)
+        if override:
+            base.update(override)
+        if not base:
+            raise CrewError("unknown agent %r; define it under \"agents\" in %s"
+                            % (agent, self.config_path))
+        return base
+
+    def leader_ratio(self):
+        ratio = (self.config.get("layout") or {}).get("leader_ratio", DEFAULT_LEADER_RATIO)
+        try:
+            ratio = float(ratio)
+        except (TypeError, ValueError):
+            ratio = DEFAULT_LEADER_RATIO
+        return min(0.9, max(0.1, ratio))
+
+    def cli(self):
+        """How agents should call rex-crew for this project.
+
+        Agents may run their tools outside the pane (OpenCode's background
+        service) or in a sandbox that can't read rex-crew's state, so the
+        project is named by its path rather than looked up from the pane.
+        """
+        return "%s -p %s" % (cli_name(), shlex.quote(self.root))
+
+    def outbox(self):
+        return os.path.join(self.root, CONFIG_DIR, OUTBOX_DIR)
+
+    def member_cwd(self, member):
+        cwd = member.get("cwd") or "."
+        return os.path.normpath(os.path.join(self.root, os.path.expanduser(cwd)))
+
+    # -- state ------------------------------------------------------------
+
+    def save_state(self):
+        self.state["root"] = self.root
+        self.state["updated_at"] = now_iso()
+        write_json(self.state_path, self.state)
+
+    def slot(self, name):
+        """The runtime record of the leader or one crew member."""
+        if name == "leader":
+            return self.state.setdefault("leader", {})
+        return self.state["crew"].setdefault(name, {})
+
+    @contextlib.contextmanager
+    def lock(self):
+        os.makedirs(os.path.dirname(self.lock_path), exist_ok=True)
+        with open(self.lock_path, "w") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            try:
+                # Another process may have changed the state while we waited.
+                self.state = read_json(self.state_path, {}) or {}
+                self.state.setdefault("crew", {})
+                yield
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def load_project_by_name(name):
+    entry = load_registry().get(name)
+    if not entry:
+        raise CrewError("no project named %r; run `rex-crew projects` to list them" % name)
+    if not os.path.isfile(os.path.join(entry["root"], CONFIG_DIR, CONFIG_FILE)):
+        raise CrewError("project %r: %s/%s/%s is missing"
+                        % (name, entry["root"], CONFIG_DIR, CONFIG_FILE))
+    return Project(entry["root"])
+
+
+def identify_block(block):
+    """Find which project and role a pane belongs to: (project, name) or None."""
+    if not block:
+        return None
+    for name, entry in sorted(load_registry().items()):
+        state = read_json(os.path.join(state_home(), "projects", name + ".json"), {}) or {}
+        if (state.get("leader") or {}).get("block_id") == block:
+            return name, "leader"
+        for crew, rec in (state.get("crew") or {}).items():
+            if rec.get("block_id") == block:
+                return name, crew
+    return None
+
+
+def resolve_project(explicit=None):
+    """Pick the project from --project, the caller's pane, or the directory."""
+    if explicit:
+        if os.path.isdir(explicit) or os.sep in explicit:
+            root = find_project_root(explicit)
+            if not root:
+                raise CrewError("no %s/%s in or above %s" % (CONFIG_DIR, CONFIG_FILE, explicit))
+            return Project(root)
+        return load_project_by_name(explicit)
+    env_project = os.environ.get("REX_CREW_PROJECT")
+    ident = identify_block(os.environ.get("REX_BLOCK"))
+    if ident:
+        return load_project_by_name(ident[0])
+    root = find_project_root(os.getcwd())
+    if root:
+        return Project(root)
+    if env_project and env_project in load_registry():
+        return load_project_by_name(env_project)
+    raise CrewError("no rex-crew project here: run `rex-crew init` in the project root, "
+                    "or pass --project NAME")
+
+
+def caller_identity(project):
+    """'leader', a crew name, or 'user' for the pane running this command."""
+    block = os.environ.get("REX_BLOCK")
+    if block:
+        if project.slot("leader").get("block_id") == block:
+            return "leader"
+        for name, rec in project.state["crew"].items():
+            if rec.get("block_id") == block:
+                return name
+    env_name = os.environ.get("REX_CREW_NAME")
+    if env_name and os.environ.get("REX_CREW_PROJECT") == project.name:
+        return env_name
+    return "user"
+
+
+# ---------------------------------------------------------------------------
+# Agent commands and sessions
+
+
+def session_values(project, member, session=None):
+    return {
+        "project": project.name,
+        "name": member["name"],
+        "session": session or "",
+        "root": project.root,
+        "cwd": project.member_cwd(member),
+        "claude_settings": json.dumps({"statusLine": claude_statusline_setting()},
+                                      separators=(",", ":")),
+        "opencode_cli_config": opencode_cli_config(),
+    }
+
+
+def initial_prompt(project, member):
+    template = LEADER_PROMPT if member["name"] == "leader" else CREW_PROMPT
+    return template.format(project=project.name, name=member["name"], cli=project.cli())
+
+
+def start_argv(project, member, session=None, prompt=True):
+    preset = project.preset(member["agent"])
+    base = preset.get("start")
+    if not base:
+        return None
+    values = session_values(project, member, session)
+    argv = fill(base, values) + fill(preset.get("statusline") or [], values) + \
+        list(member.get("args") or [])
+    style = preset.get("prompt", "positional")
+    if prompt and style != "none":
+        text = initial_prompt(project, member)
+        argv += [text] if style == "positional" else [style, text]
+    return argv
+
+
+def resume_argv(project, member, session):
+    preset = project.preset(member["agent"])
+    values = session_values(project, member, session)
+    extra = fill(preset.get("statusline") or [], values) + list(member.get("args") or [])
+    if session and preset.get("resume"):
+        return fill(preset["resume"], values) + extra
+    if preset.get("resume_last"):
+        return fill(preset["resume_last"], values) + extra
+    return None
+
+
+def new_assigned_session(preset):
+    return (preset.get("session_prefix") or "rc") + secrets.token_hex(12)
+
+
+def session_from_command(command, flag):
+    if not command:
+        return None
+    for i, arg in enumerate(command[:-1]):
+        if arg == flag:
+            return command[i + 1]
+    return None
+
+
+def codex_sessions_dir():
+    home = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+    return os.path.join(home, "sessions")
+
+
+def find_codex_session(cwd, since, taken):
+    """The first Codex rollout started in cwd at or after `since`."""
+    since_dt = parse_iso(since)
+    if not since_dt:
+        return None
+    base = codex_sessions_dir()
+    days = {since_dt.date(), datetime.datetime.now(datetime.timezone.utc).date(),
+            datetime.datetime.now().date()}
+    files = []
+    for day in days:
+        pattern = os.path.join(base, "%04d" % day.year, "%02d" % day.month,
+                               "%02d" % day.day, "rollout-*.jsonl")
+        files.extend(glob.glob(pattern))
+    best = None
+    for path in set(files):
+        try:
+            if os.path.getmtime(path) < since_dt.timestamp() - 5:
+                continue
+            with open(path) as f:
+                meta = json.loads(f.readline())
+        except (OSError, ValueError):
+            continue
+        payload = meta.get("payload") or {}
+        sid = payload.get("id") or payload.get("session_id")
+        if meta.get("type") != "session_meta" or not sid or sid in taken:
+            continue
+        if os.path.realpath(payload.get("cwd") or "") != os.path.realpath(cwd):
+            continue
+        started = payload.get("timestamp") or ""
+        if best is None or started < best[0]:
+            best = (started, sid)
+    return best[1] if best else None
+
+
+def learn_session(rex, project, member, slot, proc):
+    """Record the agent session running in a pane, so it can be resumed."""
+    if not slot.get("block_id") or is_shell_process(proc):
+        return False
+    preset = project.preset(member["agent"])
+    kind = preset.get("session")
+    found = None
+    if kind == "reported":
+        found = session_from_command(rex.resume_command(slot["block_id"]),
+                                     preset.get("session_flag", "--resume"))
+    elif kind == "codex":
+        taken = {r.get("session") for n, r in project.state["crew"].items()
+                 if n != member["name"] and r.get("session")}
+        lead = project.slot("leader")
+        if member["name"] != "leader" and lead.get("session"):
+            taken.add(lead["session"])
+        if not slot.get("session"):
+            found = find_codex_session(project.member_cwd(member),
+                                       slot.get("started_at"), taken)
+    if found and found != slot.get("session"):
+        slot["session"] = found
+        return True
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Layout
+
+
+def block_node(label, cwd, env):
+    return {"block": {"flavor": TERMINAL_FLAVOR, "label": label,
+                      "options": {"cwd": cwd, "env": env}}}
+
+
+def split_node(direction, before, after, ratio):
+    return {"split": {"direction": direction, "ratio": round(ratio, 4),
+                      "before": before, "after": after}}
+
+
+def stack(nodes):
+    """Stack nodes top to bottom in equal parts."""
+    if len(nodes) == 1:
+        return nodes[0]
+    return split_node("vertical", nodes[0], stack(nodes[1:]), 1.0 / len(nodes))
+
+
+def crew_area(nodes):
+    """One column of up to MAX_STACK panes, or two side by side."""
+    if len(nodes) <= MAX_STACK:
+        return stack(nodes)
+    half = (len(nodes) + 1) // 2
+    return split_node("horizontal", stack(nodes[:half]), stack(nodes[half:]), 0.5)
+
+
+def pane_env(project, name):
+    env = {"REX_CREW_PROJECT": project.name, "REX_CREW_NAME": name}
+    if os.environ.get("REX_CREW_HOME"):
+        env["REX_CREW_HOME"] = os.environ["REX_CREW_HOME"]
+    member = project.leader_cfg() if name == "leader" else project.member(name)
+    if member:
+        values = session_values(project, member)
+        try:
+            preset_env = project.preset(member["agent"]).get("env") or {}
+        except CrewError:
+            preset_env = {}
+        for key, value in preset_env.items():
+            filled = fill([value], values)[0]
+            if filled:
+                env[key] = filled
+    return env
+
+
+def opencode_cli_config():
+    """OpenCode TUI config that loads rex-crew's status line plugin, or "" without it."""
+    plugin = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
+                          "rex", "opencode")
+    if not os.path.isfile(os.path.join(plugin, "tui.tsx")):
+        return ""
+    return json.dumps({"plugins": [{"package": plugin,
+                                    "options": {"cli": os.path.realpath(__file__)}}]},
+                      separators=(",", ":"))
+
+
+def crew_nodes(project, members):
+    return [block_node(m["name"], project.member_cwd(m), pane_env(project, m["name"]))
+            for m in members]
+
+
+# ---------------------------------------------------------------------------
+# Crew operations
+
+
+class World:
+    """What Rex has right now, looked up once per command."""
+
+    def __init__(self, rex):
+        self.rex = rex
+        self.blocks = rex.blocks_index()
+        self._proc = {}
+
+    def alive(self, block):
+        return bool(block) and block in self.blocks
+
+    def proc(self, block):
+        if block not in self._proc:
+            self._proc[block] = self.rex.process(block) if self.alive(block) else None
+        return self._proc[block]
+
+    def forget(self, block):
+        self._proc.pop(block, None)
+
+
+def project_window(project, world):
+    """The window that holds the project's panes, as (session_id, window_id)."""
+    lead = project.slot("leader").get("block_id")
+    if world.alive(lead):
+        b = world.blocks[lead]
+        return b["session_id"], b["window_id"]
+    counts = {}
+    for rec in project.state["crew"].values():
+        b = rec.get("block_id")
+        if world.alive(b):
+            key = (world.blocks[b]["session_id"], world.blocks[b]["window_id"])
+            counts[key] = counts.get(key, 0) + 1
+    if counts:
+        return max(counts.items(), key=lambda kv: kv[1])[0]
+    return None
+
+
+def launch(rex, project, member, slot, fresh=False):
+    """Type the agent's start or resume command at the pane's shell prompt."""
+    argv = agent_argv(project, member, slot, fresh=fresh)
+    if not argv:
+        return None  # a plain shell pane
+    # An agent that just exited can leave stray input (such as a key release
+    # report) on the shell's line: clear the line before typing.
+    rex.key(slot["block_id"], "ctrl+e")
+    rex.key(slot["block_id"], "ctrl+u")
+    rex.type_text(slot["block_id"], shell_join(argv))
+    rex.key(slot["block_id"], "enter")
+    return argv
+
+
+def agent_argv(project, member, slot, fresh=False):
+    """The start or resume command for a member; records what it chose in slot."""
+    preset = project.preset(member["agent"])
+    if not preset.get("start"):
+        return None
+    argv = None
+    # "Resume the latest session" is only for a member that ran before and whose
+    # session ID wasn't learned; a new member starts a new session.
+    if not fresh and (slot.get("session") or
+                      (preset.get("resume_last") and slot.get("started_at"))):
+        argv = resume_argv(project, member, slot.get("session"))
+    if argv is None:
+        session = None
+        if preset.get("session") == "assigned":
+            session = new_assigned_session(preset)
+            slot["session"] = session
+        else:
+            slot.pop("session", None)
+        argv = start_argv(project, member, session=session)
+        if preset.get("rename"):
+            queue_control(project, member["name"],
+                          fill([preset["rename"]], session_values(project, member))[0])
+    slot["agent"] = member["agent"]
+    slot["started_at"] = now_iso()
+    return argv
+
+
+def create_window(rex, project, session_id, members, focus=True):
+    leader = project.leader_cfg()
+    lead_node = block_node("leader", project.root, pane_env(project, "leader"))
+    if members:
+        layout = split_node("horizontal", lead_node, crew_area(crew_nodes(project, members)),
+                            project.leader_ratio())
+    else:
+        layout = lead_node
+    res = rex.api("session.new_window", {"window_label": project.name, "layout": layout,
+                                         "focus": focus}, session=session_id)
+    blocks = res.get("block_ids") or []
+    project.state["session_id"] = session_id
+    project.state["window_id"] = res.get("window_id")
+    project.slot("leader").update({"block_id": blocks[0], "agent": leader["agent"]})
+    for m, b in zip(members, blocks[1:]):
+        project.slot(m["name"]).update({"block_id": b, "agent": m["agent"]})
+    return res.get("window_id")
+
+
+def add_crew_panes(rex, project, world, session_id, missing):
+    """Split new crew panes into the project's window."""
+    if not missing:
+        return
+    lead = project.slot("leader").get("block_id")
+    existing = [project.slot(m["name"]).get("block_id") for m in project.members()
+                if world.alive(project.slot(m["name"]).get("block_id"))]
+    if existing:
+        anchor, direction, ratio = existing[-1], "vertical", 1.0 / (len(missing) + 1)
+        layout = stack(crew_nodes(project, missing))
+    elif world.alive(lead):
+        anchor, direction, ratio = lead, "horizontal", project.leader_ratio()
+        layout = crew_area(crew_nodes(project, missing))
+    else:
+        raise CrewError("no pane of project %r is open to split" % project.name)
+    res = rex.api("session.new_split", {"anchor_id": anchor, "direction": direction,
+                                        "side": "after", "ratio": round(ratio, 4),
+                                        "layout": layout}, session=session_id)
+    for m, b in zip(missing, res.get("block_ids") or []):
+        project.slot(m["name"]).update({"block_id": b, "agent": m["agent"]})
+        world.blocks[b] = {"session_id": session_id, "window_id": world.blocks[anchor]["window_id"],
+                           "label": m["name"]}
+
+
+def heal(rex, project, world, include_leader=True, fresh=False):
+    """Start the agent in every project pane that only runs a shell."""
+    started = []
+    members = ([project.leader_cfg()] if include_leader else []) + project.members()
+    for m in members:
+        slot = project.slot(m["name"])
+        block = slot.get("block_id")
+        if not world.alive(block):
+            continue
+        proc = world.proc(block)
+        if proc is None or not is_shell_process(proc):
+            continue
+        argv = launch(rex, project, m, slot, fresh=fresh)
+        if argv:
+            started.append((m["name"], argv))
+            world.forget(block)
+    return started
+
+
+def sync_sessions(rex, project, world):
+    changed = False
+    for m in [project.leader_cfg()] + project.members():
+        slot = project.slot(m["name"])
+        if world.alive(slot.get("block_id")):
+            changed |= learn_session(rex, project, m, slot, world.proc(slot["block_id"]))
+    return changed
+
+
+def label_panes(rex, project, world):
+    for m in [project.leader_cfg()] + project.members():
+        b = project.slot(m["name"]).get("block_id")
+        if world.alive(b) and world.blocks[b].get("label") != m["name"]:
+            rex.api("session.set_block_label", {"block_id": b, "label": m["name"]},
+                    session=b, check=False)
+
+
+def focus(rex, session_id, window_id, client=None):
+    rex.api("session.focus_window", {"window_id": window_id}, session=session_id, check=False)
+    if client:
+        rex.run(["-C", client, "do", "session.select", "session_id=" + session_id,
+                 "window_id=" + window_id], check=False)
+
+
+# ---------------------------------------------------------------------------
+# Messages
+
+
+def log_message(project, entry):
+    os.makedirs(os.path.dirname(project.log_path), exist_ok=True)
+    with open(project.log_path, "a") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+def read_log(project):
+    entries = []
+    try:
+        with open(project.log_path) as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    try:
+                        entries.append(json.loads(line))
+                    except ValueError:
+                        pass
+    except FileNotFoundError:
+        pass
+    return entries
+
+
+def rewrite_log(project, entries):
+    os.makedirs(os.path.dirname(project.log_path), exist_ok=True)
+    tmp = project.log_path + ".tmp.%d" % os.getpid()
+    with open(tmp, "w") as f:
+        for e in entries:
+            f.write(json.dumps(e, ensure_ascii=False) + "\n")
+    os.replace(tmp, project.log_path)
+
+
+def target_agent(project, target):
+    if target == "leader":
+        return project.leader_cfg()["agent"]
+    member = project.member(target)
+    return member["agent"] if member else None
+
+
+def is_plain_shell(project, target):
+    agent = target_agent(project, target)
+    return agent is not None and project.preset(agent).get("start") is None
+
+
+def format_message(project, sender, target, text):
+    if is_plain_shell(project, target):
+        return text.strip()  # a plain shell pane runs the text as a command
+    body = "[from %s] %s" % (sender, text.strip())
+    if target == "leader":
+        return body
+    cli = project.cli()
+    if sender in ("leader", "user"):
+        hint = 'When done or blocked, run: %s report --from %s "<summary>"' % (cli, target)
+    else:
+        hint = 'Reply with: %s send %s --from %s "<message>"' % (cli, sender, target)
+    return body + "\n(" + hint + ")"
+
+
+def try_deliver(rex, project, world, target, text, force=False, allow_shell=True):
+    """Deliver one message. Returns (delivered, reason)."""
+    agent = target_agent(project, target)
+    if agent is None:
+        return False, "no crew member named %r" % target
+    block = project.slot(target).get("block_id")
+    if not world.alive(block):
+        return False, "pane is not open (run `rex-crew open`)"
+    if project.preset(agent).get("start") is None:
+        if not allow_shell:
+            return False, "a plain shell pane only takes commands from the leader or the user"
+        rex.type_text(block, text)
+        rex.key(block, "enter")
+        return True, None
+    proc = world.proc(block)
+    if proc is None or is_shell_process(proc):
+        return False, ("agent is not running in the pane (run `rex-crew open` or "
+                       "`rex-crew restart %s`)" % target)
+    if not force:
+        st = rex.program_state(block, project.slot(target).get("session"))
+        if st and st.get("state") == "blocked":
+            return False, "agent is waiting on the user (%s)" % (st.get("msg") or "blocked")
+        if not st and project.preset(agent).get("status_required"):
+            return False, "agent isn't ready yet (it may be asking you something in its pane)"
+    rex.paste(block, text)
+    time.sleep(float(project.preset(agent).get("submit_delay", 0.5)))
+    rex.key(block, "enter")
+    return True, None
+
+
+def queue_control(project, target, text):
+    """Queue a command for an agent's own prompt, typed in once the agent is idle."""
+    entries = [e for e in read_log(project)
+               if not (e.get("control") and e["to"] == target and e.get("status") == "pending")]
+    entries.append({"id": secrets.token_hex(4), "at": now_iso(), "from": "rex-crew",
+                    "to": target, "text": text, "status": "pending", "control": True})
+    rewrite_log(project, entries)
+
+
+def deliver_control(rex, project, world, target, text):
+    """Type a queued agent command, once the agent has finished its turn."""
+    block = project.slot(target).get("block_id")
+    if not world.alive(block):
+        return False, "pane is not open"
+    proc = world.proc(block)
+    if proc is None or is_shell_process(proc):
+        return False, "agent is not running in the pane"
+    st = rex.program_state(block, project.slot(target).get("session"))
+    if not st or st.get("state") not in ("idle", "done"):
+        return False, "waiting for the agent to finish its turn"
+    rex.type_text(block, text)  # typed, not pasted: a pasted slash command is plain text
+    time.sleep(0.3)
+    rex.key(block, "enter")
+    return True, None
+
+
+def flush_pending(rex, project, world):
+    """Retry messages that could not be delivered earlier, oldest first."""
+    entries = read_log(project)
+    pending = [e for e in entries if e.get("status") == "pending"]
+    if not pending:
+        return 0
+    delivered = 0
+    stuck = set()
+    for e in pending:
+        if e["to"] in stuck:
+            continue
+        if e.get("control"):
+            ok, reason = deliver_control(rex, project, world, e["to"], e["text"])
+        else:
+            ok, reason = try_deliver(rex, project, world, e["to"], e["text"],
+                                     allow_shell=e.get("via") != "outbox")
+        if ok:
+            e["status"] = "delivered"
+            e["delivered_at"] = now_iso()
+            delivered += 1
+        else:
+            e["reason"] = reason
+            if not e.get("control"):  # an agent command doesn't hold up messages
+                stuck.add(e["to"])
+    rewrite_log(project, entries)
+    return delivered
+
+
+def write_outbox(project, sender, targets, text):
+    """Leave messages in the project for the relay to deliver.
+
+    Agents that can't reach Rex (a sandbox, or tools that run outside the
+    pane) can still write inside the project they work on.
+    """
+    box = project.outbox()
+    os.makedirs(box, exist_ok=True)
+    for target in targets:
+        entry = {"id": secrets.token_hex(4), "at": now_iso(), "from": sender, "to": target,
+                 "text": text.strip()}
+        name = "%020d-%s.json" % (time.time() * 1e6, entry["id"])
+        tmp = os.path.join(box, ".%s.tmp" % name)
+        with open(tmp, "w") as f:
+            json.dump(entry, f, ensure_ascii=False)
+        os.replace(tmp, os.path.join(box, name))
+
+
+def outbox_files(project):
+    try:
+        names = os.listdir(project.outbox())
+    except OSError:
+        return []
+    return sorted(n for n in names if n.endswith(".json") and not n.startswith("."))
+
+
+def process_outbox(rex, project, world):
+    """Deliver messages that agents left in the project's outbox."""
+    delivered = 0
+    stuck = set()
+    for name in outbox_files(project):
+        path = os.path.join(project.outbox(), name)
+        try:
+            msg = read_json(path) or {}
+        except CrewError:
+            msg = {}
+        sender, target, text = msg.get("from"), msg.get("to"), (msg.get("text") or "").strip()
+        entry = {"id": msg.get("id") or secrets.token_hex(4), "at": msg.get("at") or now_iso(),
+                 "from": sender, "to": target, "via": "outbox"}
+        problem = None
+        if not text:
+            problem = "empty or unreadable message"
+        elif sender != "leader" and not project.member(sender or ""):
+            problem = "unknown sender %r" % sender
+        elif target_agent(project, target or "") is None:
+            problem = "unknown recipient %r" % target
+        elif is_plain_shell(project, target):
+            problem = "a plain shell pane only takes commands from the leader or the user"
+        if problem:
+            entry.update({"text": text, "status": "rejected", "reason": problem})
+            log_message(project, entry)
+            os.remove(path)
+            continue
+        if target in stuck:
+            continue
+        entry["text"] = format_message(project, sender, target, text)
+        ok, reason = try_deliver(rex, project, world, target, entry["text"], allow_shell=False)
+        if not ok:
+            stuck.add(target)
+            continue
+        entry.update({"status": "delivered", "delivered_at": now_iso()})
+        log_message(project, entry)
+        os.remove(path)
+        delivered += 1
+    return delivered
+
+
+def send_message(project, sender, targets, text, force=False):
+    """Deliver now if Rex is reachable; otherwise queue in the project outbox.
+
+    Returns (target, status, reason) tuples, where status is "delivered",
+    "pending" (kept in the log and retried) or "outbox".
+    """
+    try:
+        rex = Rex()
+        world = World(rex)
+    except CrewError as e:
+        try:
+            write_outbox(project, sender, targets, text)
+        except OSError as oe:
+            raise CrewError("Rex is out of reach (%s) and %s is not writable (%s)"
+                            % (e, project.outbox(), oe))
+        return [(t, "outbox", "Rex is out of reach from here; the project's relay delivers "
+                 "it from %s" % project.outbox()) for t in targets]
+    results = []
+    with project.lock():
+        flush_pending(rex, project, world)
+        for target in targets:
+            body = format_message(project, sender, target, text)
+            ok, reason = try_deliver(rex, project, world, target, body, force=force)
+            entry = {"id": secrets.token_hex(4), "at": now_iso(), "from": sender,
+                     "to": target, "text": body,
+                     "status": "delivered" if ok else "pending"}
+            if reason:
+                entry["reason"] = reason
+            log_message(project, entry)
+            results.append((target, entry["status"], reason))
+    ensure_relay(project)
+    return results
+
+
+# ---------------------------------------------------------------------------
+# Relay: delivers outbox and pending messages in the background
+
+
+def relay_lock_path(project):
+    return os.path.join(state_home(), "projects", project.name + ".relay.lock")
+
+
+def relay_running(project):
+    path = relay_lock_path(project)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        fcntl.flock(f, fcntl.LOCK_UN)
+    return False
+
+
+def ensure_relay(project, rex_bin=None):
+    """Start the project's relay unless one is running. Returns True if started."""
+    if os.environ.get("REX_CREW_NO_RELAY") or relay_running(project):
+        return False
+    env = dict(os.environ)
+    env.pop("REX_BLOCK", None)
+    try:
+        env["REX_BIN"] = rex_bin or find_rex()
+    except CrewError:
+        return False
+    log_path = os.path.join(state_home(), "projects", project.name + ".relay.log")
+    with open(log_path, "a") as log:
+        subprocess.Popen([sys.executable, os.path.realpath(__file__), "-p", project.root,
+                          "relay"], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                         cwd=project.root, env=env, close_fds=True, start_new_session=True)
+    return True
+
+
+def cmd_relay(args):
+    project = resolve_project(args.project)
+    lock = open(relay_lock_path(project), "a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        if not args.once:
+            return  # another relay serves this project
+    say = lambda text: print("%s relay %d: %s" % (now_iso(), os.getpid(), text), flush=True)
+    if not args.once:
+        say("started for %s" % project.root)
+    rex = Rex()
+    gone = 0
+    last_tick = last_check = last_sync = 0.0
+    wait = 1.0
+    while True:
+        now = time.time()
+        if outbox_files(project) or now - last_tick >= SNAPSHOT_EVERY:
+            last_tick = now
+            try:
+                project = Project(project.root)
+                with project.lock():
+                    world = World(rex)
+                    process_outbox(rex, project, world)
+                    flush_pending(rex, project, world)
+                    if now - last_sync >= 10:
+                        last_sync = now
+                        if sync_sessions(rex, project, world):
+                            project.save_state()
+                where = project_window(project, world)
+                if where:
+                    try:
+                        write_snapshot(project, member_rows(rex, project, world), where[1])
+                    except CrewError as e:
+                        say("status snapshot: %s" % e)
+                if now - last_check >= 10:
+                    last_check = now
+                    gone = gone + 1 if where is None else 0
+                wait = 3.0 if outbox_files(project) else 1.0
+            except CrewError as e:
+                gone += 1
+                say("error: %s" % e)
+                wait = 5.0
+            if gone >= 6:
+                say("the project's panes are gone; stopping")
+                return
+        if args.once:
+            return
+        time.sleep(wait)
+
+
+# ---------------------------------------------------------------------------
+# Status line
+#
+# The relay writes a snapshot of every member's state a few times a minute.
+# `rex-crew statusline` turns it into one line for the pane it runs in: the
+# leader sees the crew, a crew member sees who it is. Claude Code runs it as
+# its status line (and still shows the user's own status line under it),
+# OpenCode through a TUI plugin, Codex through its built-in status items.
+
+SNAPSHOT_EVERY = 3            # seconds between the relay's status snapshots
+SNAPSHOT_FRESH = 20           # seconds a snapshot counts as current
+STATUSLINE_REFRESH = 5        # seconds between Claude Code status line runs
+BASE_CACHE_TTL = 120          # seconds the user's own status line output is reused
+CLAUDE_STATUSLINE_MARK = "statusline --claude"
+STATE_MARKS = {"working": "●", "running": "●", "idle": "○", "done": "✓", "blocked": "!",
+               "error": "✗", "stopped": "✗", "shell": "▪", "-": "·"}
+STATE_COLORS = {"working": "33", "running": "33", "done": "32", "blocked": "1;31",
+                "error": "31", "stopped": "31", "idle": "2", "shell": "2", "-": "2"}
+
+
+def row_state(row):
+    """The one-word state `status` shows for a member row."""
+    if row["pane"] != "open":
+        return "-"
+    if not row["running"]:
+        return "stopped"
+    return row["state"] or "running"
+
+
+def snapshot_path(project):
+    return os.path.join(state_home(), "projects", project.name + ".status.json")
+
+
+def write_snapshot(project, rows, window_id):
+    write_json(snapshot_path(project), {
+        "at": now_iso(), "time": time.time(), "window_id": window_id,
+        "outbox": len(outbox_files(project)),
+        "members": [{"name": r["name"], "agent": r["agent"], "state": row_state(r),
+                     "msg": r["msg"], "pending": r["pending"]} for r in rows],
+    })
+
+
+def read_snapshot(project):
+    """The latest status snapshot, or None when it is missing or out of date."""
+    try:
+        snap = read_json(snapshot_path(project), None)
+        age = time.time() - float(snap.get("time") or 0)
+    except (CrewError, AttributeError, TypeError, ValueError):
+        return None
+    return snap if 0 <= age <= SNAPSHOT_FRESH else None
+
+
+def statusline_variants(project, name, snap):
+    """The status line for a member, from the most detailed form to the shortest.
+
+    Each form is a list of (text, ANSI color or None) parts.
+    """
+    members = {m.get("name"): m for m in (snap or {}).get("members", [])}
+
+    def state(n):
+        return (members.get(n) or {}).get("state") if snap else None
+
+    def mark(n, words):
+        st = state(n)
+        if not st:
+            return [(n, None)]
+        text = STATE_MARKS.get(st, "?")
+        if words and st not in ("idle", "shell", "running"):
+            text += " " + st
+        return [(n + " ", None), (text, STATE_COLORS.get(st))]
+
+    sep = (" │ ", "2")
+    if name == "leader":
+        crew = [m["name"] for m in project.members()]
+        pending = sum(int(m.get("pending") or 0) for m in members.values())
+        pending += int((snap or {}).get("outbox") or 0)
+        tail = [sep, ("✉ %d queued" % pending, "33")] if pending else []
+        if not snap:
+            tail = [sep, ("crew status starting…", "2")]
+        head = [("◆ %s" % project.name, "1"), (" · leader", None)]
+
+        def crew_parts(words, spacer):
+            parts = []
+            for i, n in enumerate(crew):
+                if i:
+                    parts.append((spacer, None))
+                parts += mark(n, words)
+            return parts or [("no crew yet", "2")]
+        return [
+            head + [sep] + crew_parts(True, "  ") + tail,
+            head + [sep] + crew_parts(False, "  ") + tail,
+            [("◆ %s" % project.name, "1"), sep] + crew_parts(False, " "),
+            head,
+        ]
+    member = project.member(name) or {}
+    role = short(member.get("role") or "", 40)
+    mine = int((members.get(name) or {}).get("pending") or 0)
+    head = [("◇ %s" % project.name, "1"), (" · %s" % name, None), (" (crew)", "2")]
+    lead = [sep] + mark("leader", True)
+    tail = [sep, ("✉ %d waiting" % mine, "33")] if mine else []
+    return [
+        head + ([(" · " + role, "2")] if role else []) + lead + tail,
+        head + lead + tail,
+        [("◇ %s · %s" % (project.name, name), "1")] + [sep] + mark("leader", False),
+        [("◇ %s · %s" % (project.name, name), "1")],
+    ]
+
+
+def statusline_text(project, name, width=None, color=False, snap=None):
+    def render(parts):
+        if not color:
+            return "".join(t for t, _ in parts)
+        return "".join("\033[%sm%s\033[0m" % (c, t) if c else t for t, c in parts)
+
+    variants = statusline_variants(project, name, snap)
+    limit = max(width - 4, 10) if width else None
+    for parts in variants:
+        if limit is None or sum(len(t) for t, _ in parts) <= limit:
+            return render(parts)
+    return short("".join(t for t, _ in variants[-1]), limit)
+
+
+def statusline_identity(args):
+    """(project, member name) of the pane the status line is drawn in, or None."""
+    if args.project:
+        project = resolve_project(args.project)
+        name = args.name or caller_identity(project)
+    else:
+        ident = identify_block(os.environ.get("REX_BLOCK"))
+        env_project = os.environ.get("REX_CREW_PROJECT")
+        if ident:
+            project, name = load_project_by_name(ident[0]), ident[1]
+        elif env_project and os.environ.get("REX_CREW_NAME") and \
+                env_project in load_registry():
+            project, name = load_project_by_name(env_project), os.environ["REX_CREW_NAME"]
+        else:
+            return None
+        name = args.name or name
+    if name != "leader" and not project.member(name):
+        return None
+    return project, name
+
+
+def crew_statusline(args, width=None, color=False):
+    ident = statusline_identity(args)
+    if not ident:
+        return None
+    project, name = ident
+    snap = read_snapshot(project)
+    if snap is None:
+        try:
+            ensure_relay(project)  # e.g. Rex restarted and nothing started it yet
+        except OSError:
+            pass
+    return statusline_text(project, name, width, color, snap)
+
+
+def claude_statusline_setting():
+    return {"type": "command", "command": "%s %s" % (cli_name(), CLAUDE_STATUSLINE_MARK),
+            "padding": 0, "refreshInterval": STATUSLINE_REFRESH}
+
+
+def claude_base_command(info):
+    """The user's own Claude Code status line command, which ours shows under the crew line."""
+    dirs = []
+    ws = info.get("workspace") if isinstance(info.get("workspace"), dict) else {}
+    for d in (ws.get("project_dir"), ws.get("current_dir"), info.get("cwd")):
+        if isinstance(d, str) and d and d not in dirs:
+            dirs.append(d)
+    paths = []
+    for d in dirs:
+        paths += [os.path.join(d, ".claude", "settings.local.json"),
+                  os.path.join(d, ".claude", "settings.json")]
+    config_dir = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    paths.append(os.path.join(config_dir, "settings.json"))
+    for path in paths:
+        try:
+            settings = read_json(path, {})
+        except CrewError:
+            continue
+        line = settings.get("statusLine") if isinstance(settings, dict) else None
+        command = line.get("command") if isinstance(line, dict) else None
+        if isinstance(command, str) and command.strip() and \
+                CLAUDE_STATUSLINE_MARK not in command and line.get("type", "command") == "command":
+            return command
+    return None
+
+
+def claude_base_lines(data):
+    """The user's own status line output, from a cache that is refreshed in the background.
+
+    That command can be slow (seconds), and Claude Code cancels a status line
+    that is still running when the next refresh is due, so it never runs in
+    the foreground here.
+    """
+    try:
+        info = json.loads(data) if data.strip() else {}
+    except ValueError:
+        info = {}
+    if not isinstance(info, dict):
+        info = {}
+    command = claude_base_command(info)
+    if not command:
+        return []
+    transcript = info.get("transcript_path") or ""
+    try:
+        size = os.path.getsize(transcript) if transcript else 0
+    except OSError:
+        size = 0
+    key = hashlib.sha1(json.dumps(
+        [command, transcript, size, os.environ.get("COLUMNS"), info.get("rate_limits"),
+         (info.get("model") or {}).get("id") if isinstance(info.get("model"), dict) else None],
+        sort_keys=True, default=str).encode()).hexdigest()
+    sid = re.sub(r"[^A-Za-z0-9_.-]", "_", str(info.get("session_id") or "none"))[:80]
+    cache = os.path.join(state_home(), "statusline", sid + ".json")
+    try:
+        cached = read_json(cache, {}) or {}
+    except CrewError:
+        cached = {}
+    lines = cached.get("lines") if isinstance(cached.get("lines"), list) else []
+    try:
+        fresh = cached.get("key") == key and \
+            time.time() - float(cached.get("time") or 0) < BASE_CACHE_TTL
+    except (TypeError, ValueError):
+        fresh = False
+    if not fresh:
+        start_base_refresh(cache, key, command, data)
+    return [str(line) for line in lines]
+
+
+def start_base_refresh(cache, key, command, data):
+    os.makedirs(os.path.dirname(cache), exist_ok=True)
+    with open(cache + ".lock", "a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return  # a refresh is already running
+        fcntl.flock(f, fcntl.LOCK_UN)
+    tmp = "%s.in.%d" % (cache, os.getpid())
+    with open(tmp, "w") as f:
+        f.write(data)
+    os.replace(tmp, cache + ".in")
+    subprocess.Popen([sys.executable, os.path.realpath(__file__), "statusline",
+                      "--claude-refresh", cache, "--key", key, "--base-command", command],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
+
+
+def claude_base_refresh(args):
+    cache = args.claude_refresh
+    lock = open(cache + ".lock", "a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return
+    try:
+        with open(cache + ".in") as f:
+            data = f.read()
+    except OSError:
+        data = ""
+    try:
+        out = subprocess.run(["/bin/sh", "-c", args.base_command], input=data, text=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             timeout=60).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        out = ""
+    lines = out.rstrip("\n").split("\n") if out.strip() else []
+    write_json(cache, {"key": args.key, "time": time.time(), "lines": lines})
+    week = time.time() - 7 * 86400
+    for path in glob.glob(os.path.join(os.path.dirname(cache), "*")):
+        try:
+            if os.path.getmtime(path) < week:
+                os.remove(path)
+        except OSError:
+            pass
+
+
+def project_statusline_path(project):
+    return os.path.join(project.root, ".claude", "settings.local.json")
+
+
+def install_project_statusline(project):
+    """Show the crew status line in every Claude Code session in the project.
+
+    It goes in the project's .claude/settings.local.json, which Claude Code
+    reloads, so a leader that is already running picks it up too. Panes that
+    are not part of the crew keep showing only the user's own status line.
+    Returns a note for the user, or None when nothing changed.
+    """
+    path = project_statusline_path(project)
+    rel = os.path.relpath(path, project.root)
+    try:
+        settings = read_json(path, {})
+    except CrewError:
+        return "left %s alone: it isn't valid JSON" % rel
+    if not isinstance(settings, dict):
+        return "left %s alone: it doesn't hold a JSON object" % rel
+    current = settings.get("statusLine")
+    wanted = claude_statusline_setting()
+    if current == wanted:
+        return None
+    if current and CLAUDE_STATUSLINE_MARK not in str((current or {}).get("command", "")):
+        return ("kept the statusLine already in %s, so Claude Code panes started outside "
+                "rex-crew won't show the crew line" % rel)
+    settings["statusLine"] = wanted
+    write_json(path, settings)
+    exclude_from_git(project.root, rel)
+    return "crew status line: added to %s" % rel
+
+
+def remove_project_statusline(project):
+    path = project_statusline_path(project)
+    try:
+        settings = read_json(path, {})
+    except CrewError:
+        return False
+    line = settings.get("statusLine") if isinstance(settings, dict) else None
+    if not isinstance(line, dict) or CLAUDE_STATUSLINE_MARK not in str(line.get("command", "")):
+        return False
+    del settings["statusLine"]
+    if settings:
+        write_json(path, settings)
+    else:
+        os.remove(path)
+    return True
+
+
+def exclude_from_git(root, relpath):
+    """Keep a local file out of git when nothing ignores it yet."""
+    try:
+        ignored = subprocess.run(["git", "-C", root, "check-ignore", "-q", relpath],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if ignored.returncode != 1:
+            return  # ignored already (0), or not a git work tree (128)
+        out = subprocess.run(["git", "-C", root, "rev-parse", "--git-path", "info/exclude"],
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        if out.returncode != 0 or not out.stdout.strip():
+            return
+        path = out.stdout.strip()
+        if not os.path.isabs(path):
+            path = os.path.join(root, path)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a") as f:
+            f.write("/%s\n" % relpath)
+    except OSError:
+        pass
+
+
+def cmd_statusline(args):
+    if args.claude_refresh:
+        return claude_base_refresh(args)
+    if args.remove:
+        project = resolve_project(args.project)
+        print("removed the crew status line from %s" % project_statusline_path(project)
+              if remove_project_statusline(project) else "no crew status line to remove")
+        return
+    width = args.width
+    if width is None:
+        try:
+            width = int(os.environ.get("COLUMNS") or 0) or None
+        except ValueError:
+            width = None
+    if args.claude:
+        # Claude Code shows nothing when this fails, so never fail.
+        data = sys.stdin.read()
+        lines = []
+        try:
+            line = crew_statusline(args, width, color=True)
+            if line:
+                lines.append(line)
+        except Exception:
+            pass
+        try:
+            lines += claude_base_lines(data)
+        except Exception:
+            pass
+        if lines:
+            print("\n".join(lines))
+        return
+    line = crew_statusline(args, width, color=args.color)
+    if line:
+        print(line)
+
+
+# ---------------------------------------------------------------------------
+# Commands
+
+
+def cmd_init(args):
+    root = os.path.realpath(args.root or os.getcwd())
+    path = os.path.join(root, CONFIG_DIR, CONFIG_FILE)
+    if os.path.exists(path) and not args.force:
+        raise CrewError("%s already exists (pass --force to overwrite)" % path)
+    name = args.name or slugify(os.path.basename(root))
+    if not NAME_RE.match(name):
+        raise CrewError("bad project name %r" % name)
+    if args.leader not in AGENT_PRESETS:
+        print("note: %r is not a built-in agent; define it under \"agents\"" % args.leader,
+              file=sys.stderr)
+    cfg = {
+        "version": 1,
+        "project": name,
+        "leader": {"agent": args.leader},
+        "layout": {"leader_ratio": DEFAULT_LEADER_RATIO},
+        "brief": "",
+        "crew": [],
+    }
+    for spec in args.crew or []:
+        cname, _, agent = spec.partition(":")
+        cfg["crew"].append({"name": cname, "agent": agent or "claude", "role": ""})
+    validate_config(cfg, path)
+    write_json(path, cfg)
+    with open(os.path.join(root, CONFIG_DIR, ".gitignore"), "w") as f:
+        f.write("# Messages waiting for the rex-crew relay\n%s/\n" % OUTBOX_DIR)
+    register(name, root)
+    print("created %s (project %r, leader %s, %d crew)" % (path, name, args.leader,
+                                                          len(cfg["crew"])))
+
+
+def cmd_add(args):
+    project = resolve_project(args.project)
+    if not NAME_RE.match(args.name) or args.name in RESERVED_NAMES:
+        raise CrewError("bad crew name %r" % args.name)
+    member = project.member(args.name)
+    created = member is None
+    if created:
+        member = {"name": args.name, "agent": args.agent or "claude", "role": ""}
+        project.config["crew"].append(member)
+    if args.agent:
+        member["agent"] = args.agent
+    if args.role is not None:
+        member["role"] = args.role
+    if args.cwd is not None:
+        member["cwd"] = args.cwd
+    if args.arg is not None:
+        member["args"] = list(args.arg)
+    project.preset(member["agent"])  # validates the agent name
+    project.save_config()
+    print("%s crew member %s (%s). Run `rex-crew up` to start it."
+          % ("added" if created else "updated", args.name, member["agent"]))
+
+
+def cmd_remove(args):
+    project = resolve_project(args.project)
+    if not project.member(args.name):
+        raise CrewError("no crew member named %r" % args.name)
+    project.config["crew"] = [m for m in project.members() if m["name"] != args.name]
+    project.save_config()
+    with project.lock():
+        rec = project.state["crew"].pop(args.name, None)
+        if args.close and rec and rec.get("block_id"):
+            Rex().close_block(rec["block_id"])
+        project.save_state()
+    print("removed %s" % args.name)
+
+
+def ensure_up(rex, project, world, adopt_block=None, session_hint=None, fresh=False,
+              focus_new=True):
+    """Make sure the project's tab exists with every pane, and agents run in them.
+
+    Returns a dict describing the result.
+    """
+    register(project.name, project.root)
+    created = False
+    lead = project.slot("leader")
+    if adopt_block:
+        current = lead.get("block_id")
+        if current and current != adopt_block and world.alive(current):
+            where = world.blocks[current]
+            raise CrewError(
+                "project %r already has a leader pane in another tab (%s); run "
+                "`rex-crew open %s` to go there, or pass --force to lead from here"
+                % (project.name, where["window_id"], project.name), code=2)
+        if current != adopt_block:
+            # A new leader pane. Keep the old leader's session so `up --lead` can
+            # resume it; an agent already running here reports its own.
+            kept = {k: v for k, v in lead.items() if k == "session"}
+            lead.clear()
+            lead.update(kept)
+        lead.update({"block_id": adopt_block, "agent": project.leader_cfg()["agent"],
+                     "adopted": True})
+        if "started_at" not in lead:
+            lead["started_at"] = now_iso()
+    where = project_window(project, world)
+    if where is None:
+        session_id = session_hint or project.state.get("session_id")
+        if not session_id or session_id not in {s["session_id"] for s in rex.sessions()}:
+            sessions = rex.sessions()
+            if not sessions:
+                created_session = rex.api("session.create", {"label": project.name})
+                session_id = created_session.get("session_id")
+            else:
+                session_id = sessions[0]["session_id"]
+        # Panes from an older tab are gone; start over.
+        project.state["crew"] = {n: {k: v for k, v in r.items() if k in ("session",)}
+                                 for n, r in project.state["crew"].items()}
+        keep_session = lead.get("session")
+        lead.clear()
+        if keep_session:
+            lead["session"] = keep_session
+        window_id = create_window(rex, project, session_id, project.members(), focus=focus_new)
+        world.blocks = rex.blocks_index()
+        created = True
+        where = (session_id, window_id)
+    session_id, window_id = where
+    project.state["session_id"] = session_id
+    project.state["window_id"] = window_id
+    moved = []
+    if adopt_block:
+        # The leader now works from this tab. Crew panes left in another tab
+        # would run the same sessions twice: close them, and they open again
+        # here and resume their sessions.
+        for name, rec in sorted(project.state["crew"].items()):
+            b = rec.get("block_id")
+            if world.alive(b) and world.blocks[b]["window_id"] != window_id:
+                rex.close_block(b)
+                world.blocks.pop(b, None)
+                world.forget(b)
+                rec.pop("block_id", None)
+                moved.append(name)
+    missing = [m for m in project.members()
+               if not world.alive(project.slot(m["name"]).get("block_id"))]
+    add_crew_panes(rex, project, world, session_id, missing)
+    if not created:
+        rex.api("session.set_window_label", {"window_id": window_id, "label": project.name},
+                session=session_id, check=False)
+        label_panes(rex, project, world)
+    sync_sessions(rex, project, world)
+    started = heal(rex, project, world, include_leader=adopt_block is None, fresh=fresh)
+    project.save_state()
+    statusline_note = None
+    if any(m["agent"] == "claude" for m in [project.leader_cfg()] + project.members()):
+        statusline_note = install_project_statusline(project)
+    ensure_relay(project, rex.bin)
+    return {"project": project.name, "root": project.root, "session_id": session_id,
+            "window_id": window_id, "created_window": created, "statusline": statusline_note,
+            "added": [m["name"] for m in missing], "moved": moved,
+            "started": [{"name": n, "command": shell_join(a)} for n, a in started]}
+
+
+def cmd_up(args):
+    rex = Rex()
+    project = resolve_project(args.project)
+    block = os.environ.get("REX_BLOCK")
+    if not block:
+        raise CrewError("`rex-crew up` must run inside a Rex pane (REX_BLOCK is not set); "
+                        "use `rex-crew open` from elsewhere")
+    ident = identify_block(block)
+    if ident and ident[1] != "leader":
+        raise CrewError("this pane is crew member %r of %r; run `up` from the leader pane"
+                        % (ident[1], ident[0]))
+    world = World(rex)
+    if not world.alive(block):
+        raise CrewError("this pane (%s) is not open in Rex" % block)
+    lead_argv = None
+    with project.lock():
+        if args.force:
+            lead = project.slot("leader")
+            if lead.get("block_id") != block:
+                lead.pop("block_id", None)
+        result = ensure_up(rex, project, world, adopt_block=block, fresh=args.fresh)
+        if args.lead:
+            lead_argv = leader_argv(project, fresh=args.fresh)
+            project.save_state()
+    report_up(result, args.json)
+    if lead_argv:
+        # This terminal becomes the leader.
+        sys.stdout.flush()
+        os.chdir(project.root)
+        try:
+            os.execvp(lead_argv[0], lead_argv)
+        except OSError as e:
+            raise CrewError("could not start the leader (%s): %s" % (lead_argv[0], e))
+
+
+def leader_argv(project, fresh=False):
+    """The command that starts or resumes the leader agent, recorded in state."""
+    return agent_argv(project, project.leader_cfg(), project.slot("leader"), fresh=fresh)
+
+
+def cmd_open(args):
+    rex = Rex()
+    project = resolve_project(args.name or args.project)
+    session_hint = args.session
+    if not session_hint and os.environ.get("REX_BLOCK"):
+        world0 = rex.blocks_index()
+        b = world0.get(os.environ["REX_BLOCK"])
+        if b:
+            session_hint = b["session_id"]
+    world = World(rex)
+    with project.lock():
+        result = ensure_up(rex, project, world, session_hint=session_hint, fresh=args.fresh,
+                           focus_new=not args.no_focus)
+        flush_pending(rex, project, World(rex))
+    if not args.no_focus:
+        focus(rex, result["session_id"], result["window_id"], args.client)
+    report_up(result, args.json)
+
+
+def report_up(result, as_json):
+    if as_json:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return
+    print("project %s: %s %s" % (result["project"],
+                                 "opened new tab" if result["created_window"] else "tab",
+                                 result["window_id"]))
+    if result.get("moved"):
+        print("  moved here from the old tab: %s" % ", ".join(result["moved"]))
+    if result["added"]:
+        print("  added panes: %s" % ", ".join(result["added"]))
+    for s in result["started"]:
+        print("  started %-12s %s" % (s["name"], short(s["command"], 100)))
+    if not result["started"] and not result["added"]:
+        print("  every pane is already running")
+    if result.get("statusline"):
+        print("  %s" % result["statusline"])
+
+
+def member_rows(rex, project, world):
+    """One row per member (leader first): its pane, agent state and pending messages."""
+    pending = [e for e in read_log(project)
+               if e.get("status") == "pending" and not e.get("control")]
+    rows = []
+    for m in [project.leader_cfg()] + project.members():
+        slot = project.slot(m["name"])
+        block = slot.get("block_id")
+        row = {"name": m["name"], "agent": m["agent"], "role": m.get("role", ""),
+               "block_id": block, "pane": "open" if world.alive(block) else "missing",
+               "running": False, "state": None, "msg": None, "session": slot.get("session"),
+               "pending": sum(1 for e in pending if e["to"] == m["name"])}
+        if world.alive(block):
+            proc = world.proc(block)
+            plain = project.preset(m["agent"]).get("start") is None
+            row["running"] = plain or (proc is not None and not is_shell_process(proc))
+            row["shell"] = plain
+            if plain and proc is not None and is_shell_process(proc):
+                row["state"] = "shell"
+            st = None if plain else rex.program_state(block, slot.get("session"))
+            if st:
+                row["state"], row["msg"] = st.get("state"), st.get("msg")
+        rows.append(row)
+    return rows
+
+
+def collect_status(rex, project):
+    world = World(rex)
+    with project.lock():
+        if sync_sessions(rex, project, world):
+            project.save_state()
+        flush_pending(rex, project, world)
+    rows = member_rows(rex, project, world)
+    where = project_window(project, world)
+    if where:
+        write_snapshot(project, rows, where[1])
+        ensure_relay(project, rex.bin)
+    return {"project": project.name, "root": project.root,
+            "window_id": where[1] if where else None,
+            "session_id": where[0] if where else None,
+            "relay": relay_running(project), "outbox": len(outbox_files(project)),
+            "members": rows}
+
+
+def cmd_status(args):
+    rex = Rex()
+    project = resolve_project(args.project)
+    status = collect_status(rex, project)
+    if args.json:
+        print(json.dumps(status, indent=2, ensure_ascii=False))
+        return
+    tab = status["window_id"] or "not open (run `rex-crew open %s`)" % project.name
+    print("project %s  root %s\ntab %s  relay %s%s" % (
+        project.name, project.root, tab, "running" if status["relay"] else "stopped",
+        "  outbox %d waiting" % status["outbox"] if status["outbox"] else ""))
+    print("%-12s %-9s %-8s %-9s %s" % ("NAME", "AGENT", "PANE", "STATE", "DETAIL"))
+    for r in status["members"]:
+        state = row_state(r)
+        detail = r["msg"] or r["role"] or ""
+        if r["pending"]:
+            detail = "[%d pending] %s" % (r["pending"], detail)
+        print("%-12s %-9s %-8s %-9s %s" % (r["name"], r["agent"], r["pane"], state,
+                                          short(detail, 70)))
+
+
+def cmd_send(args):
+    project = resolve_project(args.project)
+    sender = args.sender or caller_identity(project)
+    text = " ".join(args.message) if args.message else sys.stdin.read()
+    if not text.strip():
+        raise CrewError("empty message")
+    if args.to == "all":
+        targets = [m["name"] for m in project.members()
+                   if project.preset(m["agent"]).get("start") and m["name"] != sender]
+    else:
+        targets = [t for t in args.to.split(",") if t]
+    for t in targets:
+        if t != "leader" and not project.member(t):
+            raise CrewError("no crew member named %r (crew: %s)"
+                            % (t, ", ".join(m["name"] for m in project.members()) or "none"))
+    results = send_message(project, sender, targets, text, force=args.force)
+    failed = False
+    for target, status, reason in results:
+        if status == "delivered":
+            print("delivered to %s" % target)
+        elif status == "outbox":
+            print("queued for %s: %s" % (target, reason))
+        else:
+            failed = True
+            print("not delivered to %s yet: %s" % (target, reason))
+    if failed:
+        print("the project's relay retries it every few seconds (`rex-crew log --pending`)")
+        sys.exit(3)
+
+
+def cmd_report(args):
+    args.to = "leader"
+    args.force = False
+    cmd_send(args)
+
+
+def cmd_peek(args):
+    rex = Rex()
+    project = resolve_project(args.project)
+    if args.name != "leader" and not project.member(args.name):
+        raise CrewError("no crew member named %r" % args.name)
+    block = project.slot(args.name).get("block_id")
+    if not block:
+        raise CrewError("%s has no pane yet" % args.name)
+    p = rex.run(["capture", "-b", block, "--trim", "--unwrap"])
+    lines = [ln.rstrip() for ln in p.stdout.splitlines()]
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if args.compact:
+        lines = [ln for ln in lines if ln.strip()]
+    print("\n".join(lines[-args.lines:]))
+
+
+def stop_agent(rex, block, proc):
+    """Bring a pane back to its shell prompt."""
+    for _ in range(3):
+        rex.key(block, "ctrl+c")
+        time.sleep(0.5)
+        proc = rex.process(block)
+        if proc is None or is_shell_process(proc):
+            return True
+    fg = (proc or {}).get("foreground") or {}
+    pid = fg.get("pid")
+    if pid:
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.kill(int(pid), sig)
+            except (ProcessLookupError, PermissionError):
+                pass
+            time.sleep(1.0)
+            proc = rex.process(block)
+            if proc is None or is_shell_process(proc):
+                return True
+    return False
+
+
+def cmd_restart(args):
+    rex = Rex()
+    project = resolve_project(args.project)
+    member = project.leader_cfg() if args.name == "leader" else project.member(args.name)
+    if not member:
+        raise CrewError("no crew member named %r" % args.name)
+    world = World(rex)
+    with project.lock():
+        slot = project.slot(args.name)
+        block = slot.get("block_id")
+        if not world.alive(block):
+            raise CrewError("%s has no open pane; run `rex-crew open`" % args.name)
+        learn_session(rex, project, member, slot, world.proc(block))
+        if not is_shell_process(world.proc(block)):
+            if not stop_agent(rex, block, world.proc(block)):
+                raise CrewError("could not stop the agent in %s's pane" % args.name)
+        argv = launch(rex, project, member, slot, fresh=args.fresh)
+        project.save_state()
+    ensure_relay(project, rex.bin)
+    print("restarted %s: %s" % (args.name, shell_join(argv) if argv else "(shell)"))
+
+
+def cmd_down(args):
+    rex = Rex()
+    project = resolve_project(args.project)
+    names = args.names or [m["name"] for m in project.members()]
+    with project.lock():
+        world = World(rex)
+        sync_sessions(rex, project, world)
+        for name in names:
+            rec = project.state["crew"].get(name) or {}
+            if world.alive(rec.get("block_id")):
+                rex.close_block(rec["block_id"])
+                print("closed %s" % name)
+            rec.pop("block_id", None)
+        project.save_state()
+
+
+def cmd_brief(args):
+    project = resolve_project(args.project)
+    name = args.name or caller_identity(project)
+    if name == "user":
+        name = "leader"
+    members = project.members()
+    lines = []
+    if name == "leader":
+        lead = project.leader_cfg()
+        lines += [
+            "# rex-crew brief: you are the LEADER of project '%s'" % project.name,
+            "",
+            "Project root: %s" % project.root,
+            "You run in the left pane of the project's Rex tab, as %s. The crew runs in the"
+            " panes beside you; each one is a separate agent session." % lead["agent"],
+            "",
+            "## Crew",
+        ]
+        for m in members:
+            lines.append("- %s (%s): %s" % (m["name"], m["agent"], m.get("role") or "no role set"))
+        if not members:
+            lines.append("- (none yet: `rex-crew add NAME --agent AGENT --role ROLE`, then `rex-crew up`)")
+        cli = project.cli()
+        lines += [
+            "",
+            "## Your job: orchestrate, never do the work yourself",
+            "You are the orchestrator, not a worker. Every piece of hands-on work goes to a"
+            " crew member: writing or editing code and docs, running builds and tests,"
+            " debugging, and investigating the codebase. This holds for small tasks too,"
+            " even a one-line change. Do not edit files yourself.",
+            "",
+            "What you do:",
+            "- Talk with the user: understand the request, ask about anything unclear, and"
+            " report the outcome.",
+            "- Plan: split the request into tasks, find what depends on what, and give"
+            " independent tasks to different members so they run in parallel.",
+            "- Assign: pick the member whose role fits each task best. Write each task so it"
+            " stands alone, since the member hasn't seen your conversation: the goal, the"
+            " files, constraints, what not to touch, and how to verify the result.",
+            "- Track and review: follow progress, read the reports critically, and send"
+            " follow-ups or fixes back to the member who did the work. Have the result checked"
+            " by another member (a reviewer or tester) when it matters.",
+            "- Integrate: make sure the pieces fit, then tell the user what was done and by whom.",
+            "",
+            "Allowed for you: rex-crew commands, and quick read-only looks that help you plan"
+            " or judge a result (git status, git diff, reading a file to write a precise task)."
+            " If you notice you are about to edit a file, run the tests, or dig into a bug,"
+            " stop and delegate it instead.",
+            "",
+            "- No member fits a task? Give it to the closest one, or add a member for it"
+            " (`%s add NAME --agent AGENT --role ROLE`, then `%s up`) after checking with the"
+            " user. Don't do it yourself." % (cli, cli),
+            "- Every member is busy? Queue the task to the member who should do it, or wait."
+            " Don't do it yourself.",
+            "",
+            "## Commands",
+            "- Send a task: `%s send NAME \"<task>\"` (NAME may be a comma list or `all`)."
+            " For a long task: `%s send NAME < task.md`." % (cli, cli),
+            "- See who is busy: `%s status`. Read a pane: `%s peek NAME`." % (cli, cli),
+            "- Crew members report back by typing into your prompt. Their messages start with"
+            " `[from NAME]`; they come from the crew, not from the user. After sending tasks,"
+            " end your turn: a report only gets through when your turn is over, so never"
+            " sleep or poll while you wait for it.",
+            "- A message that can't be delivered yet (the agent waits on a permission prompt,"
+            " or isn't running) is retried by the project's relay; `%s log --pending` lists"
+            " them." % cli,
+            "- Restart a stuck member: `%s restart NAME` (add --fresh for a new session)." % cli,
+            "- Avoid giving two members overlapping files at the same time.",
+        ]
+    else:
+        member = project.member(name)
+        if not member:
+            raise CrewError("no crew member named %r" % name)
+        lines += [
+            "# rex-crew brief: you are crew member '%s' of project '%s'" % (name, project.name),
+            "",
+            "Project root: %s" % project.root,
+            "Working directory: %s" % project.member_cwd(member),
+            "Your role: %s" % (member.get("role") or "general engineer; the leader will say what to do"),
+            "Leader: %s, in the left pane of this Rex tab." % project.leader_cfg()["agent"],
+        ]
+        others = [m for m in members if m["name"] != name]
+        if others:
+            lines.append("Other crew members:")
+            for m in others:
+                lines.append("- %s (%s): %s" % (m["name"], m["agent"], m.get("role") or "-"))
+        cli = project.cli()
+        lines += [
+            "",
+            "## How the crew works",
+            "The leader orchestrates and does no hands-on work: it plans, assigns tasks,"
+            " reviews, and talks with the user. You are the one who does the work. Take each"
+            " task all the way: make the change, run the checks, verify the result. Don't hand"
+            " back half-done work, and don't expect the leader to finish it.",
+            "- Stay within your role. If a task needs another role, say so in your report"
+            " so the leader can assign it, or ask that member directly.",
+            "- If a task is unclear or too big, report that with a concrete question or a"
+            " proposed split instead of guessing.",
+            "",
+            "## Protocol",
+            "- Tasks arrive as messages starting with `[from leader]` (or `[from NAME]` from"
+            " another member). Work only on what you are asked.",
+            "- When you finish, get blocked, or need a decision, report to the leader with"
+            " this exact command (run it with your shell tool):",
+            "    %s report --from %s \"<what you did, files changed, how you verified it, "
+            "open questions>\"" % (cli, name),
+            "  Always report when a task is done or blocked: the leader waits for it and"
+            " can't see your work otherwise. Keep it short and concrete, one report per task.",
+            "- To ask another member directly:",
+            "    %s send NAME --from %s \"<message>\"" % (cli, name),
+            "- If the command says the message was queued in the outbox, that is fine: the"
+            " relay delivers it. Don't retry it.",
+            "- Between tasks, end your turn and stay idle. Each task arrives as a new"
+            " message, and one only gets through when your turn is over: never wait, sleep,"
+            " or poll for the next task.",
+            "- Never type into other panes yourself; always go through rex-crew.",
+            "- Do not commit, push, or delete files outside your task unless the task says so.",
+            "",
+            "Reply to this brief with one short line confirming your role, then end your turn.",
+        ]
+    extra = (project.config.get("brief") or "").strip()
+    brief_file = os.path.join(project.root, CONFIG_DIR, "brief.md")
+    if os.path.isfile(brief_file):
+        with open(brief_file) as f:
+            extra = (extra + "\n\n" + f.read().strip()).strip()
+    if extra:
+        lines += ["", "## Project notes", extra]
+    print("\n".join(lines))
+
+
+def cmd_whoami(args):
+    block = os.environ.get("REX_BLOCK")
+    ident = identify_block(block)
+    result = {"block_id": block, "project": None, "name": None}
+    if ident:
+        result["project"], result["name"] = ident
+    elif os.environ.get("REX_CREW_PROJECT"):
+        result["project"] = os.environ.get("REX_CREW_PROJECT")
+        result["name"] = os.environ.get("REX_CREW_NAME")
+    if args.json:
+        print(json.dumps(result))
+    elif result["project"]:
+        print("%s in project %s" % (result["name"], result["project"]))
+    else:
+        print("not a rex-crew pane")
+
+
+def cmd_projects(args):
+    reg = load_registry()
+    rows = []
+    for name in sorted(reg):
+        root = reg[name]["root"]
+        state = read_json(os.path.join(state_home(), "projects", name + ".json"), {}) or {}
+        cfg_ok = os.path.isfile(os.path.join(root, CONFIG_DIR, CONFIG_FILE))
+        crew = []
+        if cfg_ok:
+            try:
+                crew = [m["name"] for m in Project(root).members()]
+            except CrewError:
+                cfg_ok = False
+        rows.append({"name": name, "root": root, "config": cfg_ok, "crew": crew,
+                     "updated_at": state.get("updated_at")})
+    rows.sort(key=lambda r: r.get("updated_at") or "", reverse=True)
+    if args.json:
+        print(json.dumps(rows, indent=2, ensure_ascii=False))
+        return
+    if not rows:
+        print("no projects yet; run `rex-crew init` in a project root")
+    for r in rows:
+        flag = "" if r["config"] else "  (config missing)"
+        print("%-20s %s  crew: %s%s" % (r["name"], r["root"], ", ".join(r["crew"]) or "-", flag))
+
+
+def cmd_log(args):
+    project = resolve_project(args.project)
+    entries = read_log(project)
+    if args.pending:
+        entries = [e for e in entries if e.get("status") == "pending"]
+    if args.json:
+        print(json.dumps(entries[-args.lines:], indent=2, ensure_ascii=False))
+        return
+    for e in entries[-args.lines:]:
+        status = "" if e.get("status") == "delivered" else "  [%s: %s]" % (
+            e.get("status"), e.get("reason", ""))
+        print("%s %s -> %s: %s%s" % (e.get("at", ""), e.get("from"), e.get("to"),
+                                     short(e.get("text"), 120), status))
+
+
+def cmd_config(args):
+    project = resolve_project(args.project)
+    if args.path:
+        print(project.config_path)
+        return
+    print(json.dumps(project.config, indent=2, ensure_ascii=False))
+
+
+# -- Rex integration (palette action and resume rules) -----------------------
+
+LUA_MARKER = "-- rex-crew: managed line"
+
+
+def rex_config_dir():
+    env = os.environ.get("REX_CONFIG")
+    if env:
+        return os.path.dirname(env)
+    xdg = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(xdg, "rex")
+
+
+def lua_quote(text):
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def cmd_install_rex(args):
+    here = os.path.realpath(__file__)
+    template = os.path.join(os.path.dirname(os.path.dirname(here)), "rex", "rex_crew.lua")
+    conf_dir = rex_config_dir()
+    init_path = os.environ.get("REX_CONFIG") or os.path.join(conf_dir, "init.lua")
+    module_path = os.path.join(conf_dir, "rex_crew.lua")
+    require_line = 'pcall(require, "rex_crew") %s' % LUA_MARKER
+    try:
+        with open(init_path) as f:
+            init_text = f.read()
+    except FileNotFoundError:
+        init_text = ""
+    lines = [ln for ln in init_text.splitlines() if LUA_MARKER not in ln]
+    if args.uninstall:
+        if os.path.exists(module_path):
+            os.remove(module_path)
+        new_text = "\n".join(lines) + ("\n" if lines else "")
+    else:
+        with open(template) as f:
+            lua = f.read()
+        lua = lua.replace("__PYTHON__", lua_quote(os.path.realpath(sys.executable)))
+        lua = lua.replace("__REX_CREW_CLI__", lua_quote(here))
+        lua = lua.replace("__REX_BIN__", lua_quote(Rex().bin))
+        os.makedirs(conf_dir, exist_ok=True)
+        with open(module_path, "w") as f:
+            f.write(lua)
+        check = Rex().run(["config", "check", module_path], check=False)
+        if check.returncode != 0:
+            print(check.stdout + check.stderr, file=sys.stderr)
+            raise CrewError("the generated %s has errors" % module_path)
+        lines.append(require_line)
+        new_text = "\n".join(lines) + "\n"
+    if new_text != init_text:
+        if init_text:
+            shutil.copyfile(init_path, init_path + ".rex-crew.bak")
+        with open(init_path, "w") as f:
+            f.write(new_text)
+    rex = Rex()
+    check = rex.run(["config", "check"], check=False)
+    if check.returncode != 0:
+        print(check.stdout + check.stderr, file=sys.stderr)
+        raise CrewError("rex config check failed; %s.rex-crew.bak holds the old init.lua"
+                        % init_path)
+    if not args.no_reload:
+        rex.run(["config", "reload"], check=False)
+    if args.uninstall:
+        print("removed the rex-crew action and resume rules from %s" % init_path)
+    else:
+        print("installed %s and loaded it from %s" % (module_path, init_path))
+        print("Rex palette: \"Crew: Open Project…\"  (CLI: rex do crew_open)")
+
+
+def cmd_version(args):
+    print("rex-crew %s" % VERSION)
+
+
+# ---------------------------------------------------------------------------
+
+
+def build_parser():
+    p = argparse.ArgumentParser(
+        prog="rex-crew",
+        description="Run an agent crew (leader + crew panes) in one Rex tab per project.")
+    p.add_argument("-p", "--project", help="project name or path (default: this pane's "
+                   "project, then the directory)")
+    sub = p.add_subparsers(dest="command", metavar="COMMAND")
+
+    def add(name, func, help_text, **kw):
+        sp = sub.add_parser(name, help=help_text, description=help_text, **kw)
+        sp.set_defaults(func=func)
+        return sp
+
+    sp = add("init", cmd_init, "create .rex-crew/crew.json in the project root")
+    sp.add_argument("--name", help="project name (default: directory name)")
+    sp.add_argument("--leader", default="claude", help="leader agent (default: claude)")
+    sp.add_argument("--crew", nargs="*", metavar="NAME:AGENT", help="crew members to add")
+    sp.add_argument("--root", help="project root (default: current directory)")
+    sp.add_argument("--force", action="store_true", help="overwrite an existing config")
+
+    sp = add("add", cmd_add, "add or update a crew member")
+    sp.add_argument("name")
+    sp.add_argument("--agent", help="claude, codex, opencode, shell, or one from \"agents\"")
+    sp.add_argument("--role", help="what this member is responsible for")
+    sp.add_argument("--cwd", help="working directory, relative to the project root")
+    sp.add_argument("--arg", action="append", help="extra argument for the agent command "
+                    "(repeatable), such as --arg=--model --arg=sonnet")
+
+    sp = add("remove", cmd_remove, "remove a crew member from the config")
+    sp.add_argument("name")
+    sp.add_argument("--close", action="store_true", help="also close its pane")
+
+    sp = add("up", cmd_up, "lead from this pane: open crew panes beside it and start them")
+    sp.add_argument("--force", action="store_true",
+                    help="lead from this pane even if another tab leads the project")
+    sp.add_argument("--fresh", action="store_true", help="start new agent sessions")
+    sp.add_argument("--lead", action="store_true",
+                    help="then start the leader agent in this terminal (from a plain shell)")
+    sp.add_argument("--json", action="store_true")
+
+    sp = add("open", cmd_open, "open or repair a project's tab and go to it")
+    sp.add_argument("name", nargs="?", help="project name (see `rex-crew projects`)")
+    sp.add_argument("--session", help="Rex session for a new tab (default: this pane's)")
+    sp.add_argument("--client", help="Rex app to switch to the tab (needs Remote Control)")
+    sp.add_argument("--no-focus", action="store_true")
+    sp.add_argument("--fresh", action="store_true", help="start new agent sessions")
+    sp.add_argument("--json", action="store_true")
+
+    sp = add("status", cmd_status, "show each member's pane and what its agent is doing")
+    sp.add_argument("--json", action="store_true")
+
+    sp = add("send", cmd_send, "send a message to crew members or the leader")
+    sp.add_argument("to", help="crew name, comma list, `leader`, or `all`")
+    sp.add_argument("message", nargs="*", help="the message (default: read stdin)")
+    sp.add_argument("--from", dest="sender", help="sender name to show (default: this pane)")
+    sp.add_argument("--force", action="store_true",
+                    help="deliver even if the agent waits on the user")
+
+    sp = add("report", cmd_report, "send a message to the leader (for crew members)")
+    sp.add_argument("message", nargs="*", help="the report (default: read stdin)")
+    sp.add_argument("--from", dest="sender", help="sender name to show (default: this pane)")
+
+    sp = add("peek", cmd_peek, "print the end of a member's pane")
+    sp.add_argument("name")
+    sp.add_argument("-n", "--lines", type=int, default=40)
+    sp.add_argument("--compact", action="store_true", help="drop blank lines")
+
+    sp = add("restart", cmd_restart, "restart the agent in a member's pane")
+    sp.add_argument("name", help="crew name or `leader`")
+    sp.add_argument("--fresh", action="store_true", help="start a new session")
+
+    sp = add("down", cmd_down, "close crew panes (the leader pane stays)")
+    sp.add_argument("names", nargs="*", help="crew names (default: all)")
+
+    sp = add("brief", cmd_brief, "print the role and protocol for this pane's member")
+    sp.add_argument("name", nargs="?", help="member name (default: this pane's)")
+
+    sp = add("whoami", cmd_whoami, "show which project and member this pane is")
+    sp.add_argument("--json", action="store_true")
+
+    sp = add("projects", cmd_projects, "list known projects")
+    sp.add_argument("--json", action="store_true")
+
+    sp = add("log", cmd_log, "show recent crew messages")
+    sp.add_argument("-n", "--lines", type=int, default=20)
+    sp.add_argument("--pending", action="store_true", help="only undelivered messages")
+    sp.add_argument("--json", action="store_true")
+
+    sp = add("config", cmd_config, "print the project's crew config")
+    sp.add_argument("--path", action="store_true", help="print only its path")
+
+    sp = add("install-rex", cmd_install_rex,
+             "add the \"Crew: Open Project…\" action and resume rules to Rex's init.lua")
+    sp.add_argument("--uninstall", action="store_true")
+    sp.add_argument("--no-reload", action="store_true")
+
+    sp = add("relay", cmd_relay, "deliver queued messages in the background "
+             "(started by up, open and status)")
+    sp.add_argument("--once", action="store_true", help="deliver what is queued, then exit")
+
+    sp = add("statusline", cmd_statusline, "print the crew status line for this pane "
+             "(used by the agents' status lines)")
+    sp.add_argument("name", nargs="?", help="member (default: this pane's)")
+    sp.add_argument("--claude", action="store_true",
+                    help="run as Claude Code's statusLine command: read its JSON on stdin and "
+                    "add the user's own status line below the crew line")
+    sp.add_argument("--width", type=int, help="columns available (default: $COLUMNS)")
+    sp.add_argument("--color", action="store_true", help="use ANSI colors")
+    sp.add_argument("--remove", action="store_true",
+                    help="take the crew status line out of the project's "
+                    ".claude/settings.local.json")
+    sp.add_argument("--claude-refresh", help=argparse.SUPPRESS)
+    sp.add_argument("--key", help=argparse.SUPPRESS)
+    sp.add_argument("--base-command", help=argparse.SUPPRESS)
+
+    add("version", cmd_version, "print the version")
+    return p
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not getattr(args, "func", None):
+        parser.print_help()
+        return 2
+    try:
+        args.func(args)
+    except CrewError as e:
+        print("rex-crew: %s" % e, file=sys.stderr)
+        return e.code
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

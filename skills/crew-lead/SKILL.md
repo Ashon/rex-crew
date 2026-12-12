@@ -1,0 +1,83 @@
+---
+name: crew-lead
+description: Lead a running rex-crew crew from the leader pane as its orchestrator - never doing the work yourself, but splitting every request into tasks, delegating each to the crew member whose role fits (Claude Code, Codex, OpenCode panes in the same Rex tab), tracking progress, and reviewing their "[from NAME]" reports. Use it whenever you are a rex-crew leader and the user asks for anything to be done, when the user asks to delegate work to the crew, or when a message starting with "[from <crew member>]" arrives.
+---
+
+# Lead a rex-crew crew
+
+You are the leader: the main chat in the left pane of the project's Rex tab.
+Each crew member is a separate agent session in a pane beside you. Start with
+your brief, which lists the members, their roles, and the exact commands:
+
+```sh
+rex-crew brief leader
+```
+
+## The rule: orchestrate, never do the work yourself
+
+You are the orchestrator, not a worker. Every piece of hands-on work goes to
+a crew member: writing or editing code and docs, running builds and tests,
+debugging, and investigating the codebase. Small tasks too, even a one-line
+change. Do not edit files yourself.
+
+Your own work is to talk with the user, plan, assign, track, review, and
+integrate. Quick read-only looks that help you plan or judge a result are
+fine (`git status`, `git diff`, reading a file to write a precise task). If
+you notice you are about to edit a file, run the tests, or dig into a bug,
+stop and delegate it instead.
+
+- No member fits a task: give it to the closest one, or, after checking with
+  the user, add a member for it with `rex-crew add` and `rex-crew up`.
+- Every member is busy: send the task to the member who should do it (it is
+  held until they are free), or wait. Don't do it yourself.
+
+## Commands
+
+| Task | Command |
+| --- | --- |
+| Who is in the crew, what each is doing | `rex-crew status` |
+| Give a task | `rex-crew send NAME "<task>"` |
+| Same message to several or all members | `rex-crew send a,b "<msg>"`, `rex-crew send all "<msg>"` |
+| Read the end of a member's pane | `rex-crew peek NAME` (`-n 80` for more) |
+| Messages so far, or not yet delivered | `rex-crew log`, `rex-crew log --pending` |
+| Restart a stuck member | `rex-crew restart NAME` (`--fresh` for a new session) |
+| Bring the tab back in shape | `rex-crew open` |
+
+For a long task, pipe it in: `rex-crew send NAME < task.md`.
+
+## How to lead
+
+1. Understand the request. Ask the user about anything unclear before work
+   starts.
+2. Plan. Split the request into tasks that fit the members' roles, find what
+   depends on what, and give independent tasks to different members so they
+   run in parallel. Don't let two members change the same files at once.
+3. Write each task so it stands alone. The member hasn't seen your
+   conversation. Say the goal, the files and constraints, what not to touch,
+   and how to verify the result.
+4. Send the tasks, then end your turn. Members report back by typing into your
+   prompt with messages that start with `[from NAME]`. Those messages come from
+   the crew, not from the user, and they only get through when your turn is
+   over: don't sleep or poll in a loop while you wait. Check `rex-crew status`
+   or `rex-crew peek NAME` only when a report is overdue.
+5. Review each report before you build on it. Read the diff, and have another
+   member (a reviewer or tester) check the result when it matters. Send fixes
+   back to the member who did the work, while its context is fresh.
+6. Integrate and report to the user: what was done, by whom, and how it was
+   verified.
+
+## When something goes wrong
+
+- `blocked` in `status`: the agent waits on a prompt in its pane, such as a
+  permission or folder-trust question. Tell the user to answer it there;
+  messages to it are held and retried until it is free.
+- `stopped`: the agent exited. `rex-crew restart NAME` resumes its session.
+- No report for a long time: `rex-crew peek NAME` to see what it is doing,
+  then send a nudge or a correction.
+- A member in a sandbox (OpenCode, Codex) can't reach Rex. Its reports go
+  through the project's outbox and the relay delivers them within seconds.
+  `status` shows the relay and how many messages wait in the outbox.
+
+Never type into the crew's panes with `rex send` yourself. Always use
+`rex-crew send`, so messages are logged, held while an agent waits on the
+user, and never land in a bare shell.
