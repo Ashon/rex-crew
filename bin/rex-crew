@@ -811,6 +811,58 @@ def identify_block(block):
     return None
 
 
+def env_identity():
+    """(project, name) from REX_CREW_PROJECT and REX_CREW_NAME (name may be None),
+    when they can be trusted; else None.
+
+    rex-crew sets them in its panes, but a process started from one passes
+    them on: a Rex server started from a crew pane gives them to every pane it
+    opens later. So in a Rex pane (REX_BLOCK set) they count only when that
+    pane is the same member's; the pane itself decides otherwise. Without
+    REX_BLOCK (a sandbox that drops it, a script) they are all there is, and
+    the same when rex-crew's state can't be read here (a sandbox that hides
+    it): then no pane can be told apart, so the env is the best answer."""
+    project = os.environ.get("REX_CREW_PROJECT")
+    if not project:
+        return None
+    name = os.environ.get("REX_CREW_NAME") or None
+    block = os.environ.get("REX_BLOCK")
+    if block:
+        ident = identify_block(block)
+        if ident is None and not identity_state_readable():
+            return project, name
+        if ident is None or ident[0] != project or (name and ident[1] != name):
+            return None
+    return project, name
+
+
+def identity_state_readable():
+    """False when identify_block() couldn't read what it needs (the registry,
+    the projects folder or a project's state) for a reason other than its
+    not being there yet."""
+    def readable(path, folder=False):
+        try:
+            if folder:
+                os.listdir(path)
+            else:
+                with open(path, "rb"):
+                    pass
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        return True
+
+    if not readable(registry_path()) or not readable(os.path.join(state_home(), "projects"),
+                                                     folder=True):
+        return False
+    try:
+        names = list(load_registry())
+    except CrewError:
+        return False
+    return all(readable(os.path.join(state_home(), "projects", n + ".json")) for n in names)
+
+
 def resolve_project(explicit=None):
     """Pick the project from --project, the caller's pane, or the directory."""
     if explicit:
@@ -822,10 +874,10 @@ def resolve_project(explicit=None):
                 raise CrewError(no_crew_message(explicit))
             return Project(config_path=path)
         return load_project_by_name(explicit)
-    env_project = os.environ.get("REX_CREW_PROJECT")
     ident = identify_block(os.environ.get("REX_BLOCK"))
     if ident:
         return load_project_by_name(ident[0])
+    env_project = (env_identity() or (None, None))[0]
     known_env = env_project and (env_project in load_registry() or
                                  os.path.isfile(home_config_path(env_project)))
     if crews_dir_name(os.getcwd()) is not False:
@@ -867,9 +919,9 @@ def caller_identity(project):
         for name, rec in project.state["crew"].items():
             if rec.get("block_id") == block:
                 return name
-    env_name = os.environ.get("REX_CREW_NAME")
-    if env_name and os.environ.get("REX_CREW_PROJECT") == project.name:
-        return env_name
+    env = env_identity()
+    if env and env[1] and env[0] == project.name:
+        return env[1]
     return "user"
 
 
@@ -2154,12 +2206,11 @@ def statusline_identity(args):
         name = args.name or caller_identity(project)
     else:
         ident = identify_block(os.environ.get("REX_BLOCK"))
-        env_project = os.environ.get("REX_CREW_PROJECT")
+        env = None if ident else env_identity()
         if ident:
             project, name = load_project_by_name(ident[0]), ident[1]
-        elif env_project and os.environ.get("REX_CREW_NAME") and \
-                env_project in load_registry():
-            project, name = load_project_by_name(env_project), os.environ["REX_CREW_NAME"]
+        elif env and env[1] and env[0] in load_registry():
+            project, name = load_project_by_name(env[0]), env[1]
         else:
             return None
         name = args.name or name
@@ -3573,9 +3624,10 @@ def cmd_whoami(args):
     result = {"block_id": block, "project": None, "name": None}
     if ident:
         result["project"], result["name"] = ident
-    elif os.environ.get("REX_CREW_PROJECT"):
-        result["project"] = os.environ.get("REX_CREW_PROJECT")
-        result["name"] = os.environ.get("REX_CREW_NAME")
+    else:
+        env = env_identity()
+        if env:
+            result["project"], result["name"] = env
     if args.json:
         print(json.dumps(result))
     elif result["project"]:

@@ -2868,6 +2868,92 @@ class ClaudeLinesTest(ClaudeConfigDirCase):
         self.assertEqual(rc.read_json(cache)["lines"], ["crew=1"])
 
 
+class EnvIdentityTest(TempHomeCase):
+    """REX_CREW_PROJECT/NAME leak into panes started by a process from a crew pane
+    (a Rex server started there, say): a Rex pane is only who its block says."""
+
+    def setUp(self):
+        TempHomeCase.setUp(self)
+        self.project = self.make_project()
+        self.project.state["leader"] = {"block_id": "block:lead"}
+        self.project.state["crew"] = {"alpha": {"block_id": "block:alpha"}}
+        self.project.save_state()
+        rc.register("demo", self.project.root, self.project.config_path)
+        self.assertEqual(rc.identify_block("block:alpha"), ("demo", "alpha"))
+
+    def env(self, block=None, project="demo", name="alpha"):
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("REX_BLOCK", "REX_CREW_PROJECT", "REX_CREW_NAME")}
+        if block:
+            env["REX_BLOCK"] = block
+        if project:
+            env["REX_CREW_PROJECT"] = project
+        if name:
+            env["REX_CREW_NAME"] = name
+        return mock_env(env)
+
+    def test_trusted_without_a_pane(self):
+        with self.env():
+            self.assertEqual(rc.env_identity(), ("demo", "alpha"))
+            self.assertEqual(rc.caller_identity(self.project), "alpha")
+        with self.env(name=None):
+            self.assertEqual(rc.env_identity(), ("demo", None))
+            self.assertEqual(rc.caller_identity(self.project), "user")
+
+    def test_a_pane_that_isnt_the_member_is_not_trusted(self):
+        # The Pro's case: a new pane got riftlancer/design from the server.
+        for block in ("block:somewhere-else", "block:lead"):
+            with self.env(block=block):
+                self.assertIsNone(rc.env_identity(), block)
+        with self.env(block="block:somewhere-else"):
+            self.assertEqual(rc.caller_identity(self.project), "user")  # not signed as alpha
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc.main(["whoami", "--json"])
+            self.assertEqual(json.loads(out.getvalue())["name"], None)
+            args = types.SimpleNamespace(project=None, name=None)
+            self.assertIsNone(rc.statusline_identity(args))
+        with self.env(block="block:lead"):  # the leader's pane, alpha's leaked env
+            self.assertEqual(rc.caller_identity(self.project), "leader")
+
+    def test_the_members_own_pane_agrees(self):
+        with self.env(block="block:alpha"):
+            self.assertEqual(rc.env_identity(), ("demo", "alpha"))
+            self.assertEqual(rc.caller_identity(self.project), "alpha")
+
+    def test_unreadable_state_trusts_the_env(self):
+        # A pane can't be told apart when the state can't be read: the env
+        # counts, as without REX_BLOCK. (Missing state is not unreadable.)
+        if os.geteuid() == 0:
+            self.skipTest("root reads it anyway")
+        projects = os.path.join(rc.state_home(), "projects")
+        for path, mode in ((projects, 0), (rc.registry_path(), 0),
+                           (os.path.join(projects, "demo.json"), 0)):
+            os.chmod(path, mode)
+            try:
+                with self.env(block="block:somewhere-else"):
+                    self.assertEqual(rc.env_identity(), ("demo", "alpha"), path)
+            finally:
+                os.chmod(path, 0o755 if path == projects else 0o644)
+        with self.env(block="block:somewhere-else"):
+            self.assertIsNone(rc.env_identity())  # readable again: the block decides
+        os.remove(rc.registry_path())  # not there at all is not unreadable
+        with self.env(block="block:somewhere-else"):
+            self.assertIsNone(rc.env_identity())
+
+    def test_project_isnt_taken_from_a_leaked_env(self):
+        elsewhere = tempfile.mkdtemp(prefix="rex-crew-nowhere-")
+        self.addCleanup(shutil.rmtree, elsewhere, True)
+        saved = os.getcwd()
+        os.chdir(elsewhere)
+        self.addCleanup(os.chdir, saved)
+        with self.env():
+            self.assertEqual(rc.resolve_project().name, "demo")
+        with self.env(block="block:somewhere-else"):
+            with self.assertRaises(rc.CrewError):
+                rc.resolve_project()
+
+
 class PaneEnvTest(TempHomeCase):
     def test_opencode_member_loads_plugin(self):
         project = self.make_project()
