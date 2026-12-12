@@ -50,6 +50,8 @@ rex-crew add reviewer --agent opencode --role "Reviews diffs and runs the tests"
   `init` for the crew default), or later `rex-crew set effort|model VALUE`
   (`--for NAME` or `--for leader`; without it, the crew default for every
   member). Use these rather than `--arg=--effort`, which overrides them.
+  The default model is per agent (the leader's agent unless named), so for a
+  mixed crew add `rex-crew set model NAME --agent codex`.
 - Other extra agent flags: `--arg=--verbose` (repeatable).
 - A member can work in a subdirectory or worktree: `--cwd services/api`, or
   an absolute path in another repo.

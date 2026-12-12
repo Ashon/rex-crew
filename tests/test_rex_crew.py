@@ -814,6 +814,24 @@ class CrewsDirPathTest(HomeCrewCase):
         # Outside the crews folder, the repo crew is still found as usual.
         self.assertEqual(rc.resolve_project(os.path.join(repo, "conf")).name, "outer")
 
+    def test_cwd_in_the_crews_folder_falls_back_to_the_pane_project(self):
+        root = self.dir("proj")
+        self.home_crew("proj", root)
+        ghost = os.path.join(rc.crews_dir(), "ghost")
+        os.makedirs(ghost)
+        self.in_dir(ghost)
+        env = {k: v for k, v in os.environ.items() if k not in ("REX_BLOCK", "REX_CREW_PROJECT")}
+        with mock_env(dict(env, REX_CREW_PROJECT="proj")):
+            self.assertEqual(rc.resolve_project().name, "proj")
+        with mock_env(dict(env, REX_CREW_PROJECT="nope")), self.assertRaises(rc.CrewError) as e:
+            rc.resolve_project()
+        self.assertIn("home crew 'ghost' is gone", str(e.exception))
+        # A folder that does name a crew still wins over the env.
+        os.chdir(os.path.join(rc.crews_dir(), "proj"))  # in_dir's cleanup restores the cwd
+        self.home_crew("other", self.dir("other"))
+        with mock_env(dict(env, REX_CREW_PROJECT="other")):
+            self.assertEqual(rc.resolve_project().name, "proj")
+
     def test_crews_dir_name(self):
         self.assertEqual(rc.crews_dir_name(os.path.join(rc.crews_dir(), "a1", "x")), "a1")
         self.assertIsNone(rc.crews_dir_name(rc.crews_dir()))
@@ -1200,7 +1218,7 @@ class SettingsMappingTest(SettingsCase):
                                {"name": "f", "agent": "flagged", "effort": "b"},
                                {"name": "g", "agent": "flagged", "effort": "zzz"},
                                {"name": "q", "agent": "plain", "model": "x"}],
-                              defaults={"model": "big"}, agents=agents)
+                              defaults={"model": {"mine": "big"}}, agents=agents)
         self.assertEqual(self.start(p, "m")[0], ["mine", "--think=deep", "--llm", "big"])
         self.assertEqual(self.start(p, "f")[0], ["fl", "-e", "b"])
         argv, err = self.start(p, "g")
@@ -1269,6 +1287,92 @@ class SettingsDefaultsTest(SettingsCase):
         self.assertIn("effort medium (crew default)", lines)
         self.assertIn("effort high (ignored by opencode)", lines)
         self.assertIn("effort medium (crew default) (overridden by args)", lines)
+
+
+class SettingsModelPerAgentTest(SettingsCase):
+    def mixed(self, defaults=None, leader="claude"):
+        return self.project_with([{"name": "c1", "agent": "claude"},
+                                  {"name": "c2", "agent": "claude", "model": "haiku"},
+                                  {"name": "x1", "agent": "codex"}],
+                                 defaults=defaults, leader={"agent": leader})
+
+    def test_a_default_model_reaches_only_its_agent(self):
+        p = self.mixed({"model": {"claude": "opus", "codex": "gpt-6"}})
+        self.assertEqual(rc.member_setting(p, p.member("c1"), "model"),
+                         ("opus", "crew default"))
+        self.assertEqual(rc.member_setting(p, p.member("c2"), "model"), ("haiku", "own"))
+        self.assertEqual(rc.member_setting(p, p.member("x1"), "model"),
+                         ("gpt-6", "crew default"))
+        q = self.mixed({"model": {"claude": "opus"}})
+        argv = self.start(q, "x1")[0]
+        self.assertNotIn("-m", argv)  # codex never gets a claude model
+        self.assertNotIn("opus", argv)
+
+    def test_an_old_flat_default_counts_for_the_leaders_agent(self):
+        p = self.mixed({"model": "opus"})
+        self.assertEqual(rc.member_setting(p, p.member("c1"), "model")[0], "opus")
+        self.assertIsNone(rc.member_setting(p, p.member("x1"), "model")[0])
+        q = self.mixed({"model": "gpt-6"}, leader="codex")
+        self.assertEqual(rc.member_setting(q, q.member("x1"), "model")[0], "gpt-6")
+        self.assertIsNone(rc.member_setting(q, q.member("c1"), "model")[0])
+
+    def test_validation(self):
+        for bad in ({"model": {"claude": ""}}, {"model": {"claude": 3}}, {"model": []}):
+            with self.assertRaises(rc.CrewError):
+                rc.validate_config({"crew": [], "defaults": bad}, "x")
+        rc.validate_config({"crew": [], "defaults": {"model": {"claude": "opus"}}}, "x")
+
+    def test_set_model_says_who_it_reaches(self):
+        p = self.mixed()
+        code, out, err = self.cli("-p", p.root, "set", "model", "opus")
+        self.assertEqual(code, 0, err)
+        self.assertIn("crew default model: opus, for claude members: c1; c2 keep their own",
+                      out)
+        self.assertEqual(rc.read_json(p.config_path)["defaults"], {"model": {"claude": "opus"}})
+        code, out, _ = self.cli("-p", p.root, "set", "model", "gpt-6", "--agent", "codex")
+        self.assertIn("for codex members: x1", out)
+        self.assertEqual(rc.read_json(p.config_path)["defaults"]["model"],
+                         {"claude": "opus", "codex": "gpt-6"})
+        code, out, _ = self.cli("-p", p.root, "set", "model", "default", "--agent", "claude")
+        self.assertEqual(rc.read_json(p.config_path)["defaults"]["model"], {"codex": "gpt-6"})
+        self.cli("-p", p.root, "set", "model", "default", "--agent", "codex")
+        self.assertNotIn("defaults", rc.read_json(p.config_path))
+
+    def test_set_model_upgrades_an_old_flat_default(self):
+        p = self.mixed({"model": "opus"})
+        self.cli("-p", p.root, "set", "model", "gpt-6", "--agent", "codex")
+        self.assertEqual(rc.read_json(p.config_path)["defaults"]["model"],
+                         {"claude": "opus", "codex": "gpt-6"})
+
+    def test_set_model_refusals_and_notes(self):
+        p = self.mixed()
+        code, _, err = self.cli("-p", p.root, "set", "model", "x", "--agent", "opencode")
+        self.assertIn("opencode has no model option", err)
+        code, _, err = self.cli("-p", p.root, "set", "model", "x", "--agent", "nope")
+        self.assertIn("unknown agent 'nope'", err)
+        code, _, err = self.cli("-p", p.root, "set", "model", "m", "--agent", "shell")
+        self.assertEqual(code, 1)
+        self.assertIn("shell has no model option", err)
+        code, _, err = self.cli("-p", p.root, "set", "effort", "high", "--agent", "codex")
+        self.assertIn("--agent goes with model", err)
+        code, _, err = self.cli("-p", p.root, "set", "model", "x", "--for", "c1",
+                                "--agent", "codex")
+        self.assertIn("--for already names who", err)
+
+    def test_effort_default_checked_against_the_leader_too(self):
+        p = self.project_with([], leader={"agent": "claude"})
+        code, _, err = self.cli("-p", p.root, "set", "effort", "hihg")
+        self.assertEqual(code, 1)
+        self.assertIn("no agent of this crew takes effort 'hihg'", err)
+        self.assertNotIn("defaults", rc.read_json(p.config_path))
+        # Taken by some agent: kept, with a note for the others.
+        q = self.mixed()
+        code, out, _ = self.cli("-p", q.root, "set", "effort", "ultra")
+        self.assertEqual(code, 0)
+        self.assertIn("claude doesn't take effort 'ultra'", out)
+        # A shell-only crew has nothing to check against: kept.
+        r = self.project_with([{"name": "t", "agent": "shell"}], leader={"agent": "shell"})
+        self.assertEqual(self.cli("-p", r.root, "set", "effort", "anything")[0], 0)
 
 
 class SettingsCliTest(SettingsCase):
@@ -1353,7 +1457,167 @@ class SettingsCliTest(SettingsCase):
                                   "a:claude", "--effort", "high", "--model", "sonnet")
         self.assertEqual(code, 0, err)
         self.assertEqual(rc.read_json(rc.home_config_path("eff"))["defaults"],
-                         {"effort": "high", "model": "sonnet"})
+                         {"effort": "high", "model": {"claude": "sonnet"}})
+        self.assertIn("default model sonnet for claude members: a", out)
+
+    def test_init_refuses_an_effort_no_agent_takes(self):
+        root = tempfile.mkdtemp(prefix="rex-crew-init-")
+        self.addCleanup(shutil.rmtree, root, True)
+        code, _, err = self.cli("init", "--root", root, "--name", "typo", "--effort", "hihg")
+        self.assertEqual(code, 1)
+        self.assertIn("no agent of this crew takes effort 'hihg' (claude: low, medium", err)
+        self.assertFalse(os.path.exists(rc.home_config_path("typo")))  # nothing written
+
+
+# ---------------------------------------------------------------------------
+# A relay restarts itself when rex-crew is upgraded
+
+
+class RelayCodeWatchTest(TempHomeCase):
+    def script(self, text):
+        with open(self.path, "w") as f:
+            f.write(text)
+        st = os.stat(self.path)
+        self.bump += 1  # make each write visible even within one mtime tick
+        os.utime(self.path, ns=(st.st_atime_ns, st.st_mtime_ns + self.bump * 10 ** 6))
+
+    def setUp(self):
+        super().setUp()
+        self.path = os.path.join(self.home, "rex-crew")
+        self.bump = 0
+        self.script("x = 1\n")
+        self.said = []
+
+    def test_waits_for_the_file_to_settle(self):
+        watch = rc.CodeWatch(self.path)
+        self.assertFalse(watch.changed(self.said.append))  # unchanged
+        self.script("x = 2\n")
+        self.assertFalse(watch.changed(self.said.append))  # just changed: wait
+        self.script("x = 3\n")
+        self.assertFalse(watch.changed(self.said.append))  # still changing
+        self.assertTrue(watch.changed(self.said.append))   # settled
+        self.assertEqual(self.said, [])
+
+    def test_broken_code_keeps_the_running_relay(self):
+        watch = rc.CodeWatch(self.path)
+        self.script("def broken(:\n")
+        self.assertFalse(watch.changed(self.said.append))
+        self.assertFalse(watch.changed(self.said.append))
+        self.assertFalse(watch.changed(self.said.append))  # logged once only
+        self.assertEqual(len(self.said), 1)
+        self.assertIn("doesn't load", self.said[0])
+        self.script("x = 4\n")  # fixed
+        watch.changed(self.said.append)
+        self.assertTrue(watch.changed(self.said.append))
+
+    def test_a_missing_file_is_not_a_change(self):
+        watch = rc.CodeWatch(self.path)
+        os.remove(self.path)
+        self.assertFalse(watch.changed(self.said.append))
+        self.assertFalse(watch.changed(self.said.append))
+
+    def test_restart_execs_the_same_command(self):
+        calls = []
+        lock = open(os.path.join(self.home, "lock"), "a")
+        with mock_attr(rc.os, "execv", lambda exe, argv: calls.append((exe, argv))), \
+                mock_attr(rc.sys, "argv", ["/x/rex-crew", "-p", "/r", "relay"]):
+            rc.restart_relay(lock, self.said.append)
+        self.assertEqual(calls, [(sys.executable,
+                                  [sys.executable, "/x/rex-crew", "-p", "/r", "relay"])])
+        self.assertTrue(lock.closed)
+        self.assertIn("restarting the relay", self.said[0])
+
+    def test_the_relay_restarts_between_ticks(self):
+        project = self.make_project()
+        os.makedirs(os.path.join(self.home, "projects"), exist_ok=True)
+        events = []
+
+        class Watch(object):
+            checks = 0
+
+            def changed(self, say):
+                Watch.checks += 1
+                return Watch.checks == 2
+
+        def tick(rex, proj, world):
+            events.append("tick")
+            return 0
+
+        class NoRex(object):
+            def __init__(self):
+                self.bin = "rex"
+
+        clock = [1000.0]
+
+        def sleep(seconds):
+            clock[0] += rc.RELAY_CODE_CHECK
+
+        with mock_attr(rc, "Rex", NoRex), mock_attr(rc, "World", lambda rex: None), \
+                mock_attr(rc, "process_outbox", tick), \
+                mock_attr(rc, "flush_pending", lambda *a: None), \
+                mock_attr(rc, "sync_sessions", lambda *a: False), \
+                mock_attr(rc, "project_window", lambda *a: ("s", "w")), \
+                mock_attr(rc, "write_snapshot", lambda *a: None), \
+                mock_attr(rc, "member_rows", lambda *a: []), \
+                mock_attr(rc, "CodeWatch", Watch), \
+                mock_attr(rc, "restart_relay", lambda lock, say: events.append("restart")), \
+                mock_attr(rc.time, "time", lambda: clock[0]), \
+                mock_attr(rc.time, "sleep", sleep), \
+                contextlib.redirect_stdout(io.StringIO()):
+            rc.main(["-p", project.root, "relay"])
+        self.assertEqual(events, ["tick", "restart"])  # never in the middle of a tick
+
+    def test_once_never_restarts(self):
+        project = self.make_project()
+        os.makedirs(os.path.join(self.home, "projects"), exist_ok=True)
+
+        class Boom(object):
+            def changed(self, say):
+                raise AssertionError("checked in --once")
+
+        class NoRex(object):
+            def __init__(self):
+                self.bin = "rex"
+
+        with mock_attr(rc, "Rex", NoRex), mock_attr(rc, "World", lambda rex: None), \
+                mock_attr(rc, "process_outbox", lambda *a: 0), \
+                mock_attr(rc, "flush_pending", lambda *a: None), \
+                mock_attr(rc, "sync_sessions", lambda *a: False), \
+                mock_attr(rc, "project_window", lambda *a: None), \
+                mock_attr(rc, "CodeWatch", Boom):
+            self.assertEqual(rc.main(["-p", project.root, "relay", "--once"]), 0)
+
+
+class NormalizeLuaListsTest(unittest.TestCase):
+    def test_empty_tables_become_lists(self):
+        out = rc.normalize_lua_lists({"session_id": "s", "added": {}, "moved": ["a"],
+                                      "notes": {}, "problems": {}, "skipped": {},
+                                      "future_list": {}, "statusline": None,
+                                      "created_window": False})
+        self.assertEqual(out, {"session_id": "s", "added": [], "moved": ["a"], "started": [],
+                               "notes": [], "problems": [], "skipped": [],
+                               "future_list": [], "statusline": None,
+                               "created_window": False})
+
+    def test_numbered_objects_become_lists_in_order(self):
+        out = rc.normalize_lua_lists({"skipped": {"2": "b", "1": "a", "10": "c"}})
+        self.assertEqual(out["skipped"], ["a", "b", "c"])
+        self.assertEqual(rc.normalize_lua_lists({"notes": {"x": "n"}})["notes"], ["n"])
+
+    def test_open_remote_uses_it(self):
+        reply = {"session_id": "s", "window_id": "w", "added": {}, "notes": {},
+                 "started": [{"name": "a", "command": "x"}]}
+        out = io.StringIO()
+        args = rc.build_parser().parse_args(["open", "--host", "h", "p", "--no-focus",
+                                             "--json"])
+        with mock_attr(rc, "find_rex", lambda: "rex"), \
+                mock_attr(rc, "check_not_this_machine", lambda *a: None), \
+                mock_attr(rc, "host_action", lambda *a, **k: reply), \
+                contextlib.redirect_stdout(out):
+            rc.cmd_open_remote(args)
+        got = json.loads(out.getvalue())
+        self.assertEqual((got["added"], got["notes"], got["moved"], got["host"]),
+                         ([], [], [], "h"))
 
 
 class CliNameTest(unittest.TestCase):
@@ -2136,7 +2400,47 @@ class InstallRexTest(unittest.TestCase):
                          ['key = "a, b"', "hosts = false"])
         self.assertEqual(rc.user_setup_options("no managed lines"), [])
         odd = line.replace("hosts = false", "hosts = { 1 }")
-        self.assertEqual(rc.user_setup_options(odd), ['key = "a, b"'])  # stops at what it can't read
+        self.assertEqual(rc.user_setup_options(odd), ['key = "a, b"', "hosts = { 1 }"])
+
+    def setup_line(self, body):
+        return ('  local ok, err = pcall(function() require("rex_crew").setup{ %s } end) %s'
+                % (body, rc.LUA_MARKER))
+
+    def options(self, body):
+        said = []
+        found = rc.user_setup_options(self.setup_line(body), warn=said.append)
+        return found, said
+
+    def test_setup_options_keep_everything_readable(self):
+        found, said = self.options(
+            "python = '/p', key = 'alt+cmd+o'; hosts = {\"pro\", 'air', n = 2}, "
+            "timeout = 1.5, n = -3, e = 1e3, h = 0x1F, off = false, x = nil, ")
+        self.assertEqual(found, ["key = 'alt+cmd+o'", "hosts = {\"pro\", 'air', n = 2}",
+                                 "timeout = 1.5", "n = -3", "e = 1e3", "h = 0x1F",
+                                 "off = false", "x = nil"])
+        self.assertEqual(said, [])
+
+    def test_setup_options_drop_and_name_what_they_cant_keep(self):
+        found, said = self.options(
+            "a = 1.2.3, key = 'k', b = ., c = os.getenv(\"X\"), d = {f()}, 5, "
+            "e == 1, hosts = { 'x' }")
+        self.assertEqual(found, ["key = 'k'", "hosts = { 'x' }"])
+        self.assertEqual(len(said), 6, said)
+        for piece in ("a = 1.2.3", "b = .", 'c = os.getenv(\"X\")', "d = {f()}", "'5'",
+                      "e == 1"):
+            self.assertTrue(any(piece.strip("'") in w for w in said), (piece, said))
+
+    def test_setup_options_unbalanced(self):
+        found, said = self.options("key = 'open, hosts = {1")
+        self.assertEqual(found, [])
+        self.assertIn("unbalanced", said[0])
+
+    def test_setup_options_warn_on_stderr_by_default(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc.user_setup_options(self.setup_line("x = 1.2.3"))
+        self.assertIn("rex-crew: dropped a setup option from init.lua it can't keep: "
+                      "'x = 1.2.3'", err.getvalue())
 
     def test_config_path_follows_rex(self):
         self.assertEqual(rc.rex_config_path(), self.init)

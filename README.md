@@ -58,6 +58,12 @@ To update:
 git -C ~/git/rex-crew pull && ~/git/rex-crew/install.sh
 ```
 
+Running relays pick up the new `rex-crew` by themselves (see
+[How it works](#how-it-works)). A relay started by a version before that
+needs one manual restart: stop it (its pid is in
+`~/.local/state/rex-crew/projects/NAME.relay.log`), and the next `rex-crew
+status` starts a new one.
+
 Claude Code loads the plugin from the clone, so new skills reach it at the next
 session start (or `/reload-plugins`).
 
@@ -231,8 +237,10 @@ Options of `setup()` in Rex's config:
 - `hosts`: `false` lists only this machine's projects in the picker.
 
 With `install.sh --rex`, add them to the managed `setup{ … }` line in
-`init.lua`; running `--rex` again keeps them (string, boolean and number
-values). With rexd: `rexd set ashon.rex-crew
+`init.lua`; running `--rex` again keeps them: strings in single or double
+quotes, booleans, numbers, `nil` and tables of those, separated by `,` or
+`;`. An option it can't keep (a function call, a malformed number such as
+`1.2.3`) is dropped, with a warning that names it. With rexd: `rexd set ashon.rex-crew
 key=none hosts=false`.
 
 ## Working with the crew
@@ -255,7 +263,7 @@ The commands:
 | `rex-crew restart NAME` | Restarts a member's agent (`--fresh` for a new session) |
 | `rex-crew down` | Closes the crew panes (or just `NAME …`); the leader and the relay keep running |
 | `rex-crew add` / `remove` | Changes the crew; run `up` or `open` afterwards |
-| `rex-crew set effort\|model VALUE` | Sets the crew default, or one member's with `--for NAME` (`--for leader`); see [Effort and model](#effort-and-model) |
+| `rex-crew set effort\|model VALUE` | Sets the crew default (a model per agent: `--agent`), or one member's with `--for NAME` (`--for leader`); see [Effort and model](#effort-and-model) |
 
 Messages arrive as `[from NAME] …` in the receiver's prompt, with a line that
 tells it how to answer. A message to an agent that waits for the user (a
@@ -305,7 +313,7 @@ The relay writes a snapshot of every member's state every few seconds to
   "project": "myapp",
   "root": "/Users/me/src/myapp",
   "leader": { "agent": "claude", "effort": "high" },
-  "defaults": { "effort": "medium" },
+  "defaults": { "effort": "medium", "model": { "claude": "opus" } },
   "layout": { "leader_ratio": 0.5 },
   "brief": "Run `make test` before you report. Don't touch migrations/.",
   "crew": [
@@ -339,7 +347,10 @@ The relay writes a snapshot of every member's state every few seconds to
 
 Each member and the leader can set `"effort"` (reasoning effort) and
 `"model"`. `"defaults"` sets them for every crew member that doesn't set its
-own; it doesn't apply to the leader. rex-crew passes them to the agent:
+own; it doesn't apply to the leader. The default effort is shared; the
+default model is per agent, since model names differ:
+`"model": {"claude": "opus", "codex": "gpt-…"}`. A plain string counts for
+members on the leader's agent only. rex-crew passes them to the agent:
 
 | Agent | `effort` | `model` |
 | --- | --- | --- |
@@ -352,15 +363,20 @@ warning when the member sets it itself). A custom agent under `agents` gets
 them through `{effort}` and `{model}` in its argv, or `effort_args` (with
 `efforts`, the levels it accepts) and `model_args`. When a member's `args`
 already set the same thing (`--effort high` for example), `args` wins and
-rex-crew warns. A level the agent doesn't take is left out with a warning.
+rex-crew warns. A level the agent doesn't take is left out with a warning;
+a default effort that no agent of the crew takes is refused.
 
 ```sh
-rex-crew init --effort medium              # crew default, at creation
+rex-crew init --effort medium --model opus # crew defaults; the model for the leader's agent
 rex-crew add frontend --model sonnet       # one member; "default" clears it
 rex-crew set effort high                   # crew default
+rex-crew set model gpt-… --agent codex     # default model for codex members
 rex-crew set effort max --for backend      # one member (or --for leader)
 rex-crew restart backend                   # a running member picks it up
 ```
+
+`set model` without `--agent` is for the leader's agent, and is refused for
+an agent without a model option.
 
 A member's change applies on `rex-crew restart NAME`; the leader's applies
 the next time rex-crew starts the leader. `rex-crew config` prints each pane's
@@ -441,6 +457,11 @@ between pasting and pressing Enter), and `effort_args`, `efforts`,
   sandbox delivers it. The relay accepts only messages from configured members
   to agent panes, so a sandboxed agent can't use it to run commands in a shell.
   `up`, `open` and `status` start the relay; it stops about a minute after the tab is gone.
+  When `bin/rex-crew` changes on disk (an update), the relay restarts itself
+  with the new code, keeping its pid: it waits until the file settles and
+  compiles, then logs "rex-crew changed on disk; restarting the relay with
+  the new code". A file that doesn't compile is logged and the running relay
+  carries on.
 - **Restarts.** Rex resumes Claude Code through its program resume protocol.
   For OpenCode and Codex, the Rex part (`install.sh --rex` or rexd) adds resume
   rules that recognize the commands rex-crew starts. `open` fills any gaps.

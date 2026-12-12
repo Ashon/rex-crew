@@ -574,7 +574,13 @@ def validate_config(cfg, path):
     for where, d in [("defaults", defaults), ("leader", cfg["leader"])] + \
             [("crew member %s" % m["name"], m) for m in cfg["crew"]]:
         for key in SETTINGS:
-            if d.get(key) is not None and not (isinstance(d[key], str) and d[key]):
+            value = d.get(key)
+            if where == "defaults" and key == "model" and isinstance(value, dict):
+                if all(isinstance(v, str) and v for v in value.values()):
+                    continue
+                raise CrewError("%s: defaults' \"model\" maps agents to model names"
+                                % path)
+            if value is not None and not (isinstance(value, str) and value):
                 raise CrewError("%s: %s's %r must be a non-empty string" % (path, where, key))
     return cfg
 
@@ -800,13 +806,21 @@ def resolve_project(explicit=None):
     ident = identify_block(os.environ.get("REX_BLOCK"))
     if ident:
         return load_project_by_name(ident[0])
+    known_env = env_project and (env_project in load_registry() or
+                                 os.path.isfile(home_config_path(env_project)))
     if crews_dir_name(os.getcwd()) is not False:
-        return project_in_crews_dir(os.getcwd())
+        # Never walk up out of the crews folder. A folder there that names no
+        # crew falls back to the pane's project before it is an error.
+        try:
+            return project_in_crews_dir(os.getcwd())
+        except CrewError:
+            if known_env:
+                return load_project_by_name(env_project)
+            raise
     path = find_crew_config(os.getcwd())
     if path:
         return Project(config_path=path)
-    if env_project and (env_project in load_registry() or
-                        os.path.isfile(home_config_path(env_project))):
+    if known_env:
         return load_project_by_name(env_project)
     raise CrewError("no rex-crew project here: run `rex-crew init` in the directory the "
                     "crew works in, or pass --project NAME")
@@ -852,10 +866,29 @@ def member_setting(project, member, key):
     if member.get(key):
         return member[key], "own"
     if member["name"] != "leader":
-        value = (project.config.get("defaults") or {}).get(key)
+        if key == "model":
+            value = default_model(project, member["agent"])
+        else:
+            value = (project.config.get("defaults") or {}).get(key)
         if value:
             return value, "crew default"
     return None, None
+
+
+def default_models(project):
+    """The crew's default model per agent. Model names belong to one agent, so
+    "defaults": {"model": {"claude": "opus", "codex": "gpt-6"}}. A plain string
+    (from before) counts for the leader's agent only."""
+    value = (project.config.get("defaults") or {}).get("model")
+    if isinstance(value, dict):
+        return dict(value)
+    if isinstance(value, str) and value:
+        return {project.leader_cfg()["agent"]: value}
+    return {}
+
+
+def default_model(project, agent):
+    return default_models(project).get(agent)
 
 
 def uses_placeholder(preset, key):
@@ -1613,6 +1646,61 @@ def ensure_relay(project, rex_bin=None):
     return True
 
 
+RELAY_CODE_CHECK = 5   # seconds between checks for a new rex-crew script
+
+
+def script_signature(path=None):
+    """What identifies this script's file on disk, or None when it can't be read."""
+    try:
+        st = os.stat(path or os.path.realpath(__file__))
+    except OSError:
+        return None
+    return (st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+class CodeWatch:
+    """Tells a long-running relay when its script was replaced by a new
+    version (an upgrade, a git pull). It waits for the file to settle (the same
+    for two checks) and to compile, so a half-written or broken file never
+    takes the relay down: the running code carries on and logs why."""
+
+    def __init__(self, path=None):
+        self.path = path or os.path.realpath(__file__)
+        self.running = script_signature(self.path)
+        self.seen = self.running
+        self.rejected = None
+
+    def changed(self, say):
+        sig = script_signature(self.path)
+        if sig is None or sig == self.running or sig == self.rejected:
+            self.seen = sig if sig is not None else self.seen
+            return False
+        if sig != self.seen:
+            self.seen = sig  # wait one more check for it to settle
+            return False
+        try:
+            with open(self.path, "rb") as f:
+                compile(f.read(), self.path, "exec")
+        except (OSError, SyntaxError, ValueError) as e:
+            self.rejected = sig
+            say("new code in %s doesn't load (%s); keeping the running relay" % (self.path, e))
+            return False
+        return True
+
+
+def restart_relay(lock, say):
+    """Run the relay again with the new code: same interpreter, arguments,
+    environment and log. Closing the lock lets the new process take it (another
+    relay that grabs it first serves the project instead; the new one then
+    exits). Messages are safe: this only runs between ticks, when every message
+    either was delivered and removed or is still waiting in the outbox."""
+    say("rex-crew changed on disk; restarting the relay with the new code")
+    sys.stdout.flush()
+    sys.stderr.flush()
+    lock.close()
+    os.execv(sys.executable, [sys.executable] + sys.argv)
+
+
 def cmd_relay(args):
     project = resolve_project(args.project)
     lock = open(relay_lock_path(project), "a")
@@ -1626,10 +1714,16 @@ def cmd_relay(args):
         say("started for %s" % project.root)
     rex = Rex()
     gone = 0
-    last_tick = last_check = last_sync = 0.0
+    last_tick = last_check = last_sync = last_code = 0.0
     wait = 1.0
+    code = CodeWatch()
     while True:
         now = time.time()
+        if not args.once and now - last_code >= RELAY_CODE_CHECK:
+            last_code = now
+            if code.changed(say):
+                restart_relay(lock, say)
+                return
         if outbox_files(project) or now - last_tick >= SNAPSHOT_EVERY:
             last_tick = now
             try:
@@ -2121,8 +2215,13 @@ def cmd_init(args):
               file=sys.stderr)
     cfg = new_crew_config(name, args.leader, args.crew)
     defaults = {k: getattr(args, k) for k in SETTINGS if getattr(args, k)}
-    if defaults:
-        cfg["defaults"] = defaults
+    notes = []
+    if defaults:  # checked before anything is written
+        view = Project.__new__(Project)
+        view.config, view.config_path = cfg, path
+        for key, value in sorted(defaults.items()):
+            notes += apply_default(view, key, value)
+            notes.append("default %s %s for %s" % (key, value, default_reach(view, key)))
     if not args.in_repo:
         cfg["root"] = root
     validate_config(cfg, path)
@@ -2133,11 +2232,8 @@ def cmd_init(args):
     register(name, root, path)
     print("created %s (%s crew %r for %s, leader %s, %d crew)" % (
         path, "repo" if args.in_repo else "home", name, root, args.leader, len(cfg["crew"])))
-    if defaults:
-        project = Project(config_path=path)
-        for key, value in sorted(defaults.items()):
-            for note in apply_setting(project, {}, key, value):
-                print("  note: %s" % note)
+    for note in notes:
+        print("  %s" % note)
 
 
 # -- Moving a crew between the repo and home ----------------------------------
@@ -2387,12 +2483,88 @@ def apply_setting(project, target, key, value):
     return notes
 
 
+def apply_default(project, key, value, agent=None):
+    """Set or clear (value "default") a crew default in project.config. The
+    effort is shared: refused when no agent of the crew (the leader's included)
+    takes it, a note for those that don't. The model is per agent, the leader's
+    agent unless given. Returns the notes to print."""
+    defaults = project.config.setdefault("defaults", {})
+    leader_agent = project.leader_cfg()["agent"]
+    member_agents = {m["agent"] for m in project.members()}
+    notes = []
+    if key == "effort":
+        if agent:
+            raise CrewError("--agent goes with model; the effort default is shared and each "
+                            "agent checks it against its own levels")
+        if value in CLEAR_VALUES:
+            defaults.pop("effort", None)
+        else:
+            takers, levels = [], {}
+            for a in sorted(member_agents | {leader_agent}):
+                preset = project.preset(a)
+                if not setting_supported(preset, "effort"):
+                    if a in member_agents:
+                        notes.append("%s has no effort option; its members ignore it" % a)
+                    continue
+                if preset.get("efforts") and value not in preset["efforts"]:
+                    levels[a] = preset["efforts"]
+                    if a in member_agents:
+                        notes.append("%s doesn't take effort %r; its members start without it"
+                                     % (a, value))
+                else:
+                    takers.append(a)
+            if not takers and levels:
+                raise CrewError("no agent of this crew takes effort %r (%s)" % (value, "; ".join(
+                    "%s: %s" % (a, ", ".join(lv)) for a, lv in sorted(levels.items()))))
+            defaults["effort"] = value
+    else:
+        agent = agent or leader_agent
+        preset = project.preset(agent)  # an unknown agent is an error
+        models = default_models(project)
+        if value in CLEAR_VALUES:
+            models.pop(agent, None)
+        else:
+            if not setting_supported(preset, "model"):
+                raise CrewError("%s has no model option" % agent)
+            models[agent] = value
+            if agent not in member_agents:
+                notes.append("no crew member runs %s yet" % agent)
+        if models:
+            defaults["model"] = models
+        else:
+            defaults.pop("model", None)
+    if not defaults:
+        project.config.pop("defaults", None)
+    return notes
+
+
+def default_reach(project, key, agent=None):
+    """Which members a crew default reaches, as text."""
+    if key == "model":
+        agent = agent or project.leader_cfg()["agent"]
+        members = [m for m in project.members() if m["agent"] == agent]
+        what = "%s members" % agent
+    else:
+        members = project.members()
+        what = "crew members"
+    use = [m["name"] for m in members if not m.get(key)]
+    own = [m["name"] for m in members if m.get(key)]
+    text = "%s: %s" % (what, ", ".join(use) or "none yet")
+    if own:
+        text += "; %s keep their own" % ", ".join(own)
+    return text
+
+
 def cmd_set(args):
     project = resolve_project(args.project)
     who = args.target
     with project.lock():
+        if args.agent and who is not None:
+            raise CrewError("--agent goes with the crew default; --for already names who")
         if who is None:
-            target = project.config.setdefault("defaults", {})
+            notes = apply_default(project, args.key, args.value, args.agent)
+            project.save_config()
+            target = None
         elif who == "leader":
             target = project.config.setdefault("leader", {"agent": "claude"})
             target.setdefault("agent", "claude")
@@ -2400,14 +2572,13 @@ def cmd_set(args):
             target = project.member(who)
             if target is None:
                 raise CrewError("no crew member %r" % who)
-        notes = apply_setting(project, target, args.key, args.value)
-        if who is None and not target:
-            project.config.pop("defaults", None)
-        project.save_config()
+        if target is not None:
+            notes = apply_setting(project, target, args.key, args.value)
+            project.save_config()
     shown = "cleared" if args.value in CLEAR_VALUES else args.value
     if who is None:
-        print("crew default %s: %s. Members pick it up on `rex-crew restart NAME`."
-              % (args.key, shown))
+        print("crew default %s: %s, for %s. They pick it up on `rex-crew restart NAME`."
+              % (args.key, shown, default_reach(project, args.key, args.agent)))
     elif who == "leader":
         print("leader %s: %s. It applies when rex-crew next starts the leader "
               "(a running leader is not changed)." % (args.key, shown))
@@ -2682,6 +2853,31 @@ def check_not_this_machine(rex_bin, host, timeout):
                         "project here, run `rex-crew open NAME`" % host)
 
 
+# Keys of `open --json` that hold lists (notes, problems and skipped come
+# from newer versions of open; listing them is harmless where they're absent).
+OPEN_LIST_KEYS = ("added", "moved", "started", "notes", "problems", "skipped")
+
+
+def normalize_lua_lists(result):
+    """An open result that came through Lua, shaped like a local `open --json`.
+    Lua has one table type, so an empty list arrives as {} and a list can
+    arrive as {"1": .., "2": ..}. A local open has no object-valued keys, so
+    every empty {} becomes [], and the known list keys always are lists."""
+    out = dict(result)
+    for key, value in list(out.items()):
+        if value == {}:
+            out[key] = []
+        elif key in OPEN_LIST_KEYS and isinstance(value, dict):
+            try:
+                out[key] = [v for _, v in sorted(value.items(), key=lambda kv: int(kv[0]))]
+            except (TypeError, ValueError):
+                out[key] = list(value.values())
+    for key in ("added", "moved", "started"):
+        if not isinstance(out.get(key), list):
+            out[key] = list(out.get(key) or [])
+    return out
+
+
 def cmd_open_remote(args):
     """`open --host HOST NAME`: open or repair the tab on HOST, then show it here."""
     name = args.name or args.project
@@ -2697,11 +2893,7 @@ def cmd_open_remote(args):
     result = host_action(rex_bin, args.host, "crew_open", {"project": name}, timeout=timeout)
     if not isinstance(result, dict) or not result.get("session_id"):
         raise CrewError("%s: crew_open returned no tab" % args.host)
-    result = dict(result)
-    for key in ("added", "moved", "started"):
-        # Lua sends an empty list as {}; a local open prints [].
-        if not isinstance(result.get(key), list):
-            result[key] = list(result.get(key) or [])
+    result = normalize_lua_lists(result)
     result["host"] = args.host
     note = None
     if not args.no_focus:
@@ -3415,27 +3607,95 @@ def rex_setup_call(python, rex_bin, extra=()):
 # boolean or a number. install-rex writes python and rex_bin itself; any other
 # option there (key, hosts, ...) is the user's, and a reinstall keeps it.
 SETUP_LINE_RE = re.compile(r'require\("rex_crew"\)\.setup\{(.*)\} end\)')
-SETUP_OPTION_RE = re.compile(
-    r'\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*("(?:[^"\\]|\\.)*"|true|false|-?[0-9.]+)\s*(?:,|$)')
 OWN_SETUP_OPTIONS = ("python", "rex_bin")
+LUA_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*$")
+LUA_NUMBER_RE = re.compile(r"-?(?:0[xX][0-9a-fA-F]+|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)"
+                           r"(?:[eE][+-]?[0-9]+)?)$")
+LUA_STRING_RE = re.compile(r'"(?:[^"\\\n]|\\.)*"$|\'(?:[^\'\\\n]|\\.)*\'$')
 
 
-def user_setup_options(text):
-    """The user's own options from init.lua's managed setup{} line, as Lua text."""
+def lua_split(body):
+    """Split a Lua table constructor's body at its top-level "," and ";".
+    None when a string or brace is left open."""
+    parts, depth, quote, start, i = [], 0, None, 0, 0
+    while i < len(body):
+        ch = body[i]
+        if quote:
+            if ch == "\\":
+                i += 1
+            elif ch == quote:
+                quote = None
+        elif ch in "\"'":
+            quote = ch
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif ch in ",;" and depth == 0:
+            parts.append(body[start:i])
+            start = i + 1
+        i += 1
+    if quote or depth:
+        return None
+    parts.append(body[start:])
+    return parts
+
+
+def lua_simple_value(text):
+    """True for a Lua literal we can copy as is: a string (either quote), a
+    number, true/false/nil, or a table of those (items or name = value)."""
+    text = text.strip()
+    if text in ("true", "false", "nil") or LUA_NUMBER_RE.match(text) or \
+            LUA_STRING_RE.match(text):
+        return True
+    if text.startswith("{") and text.endswith("}"):
+        items = lua_split(text[1:-1])
+        if items is None:
+            return False
+        if items and not items[-1].strip():
+            items = items[:-1]  # a trailing separator
+        for item in items:
+            name, eq, value = item.partition("=")
+            if eq and LUA_NAME_RE.match(name.strip()) and not value.startswith("="):
+                item = value
+            if not lua_simple_value(item):
+                return False
+        return True
+    return False
+
+
+def user_setup_options(text, warn=None):
+    """The user's own options from init.lua's managed setup{} line, as Lua text.
+    Every option that is a plain literal is kept; anything else (a function
+    call, a malformed number such as 1.2.3) is dropped and named on stderr,
+    rather than written into a line `rex config check` would then reject."""
+    if warn is None:
+        warn = lambda msg: print("rex-crew: %s" % msg, file=sys.stderr)
     for line in (text or "").splitlines():
         if LUA_MARKER not in line:
             continue
         m = SETUP_LINE_RE.search(line)
         if not m:
             continue
-        body, pos, found = m.group(1), 0, []
-        while pos < len(body.rstrip()):
-            o = SETUP_OPTION_RE.match(body, pos)
-            if not o:
-                break  # something we don't understand: keep what we have
-            if o.group(1) not in OWN_SETUP_OPTIONS:
-                found.append("%s = %s" % (o.group(1), o.group(2)))
-            pos = o.end()
+        pieces = lua_split(m.group(1))
+        if pieces is None:
+            warn("dropped the setup options in init.lua: unbalanced quotes or braces in %r"
+                 % m.group(1).strip())
+            return []
+        found = []
+        for piece in pieces:
+            if not piece.strip():
+                continue
+            name, eq, value = piece.partition("=")
+            name = name.strip()
+            if not eq or not LUA_NAME_RE.match(name) or value.startswith("=") or \
+                    not lua_simple_value(value):
+                warn("dropped a setup option from init.lua it can't keep: %r" % piece.strip())
+                continue
+            if name not in OWN_SETUP_OPTIONS:
+                found.append("%s = %s" % (name, value.strip()))
         return found
     return []
 
@@ -3668,7 +3928,8 @@ def build_parser():
                     "directory)")
     sp.add_argument("--force", action="store_true", help="overwrite an existing config")
     sp.add_argument("--effort", help="the crew's default reasoning effort, such as medium")
-    sp.add_argument("--model", help="the crew's default model")
+    sp.add_argument("--model", help="the crew's default model, for members on the leader's "
+                    "agent (other agents: `rex-crew set model NAME --agent AGENT`)")
 
     sp = add("add", cmd_add, "add or update a crew member")
     sp.add_argument("name")
@@ -3689,6 +3950,8 @@ def build_parser():
     sp.add_argument("value", help="the level or model; \"default\" clears it")
     sp.add_argument("--for", dest="target", metavar="NAME",
                     help="a crew member or \"leader\" (default: the crew default)")
+    sp.add_argument("--agent", help="for a default model: the agent it is for (default: "
+                    "the leader's agent); model names differ between agents")
 
     sp = add("move", cmd_move, "move the crew's crew.json and brief.md between the repo "
              "(.rex-crew/) and home (~/.config/rex-crew/crews/NAME)")
