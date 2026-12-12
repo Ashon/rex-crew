@@ -50,6 +50,36 @@ end
 
 local DIR = this_dir()
 
+-- What this file was when Rex loaded it: the Adler-32 checksum and size of
+-- its bytes, and the path it was read from, as "aaaabbbb-size@path" with the
+-- path's unsafe characters %-escaped (zlib.adler32 in Python gives the same
+-- checksum). crew_open carries it in its keywords as rexcrew-lua:..., so
+-- `rex-crew update` can tell, from `rex actions`, whether Rex runs the very
+-- file now on disk. (Rex keeps no other free-form field of an action.) Lua
+-- 5.1 has no bit operations; the checksum needs only %.
+local function fingerprint()
+  local source = debug.getinfo(1, "S").source or ""
+  if source:sub(1, 1) == "@" then source = source:sub(2) end
+  local where = "@" .. source:gsub("[^%w/._~-]", function(c)
+    return string.format("%%%02X", c:byte())
+  end)
+  local f = io and io.open and io.open(source, "rb")
+  if not f then return "none" .. where end
+  local data = f:read("*a") or ""
+  f:close()
+  local a, b = 1, 0
+  for i = 1, #data, 4096 do
+    local bytes = { data:byte(i, math.min(i + 4095, #data)) }
+    for j = 1, #bytes do
+      a = (a + bytes[j]) % 65521
+      b = (b + a) % 65521
+    end
+  end
+  return string.format("%04x%04x-%d", b, a, #data) .. where
+end
+
+local FINGERPRINT = fingerprint()
+
 -- Shared by every copy of this module within one config load.
 local LOADED = "rex_crew.setup"
 
@@ -234,7 +264,8 @@ local function define_actions(crew, cfg)
     title = "Crew: Open Project…",
     description = description,
     category = "Crew",
-    keywords = "rex-crew crew agents leader project tab open restore switch host remote",
+    keywords = "rex-crew crew agents leader project tab open restore switch host remote "
+      .. "rexcrew-lua:" .. FINGERPRINT,
     args = { project = "string?", host = "string?" },
     run = function(ctx, args)
       local name, host = args.project, args.host

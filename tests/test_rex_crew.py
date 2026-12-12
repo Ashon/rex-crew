@@ -3013,9 +3013,12 @@ class UpdatePlanTest(TempHomeCase):
     def head(self):
         return git_in(self.work, "rev-parse", "HEAD")
 
+    lua = {"stale": False, "why": None}
+
     def update(self, **kw):
         steps = []
         with mock_attr(rc, "find_rex", lambda: "rex"), \
+                mock_attr(rc, "lua_staleness", lambda b, r: self.lua), \
                 mock_attr(rc, "reload_rex", lambda b, r: steps.append("reload") or
                           {"ok": True, "generation": 7, "diagnostics": []}), \
                 mock_attr(rc, "schedule_reload", lambda: steps.append("later")), \
@@ -3031,6 +3034,35 @@ class UpdatePlanTest(TempHomeCase):
         res, steps = self.update()
         self.assertEqual((res["status"], res["old_version"], steps), ("up to date", "1.0.0", []))
         self.assertIn("up to date", rc.update_summary(res)[0])
+
+    def test_up_to_date_but_rex_runs_an_older_lua(self):
+        self.lua = {"stale": True, "why": "the rex_crew.lua Rex runs is older than x"}
+        res, steps = self.update()
+        self.assertEqual((res["status"], steps), ("up to date", ["reload"]))
+        self.assertEqual(res["reload"]["why"], self.lua["why"])
+        text = "\n".join(rc.update_summary(res))
+        self.assertIn("older than x, so:", text)
+        self.assertIn("Rex config reloaded (generation 7)", text)
+        res, steps = self.update(check=True)
+        self.assertEqual(steps, [])  # --check only says so
+        self.assertIn("would reload Rex: the rex_crew.lua Rex runs is older", res["notes"][0])
+        res, steps = self.update(reload_later=True)
+        self.assertEqual((steps, res["reload"]["scheduled"]), (["later"], True))  # crew_update
+
+    def test_up_to_date_and_current_lua_means_no_reload(self):
+        res, steps = self.update()
+        self.assertEqual((steps, res.get("reload"), res["notes"]), ([], None, []))
+        self.lua = {"stale": None, "why": "can't list Rex's actions"}
+        res, steps = self.update()
+        self.assertEqual(steps, [])
+        self.assertIn("couldn't tell whether Rex runs the current rex_crew.lua", res["notes"][0])
+
+    def test_a_refusal_only_mentions_an_older_lua(self):
+        self.lua = {"stale": True, "why": "Rex runs a rex_crew.lua from before this version"}
+        git_in(self.work, "checkout", "-q", "-b", "pro-wip")
+        res = self.refused("has no upstream")
+        text = "\n".join(rc.update_summary(res))
+        self.assertIn("from before this version; `rex config reload` applies", text)
 
     def test_check_reports_without_changing(self):
         self.push({"bin/rex-crew": 'VERSION = "1.1.0"\n'})
@@ -3119,6 +3151,129 @@ class UpdatePlanTest(TempHomeCase):
         self.assertEqual(code, 1)
         self.assertEqual(json.loads(out.getvalue())["status"], "refused")
         self.assertIn("didn't go through", err.getvalue())
+
+
+def lua_token(fp, path):
+    """The keyword rex_crew.lua's fingerprint() makes (unsafe bytes %-escaped)."""
+    where = re.sub(rb"[^A-Za-z0-9/._~-]", lambda m: b"%%%02X" % m.group(0)[0],
+                   path.encode("utf-8")).decode("ascii")
+    return "rexcrew-lua:%s@%s" % (fp, where)
+
+
+class LuaStalenessTest(TempHomeCase):
+    def setUp(self):
+        TempHomeCase.setUp(self)
+        self.root = tempfile.mkdtemp(prefix="rex-crew co-")  # a space, like Application Support
+        self.addCleanup(shutil.rmtree, self.root, True)
+        os.makedirs(os.path.join(self.root, "rex"))
+        self.lua = os.path.join(self.root, "rex", "rex_crew.lua")
+        self.write(self.lua, "-- version one, rexcrew-lua\n")
+
+    def write(self, path, text):
+        with open(path, "w") as f:
+            f.write(text)
+
+    def staleness(self, actions, code=0):
+        env = {k: v for k, v in os.environ.items() if k != "REX_CREW_SERVER_INSTANCE"}
+        with mock_env(env), mock_attr(rc, "run_rex", lambda b, argv, t: (
+                code, json.dumps({"actions": actions}), "")), \
+                mock_attr(rc, "rex_config_path", lambda: "/nowhere/rex/init.lua"):
+            return rc.lua_staleness("rex", self.root)
+
+    def crew_open(self, token, source=None):
+        kw = "rex-crew crew open" + (" " + token if token else "")
+        return [{"name": "crew_open", "keywords": kw,
+                 "source": (self.lua if source is None else source) + ":233"}]
+
+    def test_fingerprint_is_adler32_and_size(self):
+        data = b"-- version one, rexcrew-lua\n"
+        self.assertEqual(rc.lua_fingerprint(self.lua), "%08x-%d" % (zlib_adler32(data), len(data)))
+        self.assertIsNone(rc.lua_fingerprint(self.lua + ".missing"))
+
+    def test_token_parses_back(self):
+        token = lua_token("0000abcd-12", "/a b/rex_crew.lua")
+        self.assertIn("%20", token)
+        self.assertEqual(rc.parse_lua_mark("x " + token + " y"), ("0000abcd-12", "/a b/rex_crew.lua"))
+        self.assertIsNone(rc.parse_lua_mark("x y"))
+
+    def test_same_file(self):
+        out = self.staleness(self.crew_open(lua_token(rc.lua_fingerprint(self.lua), self.lua)))
+        self.assertEqual(out, {"stale": False, "why": None})
+
+    def test_file_changed_on_disk(self):
+        token = lua_token(rc.lua_fingerprint(self.lua), self.lua)
+        self.write(self.lua, "-- version two, rexcrew-lua\n")
+        out = self.staleness(self.crew_open(token))
+        self.assertTrue(out["stale"])
+        self.assertIn("older than " + self.lua, out["why"])
+
+    def test_the_file_the_module_names_wins_over_a_relative_source(self):
+        # A module next to the server's init.lua: Rex says "rex_crew.lua:257",
+        # which this CLI can't place; the module's own path settles it.
+        beside = os.path.join(self.root, "conf")
+        os.makedirs(beside)
+        other = os.path.join(beside, "rex_crew.lua")
+        self.write(other, "-- the copy Rex runs, rexcrew-lua\n")
+        token = lua_token(rc.lua_fingerprint(other), other)
+        out = self.staleness(self.crew_open(token, "rex_crew.lua"))
+        self.assertEqual(out["stale"], False)  # not the checkout's (different) file
+        self.write(other, "-- the copy, changed, rexcrew-lua\n")
+        out = self.staleness(self.crew_open(token, "rex_crew.lua"))
+        self.assertTrue(out["stale"])
+        self.assertIn(other, out["why"])
+
+    def test_a_relative_source_that_cant_be_placed_is_cant_tell(self):
+        fp = rc.lua_fingerprint(self.lua)
+        out = self.staleness(self.crew_open("rexcrew-lua:" + fp, "rex_crew.lua"))
+        self.assertIsNone(out["stale"])  # never the checkout's file instead
+        self.assertIn("can't tell which file", out["why"])
+        out = self.staleness(self.crew_open("rexcrew-lua:%s@rel/rex_crew.lua" % fp,
+                                            "rex_crew.lua"))
+        self.assertIsNone(out["stale"])  # a relative path from the module too
+        out = self.staleness(self.crew_open("rexcrew-lua:" + fp, ""))
+        self.assertEqual(out["stale"], False)  # no source at all: the checkout's file
+
+    def test_relative_source_below_this_init_lua(self):
+        conf = os.path.join(self.root, "conf")
+        os.makedirs(os.path.join(conf, "rc", "rex"))
+        other = os.path.join(conf, "rc", "rex", "rex_crew.lua")
+        self.write(other, "-- a copy\n")
+        env = {k: v for k, v in os.environ.items() if k != "REX_CREW_SERVER_INSTANCE"}
+        actions = self.crew_open("rexcrew-lua:" + rc.lua_fingerprint(other), "rc/rex/rex_crew.lua")
+        with mock_env(env), mock_attr(rc, "run_rex", lambda b, argv, t: (
+                0, json.dumps({"actions": actions}), "")), \
+                mock_attr(rc, "rex_config_path", lambda: os.path.join(conf, "init.lua")):
+            out = rc.lua_staleness("rex", self.root)
+        self.assertEqual(out["stale"], False)
+
+    def test_module_from_before_fingerprints(self):
+        # The file Rex read it from has fingerprints now: not loaded yet.
+        self.assertTrue(self.staleness(self.crew_open(None))["stale"])
+        # A copy without them (rexd's): update never refreshes it; a note only.
+        self.write(self.lua, "-- an old copy\n")
+        out = self.staleness(self.crew_open(None))
+        self.assertIsNone(out["stale"])
+        self.assertIn("update doesn't refresh", out["why"])
+        out = self.staleness(self.crew_open(None, "rex_crew.lua"))  # can't be placed
+        self.assertIsNone(out["stale"])
+
+    def test_cant_tell(self):
+        self.assertIsNone(self.staleness(self.crew_open("rexcrew-lua:none@" + self.lua))["stale"])
+        self.assertIsNone(self.staleness([])["stale"])  # rex-crew not loaded: install.sh
+        self.assertIsNone(self.staleness([], code=1)["stale"])
+
+    def test_another_server_is_refused(self):
+        with mock_env(dict(os.environ, REX_CREW_SERVER_INSTANCE="i-1")), \
+                mock_attr(rc, "run_rex", lambda b, argv, t: (0, json.dumps({"instance_id": "x"}),
+                                                              "")):
+            out = rc.lua_staleness("rex", self.root)
+        self.assertIsNone(out["stale"])
+        self.assertIn("refusing", out["why"])
+
+
+def zlib_adler32(data):
+    import zlib
+    return zlib.adler32(data) & 0xffffffff
 
 
 class UpdateStepsTest(TempHomeCase):
@@ -4725,6 +4880,17 @@ class RexServerTest(unittest.TestCase):
         tab = [r for r in rows if r["name"] == "pinned"][0]["tab"]
         self.assertIsNotNone(tab)
         self.assertIn(block, tab["blocks"])
+
+    def test_loaded_lua_fingerprints_itself_like_python(self):
+        # The Lua Adler-32 in rex_crew.lua against zlib's, on this very file.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("REX_")}
+        with mock_env(dict(env, REX_SERVER=self.addr)):
+            out = rc.lua_staleness(self.rex, ROOT)
+            actions = rc.rex_actions(self.rex)
+        mark = [a for a in actions if a["name"] == "crew_open"][0]["keywords"]
+        path = os.path.join(rc.rex_lua_dir(), "rex_crew.lua")
+        self.assertEqual(rc.parse_lua_mark(mark), (rc.lua_fingerprint(path), path))
+        self.assertEqual(out, {"stale": False, "why": None})
 
     def test_crew_projects_reports_the_servers_host_id(self):
         host_id, rows = rc.host_projects(self.rex, self.addr, timeout=10)

@@ -65,7 +65,13 @@ rex-crew update --all-hosts      # this machine and every other host
 reloads Rex's config, brings the Claude Code plugin's recorded version in step,
 and confirms from their logs that the relays restarted on the new code. Rex
 never reloads its config on its own, so after a plain `git pull` run
-`rex config reload` yourself.
+`rex config reload` yourself. With nothing to pull, `update` still reloads
+Rex when the `rex_crew.lua` Rex says it loaded (by its full path) differs
+from that file on disk (after a local commit, a pull by hand or a branch
+switch), and only then, since a reload cancels any action running at that
+moment. When it can't tell which file Rex runs, or Rex runs an older copy
+that `update` doesn't refresh, it only says so. `--check` says it would
+reload; a refusal only notes it, and `rex config reload` applies the file.
 
 - **Skills.** Claude Code reads the plugin from the checkout, and every agent
   loads skills when its session starts (or with `/reload-plugins` in Claude
