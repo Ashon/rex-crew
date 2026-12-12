@@ -2372,7 +2372,9 @@ class RexServerTest(unittest.TestCase):
             f.write("\n".join(rc.rex_loader_lines(rc.rex_lua_dir(), sys.executable, cls.rex))
                     + "\n")
         env = {k: v for k, v in os.environ.items() if not k.startswith("REX_")}
-        env.update(REX_CREW_HOME=cls.home, REX_SERVER=cls.addr)
+        # The server's rex-crew must not see the user's home crews either.
+        env.update(REX_CREW_HOME=cls.home, REX_SERVER=cls.addr,
+                   REX_CREW_CONFIG_HOME=os.path.join(cls.home, "config"))
         cls.log = open(os.path.join(cls.tmp, "server.log"), "w")
         cls.proc = subprocess.Popen(
             [cls.rex, "server", "run", "--listen", cls.addr, "--config", init,
@@ -2864,6 +2866,7 @@ class InstallShTest(unittest.TestCase):
             "PATH": stubs + ":/usr/bin:/bin:/usr/sbin:/sbin",
             "REX_CONFIG": self.init,
             "REX_CREW_HOME": os.path.join(self.home, "state"),
+            "REX_CREW_CONFIG_HOME": os.path.join(self.home, "crew-config"),
             "TMPDIR": tempfile.gettempdir(),
         }
 
