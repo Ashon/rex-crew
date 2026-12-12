@@ -58,7 +58,8 @@ To update:
 git -C ~/git/rex-crew pull && ~/git/rex-crew/install.sh
 ```
 
-Running relays pick up the new `rex-crew` by themselves (see
+Running relays pick up the new `rex-crew` by themselves, once it compiles
+and runs `version` (see
 [How it works](#how-it-works)). A relay started by a version before that
 needs one manual restart: stop it (its pid is in
 `~/.local/state/rex-crew/projects/NAME.relay.log`), and the next `rex-crew
@@ -458,10 +459,11 @@ between pasting and pressing Enter), and `effort_args`, `efforts`,
   to agent panes, so a sandboxed agent can't use it to run commands in a shell.
   `up`, `open` and `status` start the relay; it stops about a minute after the tab is gone.
   When `bin/rex-crew` changes on disk (an update), the relay restarts itself
-  with the new code, keeping its pid: it waits until the file settles and
-  compiles, then logs "rex-crew changed on disk; restarting the relay with
-  the new code". A file that doesn't compile is logged and the running relay
-  carries on.
+  with the new code, keeping its pid. It waits until the file settles and
+  compiles, and until the new script runs `rex-crew version` and exits 0
+  within 15 seconds; then it logs "rex-crew changed on disk; restarting the
+  relay with the new code". If any check fails, the running relay carries on
+  and logs why, once for that version of the file.
 - **Restarts.** Rex resumes Claude Code through its program resume protocol.
   For OpenCode and Codex, the Rex part (`install.sh --rex` or rexd) adds resume
   rules that recognize the commands rex-crew starts. `open` fills any gaps.

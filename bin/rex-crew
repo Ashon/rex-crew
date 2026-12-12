@@ -1647,6 +1647,7 @@ def ensure_relay(project, rex_bin=None):
 
 
 RELAY_CODE_CHECK = 5   # seconds between checks for a new rex-crew script
+RELAY_CODE_SMOKE = 15  # seconds the new script gets to run `version`
 
 
 def script_signature(path=None):
@@ -1682,10 +1683,32 @@ class CodeWatch:
             with open(self.path, "rb") as f:
                 compile(f.read(), self.path, "exec")
         except (OSError, SyntaxError, ValueError) as e:
-            self.rejected = sig
-            say("new code in %s doesn't load (%s); keeping the running relay" % (self.path, e))
-            return False
+            return self.reject(sig, say, e)
+        problem = smoke_test(self.path)
+        if problem:
+            return self.reject(sig, say, problem)
         return True
+
+    def reject(self, sig, say, why):
+        self.rejected = sig
+        say("new code in %s doesn't load (%s); keeping the running relay" % (self.path, why))
+        return False
+
+
+def smoke_test(path):
+    """Why the script at path can't run, or None: it must run `version` and
+    exit 0 within RELAY_CODE_SMOKE seconds."""
+    try:
+        p = subprocess.run([sys.executable, path, "version"], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=RELAY_CODE_SMOKE)
+    except subprocess.TimeoutExpired:
+        return "`version` took over %ds" % RELAY_CODE_SMOKE
+    except OSError as e:
+        return "can't run it: %s" % e
+    if p.returncode != 0:
+        last = ((p.stderr or p.stdout or "").strip().splitlines() or [""])[-1]
+        return "`version` exited %d%s" % (p.returncode, ": " + last if last else "")
+    return None
 
 
 def restart_relay(lock, say):
@@ -2501,7 +2524,10 @@ def apply_default(project, key, value, agent=None):
         else:
             takers, levels = [], {}
             for a in sorted(member_agents | {leader_agent}):
-                preset = project.preset(a)
+                preset = known_preset(project, a)
+                if preset is None:  # not built in or defined: passed through
+                    takers.append(a)
+                    continue
                 if not setting_supported(preset, "effort"):
                     if a in member_agents:
                         notes.append("%s has no effort option; its members ignore it" % a)
@@ -2518,13 +2544,15 @@ def apply_default(project, key, value, agent=None):
                     "%s: %s" % (a, ", ".join(lv)) for a, lv in sorted(levels.items()))))
             defaults["effort"] = value
     else:
+        # A named --agent must exist (a typo would store a model nobody gets);
+        # the leader's own agent passes through like it does everywhere else.
+        preset = project.preset(agent) if agent else known_preset(project, leader_agent)
         agent = agent or leader_agent
-        preset = project.preset(agent)  # an unknown agent is an error
         models = default_models(project)
         if value in CLEAR_VALUES:
             models.pop(agent, None)
         else:
-            if not setting_supported(preset, "model"):
+            if preset is not None and not setting_supported(preset, "model"):
                 raise CrewError("%s has no model option" % agent)
             models[agent] = value
             if agent not in member_agents:
@@ -2536,6 +2564,13 @@ def apply_default(project, key, value, agent=None):
     if not defaults:
         project.config.pop("defaults", None)
     return notes
+
+
+def known_preset(project, agent):
+    try:
+        return project.preset(agent)
+    except CrewError:
+        return None
 
 
 def default_reach(project, key, agent=None):

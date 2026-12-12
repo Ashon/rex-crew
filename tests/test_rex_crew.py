@@ -1460,6 +1460,16 @@ class SettingsCliTest(SettingsCase):
                          {"effort": "high", "model": {"claude": "sonnet"}})
         self.assertIn("default model sonnet for claude members: a", out)
 
+    def test_init_with_an_unknown_leader_agent_and_defaults(self):
+        root = tempfile.mkdtemp(prefix="rex-crew-init-")
+        self.addCleanup(shutil.rmtree, root, True)
+        code, out, err = self.cli("init", "--root", root, "--name", "foo1", "--leader", "foo",
+                                  "--effort", "high", "--model", "m1")
+        self.assertEqual(code, 0, err)
+        self.assertIn("'foo' is not a built-in agent", err)  # a note, as without --effort
+        self.assertEqual(rc.read_json(rc.home_config_path("foo1"))["defaults"],
+                         {"effort": "high", "model": {"foo": "m1"}})
+
     def test_init_refuses_an_effort_no_agent_takes(self):
         root = tempfile.mkdtemp(prefix="rex-crew-init-")
         self.addCleanup(shutil.rmtree, root, True)
@@ -1509,6 +1519,46 @@ class RelayCodeWatchTest(TempHomeCase):
         self.script("x = 4\n")  # fixed
         watch.changed(self.said.append)
         self.assertTrue(watch.changed(self.said.append))
+
+    def test_code_that_fails_at_import_keeps_the_running_relay(self):
+        watch = rc.CodeWatch(self.path)
+        self.script("raise SystemExit('boom at import')\n")  # compiles, can't run
+        self.assertFalse(watch.changed(self.said.append))
+        self.assertFalse(watch.changed(self.said.append))
+        self.assertFalse(watch.changed(self.said.append))  # logged once only
+        self.assertEqual(len(self.said), 1, self.said)
+        self.assertIn("`version` exited 1: boom at import", self.said[0])
+        self.assertIn("keeping the running relay", self.said[0])
+        self.script("import sys\nsys.exit(0)\n")  # a working version again
+        watch.changed(self.said.append)
+        self.assertTrue(watch.changed(self.said.append))
+
+    def test_smoke_test_runs_version_with_this_python(self):
+        calls = []
+
+        def run(argv, **kw):
+            calls.append((argv, kw.get("timeout")))
+            return subprocess.CompletedProcess(argv, 0, "0.2.0\n", "")
+
+        with mock_attr(rc.subprocess, "run", run):
+            self.assertIsNone(rc.smoke_test("/x/rex-crew"))
+        self.assertEqual(calls, [([sys.executable, "/x/rex-crew", "version"],
+                                  rc.RELAY_CODE_SMOKE)])
+
+        def slow(argv, **kw):
+            raise subprocess.TimeoutExpired(argv, kw.get("timeout"))
+
+        with mock_attr(rc.subprocess, "run", slow):
+            self.assertIn("took over", rc.smoke_test("/x/rex-crew"))
+
+        def missing(argv, **kw):
+            raise OSError("no python")
+
+        with mock_attr(rc.subprocess, "run", missing):
+            self.assertIn("can't run it", rc.smoke_test("/x/rex-crew"))
+
+    def test_the_real_script_passes_its_smoke_test(self):
+        self.assertIsNone(rc.smoke_test(os.path.join(ROOT, "bin", "rex-crew")))
 
     def test_a_missing_file_is_not_a_change(self):
         watch = rc.CodeWatch(self.path)
