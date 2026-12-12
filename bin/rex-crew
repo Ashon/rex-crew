@@ -25,6 +25,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 VERSION = "0.2.0"
@@ -587,6 +588,15 @@ def caller_identity(project):
 # Agent commands and sessions
 
 
+def claude_settings(member):
+    """The --settings JSON for a Claude Code pane. Crew members start without
+    prompt suggestions, which cost tokens nobody reads; the leader keeps them."""
+    settings = {"statusLine": claude_statusline_setting()}
+    if member["name"] != "leader":
+        settings["promptSuggestionEnabled"] = False
+    return json.dumps(settings, separators=(",", ":"))
+
+
 def session_values(project, member, session=None):
     return {
         "project": project.name,
@@ -594,8 +604,7 @@ def session_values(project, member, session=None):
         "session": session or "",
         "root": project.root,
         "cwd": project.member_cwd(member),
-        "claude_settings": json.dumps({"statusLine": claude_statusline_setting()},
-                                      separators=(",", ":")),
+        "claude_settings": claude_settings(member),
         "opencode_cli_config": opencode_cli_config(),
     }
 
@@ -1765,6 +1774,7 @@ def ensure_up(rex, project, world, adopt_block=None, session_hint=None, fresh=Fa
             if not sessions:
                 created_session = rex.api("session.create", {"label": project.name})
                 session_id = created_session.get("session_id")
+                rex._sessions = None  # the cached list doesn't have the new session
             else:
                 session_id = sessions[0]["session_id"]
         # Panes from an older tab are gone; start over.
@@ -1855,6 +1865,8 @@ def leader_argv(project, fresh=False):
 
 
 def cmd_open(args):
+    if not is_local_host(args.host):
+        return cmd_open_remote(args)
     rex = Rex()
     project = resolve_project(args.name or args.project)
     session_hint = args.session
@@ -1873,20 +1885,156 @@ def cmd_open(args):
     report_up(result, args.json)
 
 
+def app_clients(clients):
+    """The Rex apps (not CLIs) in a `rex client ls --json` answer."""
+    out = []
+    for c in (clients or {}).get("clients") or []:
+        info = c.get("info") or {}
+        if info.get("kind") == "app" and c.get("connection_state", "connected") == "connected":
+            out.append(c)
+    return out
+
+
+def pick_local_app(apps, session_id=None, wanted=None):
+    """The app to switch: the one named, else the one showing this pane's session,
+    else the only app. None when it can't tell."""
+    if wanted:
+        exact = [c for c in apps if wanted in (c.get("client_id"),
+                                               (c.get("info") or {}).get("label"))]
+        if exact:
+            return exact[0] if len(exact) == 1 else None
+        # An ID suffix, as `rex client ls` shows it, and only when exactly one app
+        # has it: an ambiguous one picks nothing rather than the wrong app.
+        ends = [c for c in apps if len(wanted) >= 4
+                and (c.get("client_id") or "").endswith(wanted)]
+        return ends[0] if len(ends) == 1 else None
+    if session_id:
+        mine = [c for c in apps if session_id in (c.get("session_ids") or [])]
+        if len(mine) == 1:
+            return mine[0]
+    return apps[0] if len(apps) == 1 else None
+
+
+def same_app_on_host(apps, app):
+    """This app's own connection to another host: the app with the same label."""
+    label = (app.get("info") or {}).get("label")
+    same = [c for c in apps if (c.get("info") or {}).get("label") == label]
+    return same[0] if len(same) == 1 else None
+
+
+def switch_app(rex_bin, host, session_id, window_id, client=None, timeout=10.0):
+    """Ask this machine's Rex app to show a tab on another host.
+
+    Returns None on success, else a sentence saying why it didn't. Client
+    actions need Remote Control on in the app. The app is asked through this
+    machine's server first, then through its own connection to the host.
+    """
+    def ls(prefix):
+        code, out, err = run_rex(rex_bin, prefix + ["client", "ls", "--json"], timeout)
+        if code != 0:
+            return None, first_line(err)
+        try:
+            return app_clients(json.loads(out or "{}")), None
+        except ValueError:
+            return None, "unreadable client list"
+
+    apps, err = ls([])
+    if apps is None:
+        return "could not list Rex apps: %s" % err
+    my_session = None
+    if os.environ.get("REX_BLOCK") and not client:
+        code, out, _ = run_rex(rex_bin, ["whoami", "--json"], timeout)
+        if code == 0:
+            try:
+                my_session = (json.loads(out or "{}") or {}).get("session_id")
+            except ValueError:
+                pass
+    app = pick_local_app(apps, my_session, client)
+    if app is None:
+        if client:
+            return "no Rex app %r here (see `rex client ls`)" % client
+        return ("%d Rex apps are connected; pass --client to choose one" % len(apps)
+                if apps else "no Rex app is connected")
+    select = ["do", "session.select", "--args",
+              json.dumps({"session_id": session_id, "window_id": window_id})]
+    code, _, err1 = run_rex(rex_bin, ["-C", app["client_id"]] + select, timeout)
+    if code == 0:
+        return None
+    remote_apps, err = ls(["-S", host])
+    remote = same_app_on_host(remote_apps or [], app)
+    if remote is not None:
+        code, _, err2 = run_rex(rex_bin, ["-S", host, "-C", remote["client_id"]] + select,
+                                timeout)
+        if code == 0:
+            return None
+        err1 = err2 or err1
+    why = re.sub(r"^error:\s*", "", first_line(err1), flags=re.I) or "it refused"
+    if "remote control" not in why.lower():
+        why += "; switching from the CLI needs Remote Control on in the app"
+    return "opened, but the Rex app didn't switch to it: %s" % why
+
+
+def check_not_this_machine(rex_bin, host, timeout):
+    """Refuse a host that turns out to be this machine's own server."""
+    there = server_host_id(rex_bin, host, timeout)
+    if there is None:
+        code, _, err = run_rex(rex_bin, ["-S", host, "--timeout", "%gs" % timeout, "whoami",
+                                         "--json"], timeout + 2)
+        raise CrewError("%s: %s" % (host, re.sub(r"^error:\s*", "", first_line(err),
+                                                    flags=re.I) or "no answer"))
+    if there == server_host_id(rex_bin, None, timeout):
+        raise CrewError("%s answered as this machine's own Rex server (its address may not "
+                        "answer, and Rex fell back to this one); nothing was opened. For a "
+                        "project here, run `rex-crew open NAME`" % host)
+
+
+def cmd_open_remote(args):
+    """`open --host HOST NAME`: open or repair the tab on HOST, then show it here."""
+    name = args.name or args.project
+    if not name:
+        raise CrewError("name the project to open on %s (see `rex-crew projects --host %s`)"
+                        % (args.host, args.host))
+    if args.fresh or args.session:
+        raise CrewError("--fresh and --session don't work with --host; run `rex-crew open` "
+                        "on that host instead")
+    rex_bin = find_rex()
+    timeout = OPEN_TIMEOUT if args.timeout is None else args.timeout
+    check_not_this_machine(rex_bin, args.host, min(timeout, HOST_TIMEOUT * 2))
+    result = host_action(rex_bin, args.host, "crew_open", {"project": name}, timeout=timeout)
+    if not isinstance(result, dict) or not result.get("session_id"):
+        raise CrewError("%s: crew_open returned no tab" % args.host)
+    result = dict(result)
+    for key in ("added", "moved", "started"):
+        # Lua sends an empty list as {}; a local open prints [].
+        if not isinstance(result.get(key), list):
+            result[key] = list(result.get(key) or [])
+    result["host"] = args.host
+    note = None
+    if not args.no_focus:
+        note = switch_app(rex_bin, args.host, result["session_id"], result.get("window_id"),
+                          args.client)
+    result["switched"] = (not args.no_focus) and note is None
+    if note:
+        result["switch_error"] = note
+        print("rex-crew: %s" % note, file=sys.stderr)
+    report_up(result, args.json)
+
+
 def report_up(result, as_json):
     if as_json:
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return
-    print("project %s: %s %s" % (result["project"],
-                                 "opened new tab" if result["created_window"] else "tab",
-                                 result["window_id"]))
+    where = " on %s" % result["host"] if result.get("host") else ""
+    print("project %s%s: %s %s" % (result.get("project"), where,
+                                   "opened new tab" if result.get("created_window") else "tab",
+                                   result.get("window_id")))
     if result.get("moved"):
         print("  moved here from the old tab: %s" % ", ".join(result["moved"]))
-    if result["added"]:
+    if result.get("added"):
         print("  added panes: %s" % ", ".join(result["added"]))
-    for s in result["started"]:
+    for s in result.get("started") or []:
         print("  started %-12s %s" % (s["name"], short(s["command"], 100)))
-    if not result["started"] and not result["added"]:
+    if not result.get("started") and not result.get("added"):
         print("  every pane is already running")
     if result.get("statusline"):
         print("  %s" % result["statusline"])
@@ -2223,7 +2371,8 @@ def cmd_whoami(args):
         print("not a rex-crew pane")
 
 
-def cmd_projects(args):
+def local_project_rows():
+    """This machine's projects, most recently updated first."""
     reg = load_registry()
     rows = []
     for name in sorted(reg):
@@ -2239,6 +2388,247 @@ def cmd_projects(args):
         rows.append({"name": name, "root": root, "config": cfg_ok, "crew": crew,
                      "updated_at": state.get("updated_at")})
     rows.sort(key=lambda r: r.get("updated_at") or "", reverse=True)
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# Other hosts: projects on the Rex servers in `rex hosts`
+#
+# Another host runs rex-crew through its own Rex config: `rex -S HOST do
+# crew_projects` and `crew_open` are actions that rex/rex_crew.lua defines, and
+# Rex runs them on that host. So a host shows up only when its Rex loads
+# rex_crew.lua (rexd, or `rex-crew install-rex` there).
+
+LOCAL = "local"
+HOST_TIMEOUT = 3.0     # seconds for each host when listing projects
+OPEN_TIMEOUT = 60.0    # seconds for opening a project on another host
+
+
+def host_short(label):
+    """A short name for a host label: `ashons-mbp.tailnet.ts.net` -> `ashons-mbp`.
+
+    The scheme, login and port of an address are dropped; an IP address stays
+    whole, since its first part names nothing.
+    """
+    text = (label or "").strip()
+    if text.startswith("unix:"):
+        return os.path.basename(text[5:].rstrip("/")) or label
+    if "://" in text:
+        text = text.split("://", 1)[1]
+    text = text.split("/", 1)[0].rsplit("@", 1)[-1]
+    if text.startswith("["):
+        return text.split("]", 1)[0] + "]"
+    if text.count(":") == 1:
+        text = text.split(":", 1)[0]
+    if re.match(r"^[0-9.]+$", text) or ":" in text:
+        return text or label
+    return text.split(".", 1)[0] or label
+
+
+def is_local_host(host):
+    return host is None or host == "" or host == LOCAL
+
+
+def label_row(row, host=None):
+    """Add host fields to a project row: host (None here), host_name, label."""
+    row = dict(row)
+    row["host"] = None if is_local_host(host) else host
+    row["host_name"] = LOCAL if row["host"] is None else host_short(host)
+    row["label"] = "%s \u00b7 %s" % (row["name"], row["host_name"])
+    return row
+
+
+def run_rex(rex_bin, argv, timeout):
+    """Run rex; return (returncode, stdout, error text). Never raises."""
+    try:
+        p = subprocess.run([rex_bin] + list(argv), capture_output=True, text=True,
+                           timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None, "", "no answer within %gs" % timeout
+    except OSError as e:
+        return None, "", str(e)
+    err = (p.stderr or "").strip() or (p.stdout or "").strip() or "exit status %d" % p.returncode
+    return p.returncode, p.stdout, (err if p.returncode != 0 else "")
+
+
+def first_line(text):
+    text = (text or "").strip()
+    return text.splitlines()[0] if text else ""
+
+
+def rex_hosts(rex_bin, timeout=HOST_TIMEOUT):
+    """Labels of the hosts in `rex hosts`, in its order. Empty when it fails."""
+    code, out, _ = run_rex(rex_bin, ["hosts", "--json"], timeout)
+    if code != 0:
+        return []
+    try:
+        data = json.loads(out or "{}")
+    except ValueError:
+        return []
+    hosts = data.get("hosts") if isinstance(data, dict) else data
+    labels = []
+    for h in hosts or []:
+        if not isinstance(h, dict):
+            continue
+        # Rex 1.0 nests each host: {"host": {"label": ...}, "from": "home"}.
+        inner = h.get("host") if isinstance(h.get("host"), dict) else h
+        label = inner.get("label")
+        if label and label not in labels:
+            labels.append(label)
+    return labels
+
+
+def server_host_id(rex_bin, host=None, timeout=HOST_TIMEOUT):
+    """The host_id of the server that answers for host (this machine's when None).
+
+    When a host's address doesn't answer, Rex may fall back to this machine's
+    server, so comparing host_ids is how to tell the two apart.
+    """
+    argv = (["-S", host] if host else []) + ["--timeout", "%gs" % timeout, "whoami", "--json"]
+    code, out, _ = run_rex(rex_bin, argv, timeout + 2)
+    if code != 0:
+        return None
+    try:
+        data = json.loads(out or "{}")
+    except ValueError:
+        return None
+    return data.get("host_id") if isinstance(data, dict) else None
+
+
+def local_host_id(rex_bin, timeout=HOST_TIMEOUT):
+    return server_host_id(rex_bin, None, timeout)
+
+
+def host_action(rex_bin, host, action, args=None, timeout=HOST_TIMEOUT):
+    """Run one of rex_crew.lua's actions on another host and return its result.
+
+    Raises CrewError with a short reason when the host can't be reached, has
+    no such action (no rex-crew there), or the action fails.
+    """
+    argv = ["-S", host, "--timeout", "%gs" % timeout, "do", action, "--origin", "api",
+            "--json"]
+    if args:
+        argv += ["--args", json.dumps(args)]
+    # The subprocess gets a little longer than rex's own limit, so rex can say why.
+    code, out, err = run_rex(rex_bin, argv, timeout + 2)
+    if code != 0:
+        line = re.sub(r"^error:\s*", "", first_line(err), flags=re.I)
+        if re.search(r"no action named|unknown action|action .*not (found|defined)", line, re.I):
+            raise CrewError("%s: no %s action there (rex-crew is missing or older than this one)" % (host, action))
+        raise CrewError("%s: %s" % (host, line or "failed"))
+    try:
+        return json.loads(out) if (out or "").strip() else None
+    except ValueError:
+        raise CrewError("%s: %s returned something that isn't JSON" % (host, action))
+
+
+def parse_remote_projects(result):
+    """(host_id, rows) from what crew_projects returns. Raises CrewError."""
+    if not isinstance(result, dict):
+        raise CrewError("unexpected answer from crew_projects")
+    projects = result.get("projects")
+    if isinstance(projects, str):
+        try:
+            projects = json.loads(projects) if projects.strip() else []
+        except ValueError:
+            raise CrewError("crew_projects returned something that isn't JSON")
+    if isinstance(projects, dict) and not projects:
+        projects = []  # an empty Lua table comes back as {}
+    if not isinstance(projects, list):
+        raise CrewError("unexpected answer from crew_projects")
+    rows = [p for p in projects if isinstance(p, dict) and p.get("name")]
+    return result.get("host_id"), rows
+
+
+def host_projects(rex_bin, host, timeout=HOST_TIMEOUT):
+    """(host_id, rows) for one host. Raises CrewError with a short reason."""
+    result = host_action(rex_bin, host, "crew_projects", timeout=timeout)
+    try:
+        host_id, rows = parse_remote_projects(result)
+    except CrewError as e:
+        raise CrewError("%s: %s" % (host, e))
+    if not host_id:  # an older rex_crew.lua there doesn't say
+        host_id = server_host_id(rex_bin, host, timeout)
+    return host_id, rows
+
+
+def all_host_rows(rex_bin, hosts=None, timeout=HOST_TIMEOUT, fetch=None, include_local=True):
+    """Projects of this machine, then of each host that answers.
+
+    hosts defaults to `rex hosts`. Each host is asked in parallel, and one
+    that is down, slow (past timeout) or without rex-crew is skipped: it adds
+    an entry to the second list, [{"host", "reason"}], and never fails the
+    rest. A host that turns out to be this machine is left out. Returns
+    (rows, skipped), every row labeled by label_row().
+    """
+    fetch = fetch or (lambda h: host_projects(rex_bin, h, timeout))
+    rows = [label_row(r) for r in local_project_rows()] if include_local else []
+    if hosts is None:
+        hosts = rex_hosts(rex_bin, timeout)
+    hosts = [h for h in hosts if not is_local_host(h)]
+    if not hosts:
+        return rows, []
+    answers = {}
+
+    def ask(h):
+        try:
+            answers[h] = ("ok", fetch(h))
+        except CrewError as e:
+            answers[h] = ("error", str(e))
+        except Exception as e:  # never let one host break the list
+            answers[h] = ("error", "%s: %s" % (h, e))
+
+    threads = [threading.Thread(target=ask, args=(h,), daemon=True) for h in hosts]
+    me = [None]
+    me_thread = threading.Thread(target=lambda: me.__setitem__(0, local_host_id(rex_bin, timeout)),
+                                 daemon=True)
+    for t in threads + [me_thread]:
+        t.start()
+    deadline = time.monotonic() + timeout + 3
+    for t in threads + [me_thread]:
+        t.join(max(0.0, deadline - time.monotonic()))
+    skipped = []
+    for h in hosts:
+        kind, value = answers.get(h, ("error", "%s: no answer within %gs" % (h, timeout)))
+        if kind == "error":
+            skipped.append({"host": h, "reason": value})
+            continue
+        host_id, remote = value
+        if host_id and me[0] and host_id == me[0]:
+            # This machine, under another name or because Rex fell back to the
+            # local server when the host's address didn't answer.
+            skipped.append({"host": h, "reason": "%s: answered as this machine" % h})
+            continue
+        remote = sorted(remote, key=lambda r: r.get("updated_at") or "", reverse=True)
+        rows += [label_row(r, h) for r in remote]
+    return rows, skipped
+
+
+def cmd_projects(args):
+    named = list(args.host or [])
+    if args.all_hosts or named:
+        rex_bin = find_rex()
+        include_local = args.all_hosts or any(is_local_host(h) for h in named)
+        hosts = named
+        if args.all_hosts:
+            # Every host in `rex hosts`, plus any named one it doesn't have.
+            hosts = rex_hosts(rex_bin, args.timeout)
+            hosts += [h for h in named if h not in hosts]
+        rows, skipped = all_host_rows(rex_bin, hosts=hosts, timeout=args.timeout,
+                                      include_local=include_local)
+        for s in skipped:
+            print("rex-crew: skipped %s" % s["reason"], file=sys.stderr)
+        if args.json:
+            print(json.dumps(rows, indent=2, ensure_ascii=False))
+            return
+        if not rows:
+            print("no projects yet; run `rex-crew init` in a project root")
+        for r in rows:
+            flag = "" if r["config"] else "  (config missing)"
+            print("%-20s %-16s %s  crew: %s%s" % (r["name"], r["host_name"], r["root"],
+                                                  ", ".join(r["crew"]) or "-", flag))
+        return
+    rows = local_project_rows()
     if args.json:
         print(json.dumps(rows, indent=2, ensure_ascii=False))
         return
@@ -2297,12 +2687,42 @@ def lua_quote(text):
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
 
 
-def rex_setup_call(python, rex_bin):
+def rex_setup_call(python, rex_bin, extra=()):
     opts = []
     if python:
         opts.append("python = %s" % lua_quote(python))
     opts.append("rex_bin = %s" % lua_quote(rex_bin))
+    opts += list(extra)
     return 'require("rex_crew").setup{ %s }' % ", ".join(opts)
+
+
+# One `name = value` option in the managed setup{} line: a quoted string, a
+# boolean or a number. install-rex writes python and rex_bin itself; any other
+# option there (key, hosts, ...) is the user's, and a reinstall keeps it.
+SETUP_LINE_RE = re.compile(r'require\("rex_crew"\)\.setup\{(.*)\} end\)')
+SETUP_OPTION_RE = re.compile(
+    r'\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*("(?:[^"\\]|\\.)*"|true|false|-?[0-9.]+)\s*(?:,|$)')
+OWN_SETUP_OPTIONS = ("python", "rex_bin")
+
+
+def user_setup_options(text):
+    """The user's own options from init.lua's managed setup{} line, as Lua text."""
+    for line in (text or "").splitlines():
+        if LUA_MARKER not in line:
+            continue
+        m = SETUP_LINE_RE.search(line)
+        if not m:
+            continue
+        body, pos, found = m.group(1), 0, []
+        while pos < len(body.rstrip()):
+            o = SETUP_OPTION_RE.match(body, pos)
+            if not o:
+                break  # something we don't understand: keep what we have
+            if o.group(1) not in OWN_SETUP_OPTIONS:
+                found.append("%s = %s" % (o.group(1), o.group(2)))
+            pos = o.end()
+        return found
+    return []
 
 
 def lua_unquote(text):
@@ -2342,7 +2762,7 @@ def rex_loader_problem(init_path, text=None):
             "rex-crew checkout you use now" % (init_path, module))
 
 
-def rex_loader_lines(lua_dir, python, rex_bin):
+def rex_loader_lines(lua_dir, python, rex_bin, extra=()):
     """The init.lua lines that load rex_crew.lua from lua_dir, each with LUA_MARKER.
 
     package.path points at lua_dir only while the module loads, so the other
@@ -2356,7 +2776,7 @@ def rex_loader_lines(lua_dir, python, rex_bin):
         "do",
         "  local path = package.path",
         "  package.path = %s .. path" % lua_quote(lua_dir + "/?.lua;"),
-        "  local ok, err = pcall(function() %s end)" % rex_setup_call(python, rex_bin),
+        "  local ok, err = pcall(function() %s end)" % rex_setup_call(python, rex_bin, extra),
         "  package.path = path",
         # Not when another copy (rexd's) already ran setup: that action works.
         '  if not ok and not package.loaded["rex_crew.setup"] then',
@@ -2371,13 +2791,13 @@ def rex_loader_lines(lua_dir, python, rex_bin):
     return ["%s %s" % (line, LUA_MARKER) for line in body]
 
 
-def check_rex_module(rex, lua_dir, python, rex_bin):
+def check_rex_module(rex, lua_dir, python, rex_bin, extra=()):
     """Load rex_crew.lua in Rex's checker, without the pcall init.lua wraps it in."""
     fd, probe = tempfile.mkstemp(prefix="rex-crew-check-", suffix=".lua")
     try:
         with os.fdopen(fd, "w") as f:
             f.write("package.path = %s .. package.path\n" % lua_quote(lua_dir + "/?.lua;"))
-            f.write(rex_setup_call(python, rex_bin) + "\n")
+            f.write(rex_setup_call(python, rex_bin, extra) + "\n")
         check = rex.run(["config", "check", probe], check=False)
     finally:
         os.remove(probe)
@@ -2435,10 +2855,11 @@ def cmd_install_rex(args):
                                 "change; fix them and run install-rex again (nothing was "
                                 "changed)" % init_path)
         python = sys.executable or None  # as is: a resolved path breaks on upgrades
-        check_rex_module(rex, lua_dir, python, rex.bin)
+        extra = user_setup_options(current)
+        check_rex_module(rex, lua_dir, python, rex.bin, extra)
         if kept and not kept.endswith("\n"):
             kept += "\n"
-        new_text = kept + "\n".join(rex_loader_lines(lua_dir, python, rex.bin)) + "\n"
+        new_text = kept + "\n".join(rex_loader_lines(lua_dir, python, rex.bin, extra)) + "\n"
 
     changed = new_text != current
     backup = init_path + ".rex-crew.bak"
@@ -2496,6 +2917,18 @@ def cmd_version(args):
 # ---------------------------------------------------------------------------
 
 
+def positive_seconds(text):
+    """argparse type: a finite number of seconds above zero."""
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("%r is not a number of seconds" % text)
+    if not (0 < value < float("inf")):
+        raise argparse.ArgumentTypeError("seconds must be a finite number above 0, not %r"
+                                         % text)
+    return value
+
+
 def build_parser():
     p = argparse.ArgumentParser(
         prog="rex-crew",
@@ -2542,6 +2975,10 @@ def build_parser():
     sp.add_argument("--client", help="Rex app to switch to the tab (needs Remote Control)")
     sp.add_argument("--no-focus", action="store_true")
     sp.add_argument("--fresh", action="store_true", help="start new agent sessions")
+    sp.add_argument("--host", help="open it on this Rex host (see `rex hosts`) and switch "
+                    "this Rex app to it; `local` is this machine")
+    sp.add_argument("--timeout", type=positive_seconds, help="seconds to wait for the host "
+                    "(default: %g)" % OPEN_TIMEOUT)
     sp.add_argument("--json", action="store_true")
 
     sp = add("status", cmd_status, "show each member's pane and what its agent is doing")
@@ -2577,6 +3014,13 @@ def build_parser():
     sp.add_argument("--json", action="store_true")
 
     sp = add("projects", cmd_projects, "list known projects")
+    sp.add_argument("--all-hosts", action="store_true",
+                    help="also list the projects of every host in `rex hosts`")
+    sp.add_argument("--host", action="append", metavar="HOST",
+                    help="list this host's projects (repeatable; `local` is this machine; "
+                    "with --all-hosts, added to the hosts in `rex hosts`)")
+    sp.add_argument("--timeout", type=positive_seconds, default=HOST_TIMEOUT,
+                    help="seconds to wait for each host (default: %g)" % HOST_TIMEOUT)
     sp.add_argument("--json", action="store_true")
 
     sp = add("log", cmd_log, "show recent crew messages")

@@ -54,7 +54,8 @@ rex-crew add reviewer --agent opencode --role "Reviews diffs and runs the tests"
 
 Every agent starts in auto permission mode: Claude Code with
 `--permission-mode auto`, Codex with `--approve-for-me`, OpenCode with `--auto`.
-Change a preset under `"agents"` in crew.json if the user wants otherwise.
+Claude Code crew members also start with prompt suggestions off; the leader
+keeps them. Change a preset under `"agents"` in crew.json if the user wants otherwise.
 
 ## 3. Bring the crew up
 
@@ -89,10 +90,15 @@ pane it appears within a few seconds (`up` adds it to the project's
 Say which members are up and what each one does. Tell them how to get back
 here after Rex or the computer restarts:
 
-- Rex command palette: **Crew: Open Project…** (after `rex-crew install-rex`), or
+- Rex command palette: **Crew: Open Project…** or alt+cmd+o (after
+  `rex-crew install-rex`), or
 - a terminal: `rex-crew open PROJECT`
 
 Both open this project's tab, or rebuild it, and resume each agent's session.
+The picker also lists projects on the other hosts in `rex hosts`, labeled by
+host. From a terminal, `rex-crew projects --all-hosts` lists them and
+`rex-crew open --host HOST PROJECT` opens one there and switches the Rex app
+to it (that needs Remote Control on in Rex).
 
 Then read your own brief with `rex-crew brief leader` and lead the crew as the
 crew-lead skill describes. From now on you are the orchestrator: you delegate
@@ -106,5 +112,6 @@ the gaps by doing the work itself.
 
 - Add or change a member: `rex-crew add NAME ...`, then `rex-crew up`.
 - Remove one: `rex-crew remove NAME --close`.
-- Close every crew pane but keep yours: `rex-crew down`.
+- Close every crew pane but keep yours: `rex-crew down`. The relay keeps
+  running and stops by itself about a minute after the tab is closed.
 - Start a member over in a new session: `rex-crew restart NAME --fresh`.

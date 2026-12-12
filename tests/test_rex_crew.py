@@ -26,6 +26,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 
@@ -58,6 +59,40 @@ def write_config(root, config):
     with open(os.path.join(cfg_dir, rc.CONFIG_FILE), "w") as f:
         json.dump(config, f)
     return root
+
+
+def rex_cli_path():
+    """The Rex CLI that rex-crew would use, or None."""
+    try:
+        found = rc.find_rex()
+    except rc.CrewError:
+        return None
+    found = shutil.which(found) or found
+    return found if os.access(found, os.X_OK) else None
+
+
+@contextlib.contextmanager
+def mock_attr(obj, name, value):
+    """Replace obj.name for the duration of a with block."""
+    saved = getattr(obj, name)
+    setattr(obj, name, value)
+    try:
+        yield value
+    finally:
+        setattr(obj, name, saved)
+
+
+@contextlib.contextmanager
+def mock_env(env):
+    """Run with os.environ replaced by env."""
+    saved = dict(os.environ)
+    os.environ.clear()
+    os.environ.update(env)
+    try:
+        yield
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
 
 
 class TempHomeCase(unittest.TestCase):
@@ -976,6 +1011,34 @@ class ClaudeStatuslineTest(TempHomeCase):
         self.assertIn(rc.CLAUDE_STATUSLINE_MARK, settings["statusLine"]["command"])
         self.assertEqual(argv[argv.index("--model") + 1], "haiku")
 
+    def settings_of(self, argv):
+        return json.loads(argv[argv.index("--settings") + 1])
+
+    def test_crew_members_start_without_prompt_suggestions(self):
+        bob = self.project.member("bob")
+        self.assertIs(self.settings_of(rc.start_argv(self.project, bob))
+                      ["promptSuggestionEnabled"], False)
+        self.assertIs(self.settings_of(rc.resume_argv(self.project, bob, "sess-1"))
+                      ["promptSuggestionEnabled"], False)
+
+    def test_leader_keeps_prompt_suggestions(self):
+        leader = dict(self.project.leader_cfg(), name="leader")
+        for argv in (rc.start_argv(self.project, leader),
+                     rc.resume_argv(self.project, leader, "sess-1")):
+            settings = self.settings_of(argv)
+            self.assertNotIn("promptSuggestionEnabled", settings)
+            self.assertIn("statusLine", settings)
+
+    def test_overridden_claude_preset_still_gets_the_setting(self):
+        cfg = copy_config()
+        cfg["agents"] = {"claude": {"start": ["claude", "--model", "opus"]}}
+        root = tempfile.mkdtemp(prefix="rex-crew-proj-")
+        self.addCleanup(shutil.rmtree, root, True)
+        project = rc.Project(write_config(root, cfg))
+        argv = rc.start_argv(project, project.member("bob"))
+        self.assertEqual(argv[:3], ["claude", "--model", "opus"])
+        self.assertIs(self.settings_of(argv)["promptSuggestionEnabled"], False)
+
     def test_base_command_from_user_settings(self):
         self.write_settings(os.path.join(self.config_dir, "settings.json"), "mine.sh")
         self.assertEqual(rc.claude_base_command(self.info()), "mine.sh")
@@ -1186,6 +1249,31 @@ class InstallRexTest(unittest.TestCase):
 
     def managed(self, text):
         return [ln for ln in text.splitlines() if rc.LUA_MARKER in ln]
+
+    def test_reinstall_keeps_the_users_setup_options(self):
+        self.write(self.init, USER_INIT)
+        self.install()
+        text = self.read(self.init)
+        ours = 'rex_bin = %s' % rc.lua_quote(self.fake.bin)
+        self.assertIn(ours + " }", text)
+        # The user adds options to the managed setup{} line by hand.
+        text = text.replace(ours + " }", ours + ', key = "ctrl+alt+p", hosts = false, x = 3 }')
+        self.write(self.init, text)
+        self.install()
+        again = self.read(self.init)
+        self.assertIn(ours + ', key = "ctrl+alt+p", hosts = false, x = 3 }', again)
+        self.assertEqual(again.count('key = "ctrl+alt+p"'), 1)
+        self.install()  # stable
+        self.assertEqual(self.read(self.init), again)
+
+    def test_user_setup_options(self):
+        line = ('  local ok, err = pcall(function() require("rex_crew").setup{ python = "/p", '
+                'rex_bin = "/r \\"q\\"", key = "a, b", hosts = false } end) ' + rc.LUA_MARKER)
+        self.assertEqual(rc.user_setup_options("x\n" + line + "\n"),
+                         ['key = "a, b"', "hosts = false"])
+        self.assertEqual(rc.user_setup_options("no managed lines"), [])
+        odd = line.replace("hosts = false", "hosts = { 1 }")
+        self.assertEqual(rc.user_setup_options(odd), ['key = "a, b"'])  # stops at what it can't read
 
     def test_config_path_follows_rex(self):
         self.assertEqual(rc.rex_config_path(), self.init)
@@ -1415,6 +1503,533 @@ class VersionTest(unittest.TestCase):
             self.assertIn("/rex/rex_crew.lua", f.read())
 
 
+# ---------------------------------------------------------------------------
+# Other hosts
+
+
+def lua_table_json(rows):
+    """crew_projects' answer as `rex do --json` prints it."""
+    return {"host_id": "host-remote", "projects": json.dumps(rows)}
+
+
+class HostShortTest(unittest.TestCase):
+    def test_names(self):
+        cases = {
+            "ashons-macbook-pro-rex.tailaec86.ts.net": "ashons-macbook-pro-rex",
+            "devbox": "devbox",
+            "ssh://alice@devbox.lan:2222": "devbox",
+            "https://studio.example.com": "studio",
+            "10.0.0.5": "10.0.0.5",
+            "10.0.0.5:7297": "10.0.0.5",
+            "[fe80::1]:7297": "[fe80::1]",
+            "unix:///tmp/rex/other.sock": "other.sock",
+        }
+        for label, want in cases.items():
+            self.assertEqual(rc.host_short(label), want, label)
+
+
+class LabelRowTest(unittest.TestCase):
+    def test_local_and_remote(self):
+        row = {"name": "rex-crew", "root": "/r", "config": True, "crew": []}
+        local = rc.label_row(row)
+        self.assertIsNone(local["host"])
+        self.assertEqual(local["host_name"], "local")
+        self.assertEqual(local["label"], "rex-crew \u00b7 local")
+        remote = rc.label_row(row, "macbook-pro.tail.ts.net")
+        self.assertEqual(remote["host"], "macbook-pro.tail.ts.net")
+        self.assertEqual(remote["label"], "rex-crew \u00b7 macbook-pro")
+        self.assertNotIn("host", row)  # the input row is left alone
+        self.assertIsNone(rc.label_row(row, "local")["host"])
+
+
+class ParseRemoteProjectsTest(unittest.TestCase):
+    def test_json_text(self):
+        host_id, rows = rc.parse_remote_projects(lua_table_json([{"name": "a"}, {"x": 1}]))
+        self.assertEqual(host_id, "host-remote")
+        self.assertEqual(rows, [{"name": "a"}])
+
+    def test_empty_shapes(self):
+        for projects in ("", "[]", [], {}):
+            self.assertEqual(rc.parse_remote_projects({"projects": projects})[1], [])
+
+    def test_bad_answers(self):
+        for answer in (None, "x", {"projects": "not json"}, {"projects": 3}):
+            with self.assertRaises(rc.CrewError):
+                rc.parse_remote_projects(answer)
+
+
+class HostActionTest(unittest.TestCase):
+    def run_with(self, answer):
+        calls = []
+
+        def fake(rex_bin, argv, timeout):
+            calls.append((argv, timeout))
+            return answer
+
+        with mock_attr(rc, "run_rex", fake):
+            try:
+                return rc.host_action("rex", "devbox", "crew_projects", {"a": 1}, timeout=2), calls
+            except rc.CrewError as e:
+                return e, calls
+
+    def test_argv_and_result(self):
+        result, calls = self.run_with((0, '{"ok": 1}', ""))
+        self.assertEqual(result, {"ok": 1})
+        argv, timeout = calls[0]
+        self.assertEqual(argv[:4], ["-S", "devbox", "--timeout", "2s"])
+        self.assertIn("crew_projects", argv)
+        self.assertEqual(argv[argv.index("--origin") + 1], "api")
+        self.assertEqual(json.loads(argv[argv.index("--args") + 1]), {"a": 1})
+        self.assertGreater(timeout, 2)  # rex gets to say why before we kill it
+
+    def test_no_rex_crew_there(self):
+        err, _ = self.run_with((1, "", 'Error: no action named "crew_projects". Run "rex '
+                                'actions" to list them.'))
+        self.assertIsInstance(err, rc.CrewError)
+        self.assertIn("no crew_projects action there", str(err))
+
+    def test_unreachable_and_timeout(self):
+        err, _ = self.run_with((4, "", "Error: connecting to Rex server: probing\nmore"))
+        self.assertEqual(str(err), "devbox: connecting to Rex server: probing")
+        err, _ = self.run_with((None, "", "no answer within 4s"))
+        self.assertEqual(str(err), "devbox: no answer within 4s")
+
+    def test_not_json(self):
+        err, _ = self.run_with((0, "hello", ""))
+        self.assertIsInstance(err, rc.CrewError)
+
+
+class RunRexTest(unittest.TestCase):
+    def test_timeout_and_missing_binary(self):
+        code, out, err = rc.run_rex(sys.executable, ["-c", "import time; time.sleep(5)"], 0.2)
+        self.assertIsNone(code)
+        self.assertIn("no answer", err)
+        code, _, err = rc.run_rex("/nonexistent/rex", ["x"], 1)
+        self.assertIsNone(code)
+        self.assertTrue(err)
+
+    def test_exit_status(self):
+        code, out, err = rc.run_rex(sys.executable, ["-c", "print('hi')"], 5)
+        self.assertEqual((code, out, err), (0, "hi\n", ""))
+        code, _, err = rc.run_rex(sys.executable, ["-c", "import sys; sys.exit('bad')"], 5)
+        self.assertEqual((code, err), (1, "bad"))
+
+
+class RexHostsTest(unittest.TestCase):
+    def test_labels(self):
+        out = json.dumps({"hosts": [{"label": "a"}, {"label": "b"}, {"label": "a"}, {}, "x"]})
+        with mock_attr(rc, "run_rex", lambda *a: (0, out, "")):
+            self.assertEqual(rc.rex_hosts("rex"), ["a", "b"])
+        # What Rex 1.0.1 prints.
+        out = json.dumps({"home": {"label": "", "this_machine": True}, "hosts": [
+            {"host": {"label": "pro.ts.net", "endpoints": ["https://pro.ts.net"]},
+             "from": "home", "held": False}], "warnings": []})
+        with mock_attr(rc, "run_rex", lambda *a: (0, out, "")):
+            self.assertEqual(rc.rex_hosts("rex"), ["pro.ts.net"])
+        with mock_attr(rc, "run_rex", lambda *a: (1, "", "boom")):
+            self.assertEqual(rc.rex_hosts("rex"), [])
+        with mock_attr(rc, "run_rex", lambda *a: (0, "nope", "")):
+            self.assertEqual(rc.rex_hosts("rex"), [])
+
+
+class AllHostRowsTest(TempHomeCase):
+    def setUp(self):
+        super().setUp()
+        project = self.make_project()
+        project.save_state()
+        rc.register(project.name, project.root)
+
+    def rows(self, fetch, hosts, me="host-local", timeout=1.0):
+        with mock_attr(rc, "local_host_id", lambda *a: me):
+            return rc.all_host_rows("rex", hosts=hosts, timeout=timeout, fetch=fetch)
+
+    def test_local_first_then_hosts_in_order(self):
+        answers = {
+            "b.example": ("host-b", [{"name": "old", "updated_at": "2026-01-01T00:00:00Z"},
+                                     {"name": "new", "updated_at": "2026-02-01T00:00:00Z"}]),
+            "a.example": ("host-a", [{"name": "solo"}]),
+        }
+        rows, skipped = self.rows(lambda h: answers[h], ["b.example", "a.example"])
+        self.assertEqual([r["label"] for r in rows],
+                         ["demo \u00b7 local", "new \u00b7 b", "old \u00b7 b", "solo \u00b7 a"])
+        self.assertEqual(skipped, [])
+
+    def test_failures_are_skipped(self):
+        def fetch(h):
+            if h == "down":
+                raise rc.CrewError("down: connection refused")
+            if h == "weird":
+                raise RuntimeError("bug")
+            return ("host-ok", [{"name": "p"}])
+
+        rows, skipped = self.rows(fetch, ["down", "ok", "weird"])
+        self.assertEqual([r["label"] for r in rows], ["demo \u00b7 local", "p \u00b7 ok"])
+        self.assertEqual([s["host"] for s in skipped], ["down", "weird"])
+        self.assertIn("connection refused", skipped[0]["reason"])
+
+    def test_slow_host_is_skipped_quickly(self):
+        import threading
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def fetch(h):
+            if h == "slow":
+                release.wait(30)
+            return ("host-" + h, [{"name": h + "-proj"}])
+
+        started = time.monotonic()
+        rows, skipped = self.rows(fetch, ["slow", "fast"], timeout=0.2)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual([r["name"] for r in rows], ["demo", "fast-proj"])
+        self.assertEqual(skipped[0]["host"], "slow")
+        self.assertIn("no answer", skipped[0]["reason"])
+
+    def test_this_machine_under_another_label_is_left_out(self):
+        rows, _ = self.rows(lambda h: ("host-local", [{"name": "dup"}]), ["me.ts.net"])
+        self.assertEqual([r["name"] for r in rows], ["demo"])
+
+    def test_no_hosts_and_local_label(self):
+        rows, skipped = self.rows(lambda h: self.fail("asked " + h), ["local"])
+        self.assertEqual(([r["name"] for r in rows], skipped), (["demo"], []))
+        with mock_attr(rc, "rex_hosts", lambda *a: []):
+            rows, _ = self.rows(lambda h: self.fail("asked"), None)
+        self.assertEqual([r["host_name"] for r in rows], ["local"])
+
+    def test_without_local(self):
+        with mock_attr(rc, "local_host_id", lambda *a: None):
+            rows, _ = rc.all_host_rows("rex", hosts=["h"], include_local=False,
+                                       fetch=lambda h: ("x", [{"name": "p"}]))
+        self.assertEqual([r["label"] for r in rows], ["p \u00b7 h"])
+
+
+class HostProjectsTest(unittest.TestCase):
+    def test_host_id_from_the_action_or_from_whoami(self):
+        asked = []
+        with mock_attr(rc, "host_action", lambda *a, **k: lua_table_json([{"name": "p"}])), \
+                mock_attr(rc, "server_host_id", lambda b, h=None, t=None: asked.append(h)):
+            self.assertEqual(rc.host_projects("rex", "pro")[0], "host-remote")
+        self.assertEqual(asked, [])
+        old = {"projects": "[]"}  # an older rex_crew.lua: no host_id
+        with mock_attr(rc, "host_action", lambda *a, **k: old), \
+                mock_attr(rc, "server_host_id", lambda b, h=None, t=None: "id-of-" + h):
+            self.assertEqual(rc.host_projects("rex", "pro"), ("id-of-pro", []))
+
+    def test_server_host_id(self):
+        seen = []
+
+        def fake(rex_bin, argv, timeout):
+            seen.append(argv)
+            return 0, json.dumps({"host_id": "abc"}), ""
+
+        with mock_attr(rc, "run_rex", fake):
+            self.assertEqual(rc.server_host_id("rex", "pro", 2), "abc")
+            self.assertEqual(rc.server_host_id("rex", None, 2), "abc")
+        self.assertEqual(seen[0][:2], ["-S", "pro"])
+        self.assertEqual(seen[1][0], "--timeout")
+        with mock_attr(rc, "run_rex", lambda *a: (1, "", "down")):
+            self.assertIsNone(rc.server_host_id("rex", "pro"))
+
+
+@unittest.skipUnless(rex_cli_path(), "no Rex CLI found")
+class RexServerTest(unittest.TestCase):
+    """rex_crew.lua's actions in a throwaway Rex server, called as another host."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.rex = rex_cli_path()
+        cls.tmp = tempfile.mkdtemp(prefix="rcs-")
+        cls.home = os.path.join(cls.tmp, "home")
+        cls.sock = os.path.join(cls.tmp, "r.sock")
+        cls.addr = "unix://" + cls.sock
+        init = os.path.join(cls.tmp, "init.lua")
+        with open(init, "w") as f:
+            f.write("\n".join(rc.rex_loader_lines(rc.rex_lua_dir(), sys.executable, cls.rex))
+                    + "\n")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("REX_")}
+        env.update(REX_CREW_HOME=cls.home, REX_SERVER=cls.addr)
+        cls.log = open(os.path.join(cls.tmp, "server.log"), "w")
+        cls.proc = subprocess.Popen(
+            [cls.rex, "server", "run", "--listen", cls.addr, "--config", init,
+             "--state-dir", os.path.join(cls.tmp, "state"), "--restore=false",
+             "--log-level", "warn"], env=env, stdout=cls.log, stderr=cls.log,
+            stdin=subprocess.DEVNULL)
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            if rc.server_host_id(cls.rex, cls.addr, 2):
+                return
+            time.sleep(0.2)
+        cls.tearDownClass()
+        raise unittest.SkipTest("the throwaway Rex server didn't start")
+
+    @classmethod
+    def tearDownClass(cls):
+        subprocess.run([cls.rex, "-S", cls.addr, "--autostart=false", "server", "stop"],
+                       capture_output=True, timeout=20)
+        try:
+            cls.proc.wait(10)
+        except subprocess.TimeoutExpired:
+            cls.proc.kill()
+        cls.log.close()
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_crew_projects_reports_the_servers_host_id(self):
+        host_id, rows = rc.host_projects(self.rex, self.addr, timeout=10)
+        self.assertEqual(rows, [])
+        self.assertTrue(host_id)
+        self.assertEqual(host_id, rc.server_host_id(self.rex, self.addr))
+        # The answer as it comes back, before any fallback to whoami.
+        raw = rc.host_action(self.rex, self.addr, "crew_projects", timeout=10)
+        self.assertEqual(raw.get("host_id"), host_id)
+
+    def test_a_host_answering_as_this_machine_is_skipped(self):
+        me = rc.server_host_id(self.rex, self.addr)
+        with mock_attr(rc, "local_host_id", lambda *a: me), \
+                mock_attr(rc, "local_project_rows", lambda: []):
+            rows, skipped = rc.all_host_rows(self.rex, hosts=[self.addr], timeout=10)
+        self.assertEqual(rows, [])
+        self.assertIn("answered as this machine", skipped[0]["reason"])
+
+    def test_open_refuses_this_machine(self):
+        me = rc.server_host_id(self.rex, self.addr)
+        with mock_attr(rc, "local_host_id", lambda *a: me):
+            real = rc.server_host_id
+            fake = lambda b, h=None, t=rc.HOST_TIMEOUT: me if h is None else real(b, h, t)
+            with mock_attr(rc, "server_host_id", fake), self.assertRaises(rc.CrewError) as e:
+                rc.check_not_this_machine(self.rex, self.addr, 10)
+        self.assertIn("answered as this machine", str(e.exception))
+        rc.check_not_this_machine(self.rex, self.addr, 10)  # a different server is fine
+
+
+class ProjectsCommandTest(TempHomeCase):
+    def run_cli(self, argv, rows=None, skipped=()):
+        seen = {}
+
+        def fake(rex_bin, hosts=None, timeout=None, fetch=None, include_local=True):
+            seen.update(hosts=hosts, timeout=timeout, include_local=include_local)
+            return list(rows or []), list(skipped)
+
+        out, err = io.StringIO(), io.StringIO()
+        with mock_attr(rc, "all_host_rows", fake), mock_attr(rc, "find_rex", lambda: "rex"), \
+                mock_attr(rc, "rex_hosts", lambda *a: ["pro", "air"]), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = rc.main(argv)
+        return code, out.getvalue(), err.getvalue(), seen
+
+    def test_all_hosts_json(self):
+        rows = [rc.label_row({"name": "p", "root": "/r", "config": True, "crew": ["a"]}, "h.x")]
+        code, out, err, seen = self.run_cli(
+            ["projects", "--all-hosts", "--json", "--timeout", "1.5"], rows,
+            [{"host": "d", "reason": "d: down"}])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)[0]["label"], "p \u00b7 h")
+        self.assertIn("skipped d: down", err)
+        self.assertEqual(seen, {"hosts": ["pro", "air"], "timeout": 1.5, "include_local": True})
+
+    def test_all_hosts_and_named_hosts_merge(self):
+        _, _, _, seen = self.run_cli(["projects", "--all-hosts", "--host", "air",
+                                      "--host", "extra"])
+        self.assertEqual(seen["hosts"], ["pro", "air", "extra"])
+        self.assertTrue(seen["include_local"])
+
+    def test_timeout_must_be_positive_and_finite(self):
+        for bad in ("0", "-1", "inf", "nan", "soon"):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit):
+                rc.build_parser().parse_args(["projects", "--timeout", bad])
+            self.assertIn("--timeout", err.getvalue(), bad)
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                rc.build_parser().parse_args(["open", "--host", "h", "p", "--timeout", bad])
+        self.assertEqual(rc.build_parser().parse_args(["projects", "--timeout", "0.5"]).timeout,
+                         0.5)
+
+    def test_host_option(self):
+        _, out, _, seen = self.run_cli(["projects", "--host", "a", "--host", "b"])
+        self.assertEqual(seen["hosts"], ["a", "b"])
+        self.assertFalse(seen["include_local"])
+        self.assertIn("no projects yet", out)
+        _, _, _, seen = self.run_cli(["projects", "--host", "local", "--host", "b"])
+        self.assertTrue(seen["include_local"])
+
+    def test_plain_projects_unchanged(self):
+        code, out, _, seen = self.run_cli(["projects", "--json"])
+        self.assertEqual((code, json.loads(out), seen), (0, [], {}))
+
+
+class AppSwitchTest(unittest.TestCase):
+    AIR = {"client_id": "client:air-local", "connection_state": "connected",
+           "info": {"kind": "app", "label": "Air"}, "session_ids": ["session:mine"]}
+    OTHER = {"client_id": "client:other", "connection_state": "connected",
+             "info": {"kind": "app", "label": "Studio"}, "session_ids": ["session:x"]}
+    CLI = {"client_id": "client:cli", "info": {"kind": "cli"}}
+
+    def test_app_clients(self):
+        self.assertEqual(rc.app_clients({"clients": [self.AIR, self.CLI]}), [self.AIR])
+        gone = dict(self.AIR, connection_state="disconnected")
+        self.assertEqual(rc.app_clients({"clients": [gone]}), [])
+
+    def test_pick_local_app(self):
+        apps = [self.AIR, self.OTHER]
+        self.assertIs(rc.pick_local_app(apps, "session:mine"), self.AIR)
+        self.assertIsNone(rc.pick_local_app(apps, None))
+        self.assertIs(rc.pick_local_app([self.OTHER], None), self.OTHER)
+        self.assertIs(rc.pick_local_app(apps, None, "Studio"), self.OTHER)
+        self.assertIs(rc.pick_local_app(apps, None, "air-local"), self.AIR)
+        self.assertIsNone(rc.pick_local_app(apps, None, "nope"))
+        # A suffix two apps share picks neither; a short one picks nothing.
+        twin = dict(self.OTHER, client_id="client:bob-local")
+        self.assertIsNone(rc.pick_local_app([self.AIR, twin], None, "-local"))
+        self.assertIs(rc.pick_local_app([self.AIR, twin], None, "air-local"), self.AIR)
+        self.assertIsNone(rc.pick_local_app(apps, None, "cal"))
+        # Exact ID or label wins over a suffix, and a shared label picks nothing.
+        self.assertIs(rc.pick_local_app(apps, None, "client:other"), self.OTHER)
+        same_label = dict(self.OTHER, info={"kind": "app", "label": "Air"})
+        self.assertIsNone(rc.pick_local_app([self.AIR, same_label], None, "Air"))
+
+    def test_same_app_on_host(self):
+        remote_air = dict(self.AIR, client_id="client:air-remote")
+        self.assertIs(rc.same_app_on_host([self.OTHER, remote_air], self.AIR), remote_air)
+        self.assertIsNone(rc.same_app_on_host([self.OTHER], self.AIR))
+
+    def switch(self, answers, client=None):
+        calls = []
+
+        def fake(rex_bin, argv, timeout):
+            calls.append(argv)
+            for match, answer in answers:
+                if all(m in argv for m in match):
+                    return answer
+            raise AssertionError("unexpected rex %s" % argv)
+
+        env = dict(os.environ)
+        env.pop("REX_BLOCK", None)
+        with mock_attr(rc, "run_rex", fake), mock_env(env):
+            return rc.switch_app("rex", "pro", "session:r", "window:r", client), calls
+
+    def ls(self, *clients):
+        return (0, json.dumps({"clients": list(clients)}), "")
+
+    def test_local_server_switches(self):
+        note, calls = self.switch([
+            (["-S", "client"], self.ls()),
+            (["client", "ls"], self.ls(self.AIR, self.CLI)),
+            (["session.select"], (0, "", "")),
+        ])
+        self.assertIsNone(note)
+        select = calls[-1]
+        self.assertEqual(select[:2], ["-C", "client:air-local"])
+        self.assertEqual(json.loads(select[select.index("--args") + 1]),
+                         {"session_id": "session:r", "window_id": "window:r"})
+
+    def test_falls_back_to_the_apps_connection_on_the_host(self):
+        remote_air = dict(self.AIR, client_id="client:air-remote")
+        note, calls = self.switch([
+            (["-S", "pro", "client", "ls"], self.ls(remote_air)),
+            (["client", "ls"], self.ls(self.AIR)),
+            (["-S", "pro", "-C", "client:air-remote"], (0, "", "")),
+            (["-C", "client:air-local"], (1, "", "remote control is off")),
+        ])
+        self.assertIsNone(note)
+        self.assertEqual(calls[-1][:4], ["-S", "pro", "-C", "client:air-remote"])
+
+    def test_reports_why_it_did_not_switch(self):
+        note, _ = self.switch([
+            (["-S", "pro", "client", "ls"], self.ls()),
+            (["client", "ls"], self.ls(self.AIR)),
+            (["session.select"], (1, "", "Error: Remote Control is off")),
+        ])
+        self.assertIn("Remote Control", note)
+        note, _ = self.switch([(["client", "ls"], self.ls(self.AIR, self.OTHER))])
+        self.assertIn("--client", note)
+        note, _ = self.switch([(["client", "ls"], self.ls())])
+        self.assertIn("no Rex app", note)
+        note, _ = self.switch([(["client", "ls"], self.ls(self.AIR))], client="zzz")
+        self.assertIn("zzz", note)
+
+
+class OpenRemoteTest(TempHomeCase):
+    def run_cli(self, argv, result=None, note=None, there="id-there"):
+        calls = {}
+
+        def action(rex_bin, host, name, args=None, timeout=None):
+            calls["action"] = (host, name, args, timeout)
+            return result
+
+        def switch(rex_bin, host, sid, wid, client=None):
+            calls["switch"] = (host, sid, wid, client)
+            return note
+
+        def host_id(rex_bin, host=None, timeout=None):
+            calls.setdefault("host_ids", []).append(host)
+            return "id-here" if host is None else (there or None)
+
+        out, err = io.StringIO(), io.StringIO()
+        with mock_attr(rc, "host_action", action), mock_attr(rc, "switch_app", switch), \
+                mock_attr(rc, "find_rex", lambda: "rex"), \
+                mock_attr(rc, "server_host_id", host_id), \
+                mock_attr(rc, "run_rex", lambda *a: (1, "", "Error: no such host")), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = rc.main(argv)
+        return code, out.getvalue(), err.getvalue(), calls
+
+    RESULT = {"project": "p", "session_id": "session:r", "window_id": "window:r",
+              "created_window": False, "added": {}, "started": {}}
+
+    def test_opens_and_switches(self):
+        code, out, err, calls = self.run_cli(["open", "--host", "pro", "p", "--json"],
+                                             self.RESULT)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(calls["action"][:3], ("pro", "crew_open", {"project": "p"}))
+        self.assertEqual(calls["action"][3], rc.OPEN_TIMEOUT)
+        self.assertEqual(calls["switch"], ("pro", "session:r", "window:r", None))
+        data = json.loads(out)
+        self.assertEqual((data["host"], data["switched"]), ("pro", True))
+        # Empty Lua tables ({}) come out as lists, like a local open.
+        self.assertEqual((data["added"], data["moved"], data["started"]), ([], [], []))
+
+    def test_refuses_a_host_that_is_this_machine(self):
+        code, out, err, calls = self.run_cli(["open", "--host", "pro", "p"], self.RESULT,
+                                             there="id-here")
+        self.assertEqual(code, 1)
+        self.assertIn("answered as this machine", err)
+        self.assertNotIn("action", calls)  # nothing was opened anywhere
+        self.assertEqual(out, "")
+
+    def test_unreachable_host_is_an_error_before_opening(self):
+        code, _, err, calls = self.run_cli(["open", "--host", "pro", "p"], self.RESULT,
+                                           there=None)
+        self.assertEqual(code, 1)
+        self.assertIn("pro: no such host", err)
+        self.assertNotIn("action", calls)
+
+    def test_no_focus_and_timeout(self):
+        code, out, _, calls = self.run_cli(
+            ["open", "--host", "pro", "p", "--no-focus", "--timeout", "9"], self.RESULT)
+        self.assertEqual(code, 0)
+        self.assertNotIn("switch", calls)
+        self.assertEqual(calls["action"][3], 9.0)
+        self.assertIn("project p on pro: tab window:r", out)
+
+    def test_switch_failure_is_a_warning(self):
+        code, out, err, _ = self.run_cli(["open", "--host", "pro", "p", "--json"], self.RESULT,
+                                         note="needs Remote Control")
+        self.assertEqual(code, 0)
+        self.assertIn("needs Remote Control", err)
+        self.assertEqual(json.loads(out)["switch_error"], "needs Remote Control")
+
+    def test_errors(self):
+        code, _, err, _ = self.run_cli(["open", "--host", "pro"])
+        self.assertEqual(code, 1)
+        self.assertIn("name the project", err)
+        code, _, err, _ = self.run_cli(["open", "--host", "pro", "p", "--fresh"])
+        self.assertIn("--fresh", err)
+        code, _, err, _ = self.run_cli(["open", "--host", "pro", "p"], result={"x": 1})
+        self.assertIn("returned no tab", err)
+
+    def test_local_host_is_a_local_open(self):
+        args = rc.build_parser().parse_args(["open", "--host", "local", "p"])
+        self.assertTrue(rc.is_local_host(args.host))
+
+
 def rex_cli():
     """The Rex CLI that rex-crew would use, or None."""
     try:
@@ -1476,11 +2091,12 @@ class RexConfigCheckTest(unittest.TestCase):
         self.assertEqual(rules, [])
         self.assertEqual(report["diagnostics"], [])
 
-    def rexd(self):
+    def rexd(self, options="{}"):
         """What rexd's index does for the plugin, with this checkout as its folder."""
         return ('rexd = { plugin = { id = "ashon.rex-crew", version = %s, dir = %s, '
-                'options = {} } }\ndofile(%s)\n' % (
+                'options = %s } }\ndofile(%s)\n' % (
                     rc.lua_quote(rc.VERSION), rc.lua_quote(os.path.dirname(rc.rex_lua_dir())),
+                    options,
                     rc.lua_quote(os.path.join(rc.rex_lua_dir(), "config.lua"))))
 
     def crew_open_source(self, report):
@@ -1499,6 +2115,51 @@ class RexConfigCheckTest(unittest.TestCase):
             report, rules = self.check(body)
             self.assertEqual(rules, ["rexcrew_codex", "rexcrew_opencode"])
             self.assertEqual(report["diagnostics"], [])  # no "already defined" warning
+
+
+    def test_defines_list_action_and_binds_the_picker(self):
+        report, _ = self.check(self.loader(rc.rex_lua_dir()))
+        self.assertIn("crew_projects", [a["name"] for a in report["actions"]])
+        open_args = [a for a in report["actions"] if a["name"] == "crew_open"][0]["args"]
+        self.assertIn("host", json.dumps(open_args))
+        self.assertEqual(report["bindings"], 1)  # shift+cmd+o
+        self.assertEqual(report["diagnostics"], [])
+
+    def test_key_option(self):
+        for options, count in (('{ key = "none" }', 0), ('{ key = "" }', 0),
+                               ('{ key = "ctrl+shift+o" }', 1), ('{ hosts = "false" }', 1)):
+            report, _ = self.check(self.rexd(options))
+            self.assertEqual(report["bindings"], count, options)
+            self.assertEqual(report["diagnostics"], [], options)
+
+    def crew_open_description(self, report):
+        return [a for a in report["actions"] if a["name"] == "crew_open"][0].get(
+            "description") or ""
+
+    def test_leaves_a_key_the_user_bound_alone(self):
+        # The default key, written another way, already bound by the user.
+        user = 'rex.bind("Cmd+Option+O", "pane.split", { direction = "down" })\n'
+        report, _ = self.check(user + self.loader(rc.rex_lua_dir()))
+        self.assertEqual(report["bindings"], 1)  # only the user's
+        self.assertIn("already bound to pane.split", self.crew_open_description(report))
+        # A sequence that starts with the key counts too.
+        report, _ = self.check('rex.bind("alt+cmd+o>x", "pane.zoom")\n'
+                               + self.loader(rc.rex_lua_dir()))
+        self.assertEqual(report["bindings"], 1)
+        # The user's shift+cmd+o (the old default) leaves the new default free.
+        report, _ = self.check('rex.bind("shift+cmd+o", "pane.split", { direction = "down" })\n'
+                               + self.loader(rc.rex_lua_dir()))
+        self.assertEqual(report["bindings"], 2)
+        self.assertNotIn("already bound", self.crew_open_description(report))
+
+    def test_default_key_is_free_in_the_users_init_lua(self):
+        path = os.path.expanduser("~/.config/rex/init.lua")
+        if not os.path.isfile(path):
+            self.skipTest("no ~/.config/rex/init.lua")
+        with open(path) as f:
+            keys = re.findall(r'rex\.bind\("([^"]+)"', f.read())
+        norm = lambda k: "+".join(sorted(k.lower().replace("option", "alt").split("+")))
+        self.assertNotIn(norm("alt+cmd+o"), [norm(k) for k in keys])
 
 
 STUB_CLAUDE = r"""#!%s

@@ -45,7 +45,7 @@ run, and the exit status is 1.
 | `--bin` | Links `rex-crew` into `~/.local/bin` (set `REX_CREW_BIN_DIR` to change it) |
 | `--skills` | Links the skills into `~/.agents/skills`, where Codex and OpenCode find them |
 | `--claude` | Adds this folder as a Claude Code plugin marketplace and installs `rex-crew@rex-crew` |
-| `--rex` | Adds the **Crew: Open Project…** palette action and session resume rules to Rex's `init.lua` |
+| `--rex` | Adds the **Crew: Open Project…** palette action (alt+cmd+o) and session resume rules to Rex's `init.lua` |
 | `--uninstall` | Removes all of the above. Project `.rex-crew/` folders are kept |
 
 To update:
@@ -112,8 +112,8 @@ Using rex-crew:
   to `.git/info/exclude` when nothing ignores it yet. `rex-crew statusline
   --remove` takes the `statusLine` out.
 - A small relay process runs in the background for each project (`rex-crew
-  relay`), started by `up`, `open`, `send` and `status`. It exits once the
-  project's tab is gone.
+  relay`), started by `up`, `open`, `send` and `status`. It stops by itself
+  about a minute after the project's tab is closed.
 - Agents start in auto permission mode: Claude Code with `--permission-mode
   auto`, Codex with `--approve-for-me` and network access in its workspace
   sandbox (`-c sandbox_workspace_write.network_access=true`), OpenCode with
@@ -172,11 +172,60 @@ its role, the other members, and how to report back.
 Rex restores tabs and panes, and resumes agents that it knows how to resume.
 To get a project's tab in shape, or rebuild it if it is gone:
 
-- Rex command palette: **Crew: Open Project…**, then pick the project, or
+- Rex command palette: **Crew: Open Project…** (alt+cmd+o, Option-Cmd-O), then
+  pick the project, or
 - a terminal: `rex-crew open myapp` (`rex-crew projects` lists them).
 
 Panes that are missing are created, agents that aren't running are started
 again with their previous session, and the tab is brought to the front.
+
+### Projects on other hosts
+
+The picker also lists the projects of every host in `rex hosts`, each labeled
+`name · host`, this machine's first. Picking one opens it on that host and
+switches this Rex app to its tab. From a terminal:
+
+```sh
+rex-crew projects --all-hosts        # this machine, then every host in `rex hosts`
+rex-crew projects --host mini        # one host; repeatable, `local` is this machine
+rex-crew projects --all-hosts --host mini   # `rex hosts` plus mini
+rex-crew open --host mini myapp      # open it there and switch this app to it
+```
+
+- `projects`: `--timeout` is the wait for each host in seconds (default 3; a
+  positive number, as for `open`). With a host
+  option, `--json` rows also carry `host` (null for this machine), `host_name`
+  (a short name, `local` here) and `label` (`"name · host_name"`); each host's
+  projects come most recently used first. Hosts that don't answer are skipped
+  with a line on stderr, and so is a host that answers as this machine (Rex
+  can fall back to the local server when an address doesn't answer). Plain
+  `projects --json` is unchanged.
+- `open --host HOST NAME` takes `--timeout` (default 60s), `--client` (the Rex
+  app to switch, when several are connected), `--no-focus` (don't switch) and
+  `--json`. `--fresh` and `--session` aren't allowed with it: run `rex-crew
+  open` on that host instead. It refuses a host that doesn't answer or turns
+  out to be this machine, and opens nothing.
+- Switching the app from the CLI needs Remote Control turned on in Rex. Without
+  it the project still opens; `open` prints a warning and exits 0.
+
+A remote host shows up only when it has `rex-crew` installed and its Rex loads
+the current `rex_crew.lua` (`install.sh --rex` or rexd there). Other machines
+call its **Crew: List Projects** action (`crew_projects`); a host without it is
+skipped ("no crew_projects action"). After updating rex-crew, reload the Rex
+config on both machines (`rex config reload`).
+
+Options of `setup()` in Rex's config:
+
+- `key`: the picker's shortcut, default `"alt+cmd+o"`. `false`, `""`,
+  `"none"` or `"off"` binds no key. A key your config already bound earlier
+  is left alone, and the action's description in the palette says so; pass
+  another `key` (or `"none"`).
+- `hosts`: `false` lists only this machine's projects in the picker.
+
+With `install.sh --rex`, add them to the managed `setup{ … }` line in
+`init.lua`; running `--rex` again keeps them (string, boolean and number
+values). With rexd: `rexd set ashon.rex-crew
+key=none hosts=false`.
 
 ## Working with the crew
 
@@ -196,7 +245,7 @@ The commands:
 | `rex-crew peek NAME` | The end of a member's pane |
 | `rex-crew log` | Messages so far; `--pending` for ones not delivered yet |
 | `rex-crew restart NAME` | Restarts a member's agent (`--fresh` for a new session) |
-| `rex-crew down` | Closes the crew panes; the leader stays |
+| `rex-crew down` | Closes the crew panes (or just `NAME …`); the leader and the relay keep running |
 | `rex-crew add` / `remove` | Changes the crew; run `up` or `open` afterwards |
 
 Messages arrive as `[from NAME] …` in the receiver's prompt, with a line that
@@ -224,7 +273,12 @@ form. `rex-crew statusline` prints the line for the pane it runs in.
   leader you started yourself (`up` adds it and keeps it out of git;
   `rex-crew statusline --remove` takes it out). Your own status line keeps
   showing below the crew line. It runs in the background and its last output
-  is reused, so a slow one doesn't hold up the display.
+  is reused, so a slow one doesn't hold up the display. The same `--settings`
+  turns prompt suggestions off in crew members' panes
+  (`"promptSuggestionEnabled": false`), since nobody reads them there; the
+  leader keeps them. It comes from the preset's `{claude_settings}`
+  placeholder, so an `agents.claude` override keeps it unless it replaces
+  `statusline` without that placeholder.
 - **OpenCode** loads the TUI plugin in `rex/opencode/` through
   `OPENCODE_CLI_CONFIG_CONTENT` in the pane's environment.
 - **Codex** only shows its built-in items, so rex-crew names the session
@@ -278,7 +332,8 @@ by the `.gitignore` that `init` writes.
 | `shell` | nothing, a plain terminal | – |
 
 The fields of a preset: `start` and `resume` (argv; `{project}`, `{name}`,
-`{session}` are filled in), `resume_last`, `prompt` (`positional`, a flag
+`{session}` are filled in, and `{claude_settings}` with the `--settings` JSON
+of a Claude Code pane), `resume_last`, `prompt` (`positional`, a flag
 such as `--prompt`, or `none`), `session` (`reported`, `assigned`, `codex`,
 `none`), `statusline` (extra argv that shows the crew status line), `env`
 (the pane's environment, filled in like argv), `rename` (a command typed into
@@ -304,7 +359,7 @@ between pasting and pressing Enter).
   project, which the sandbox can write, and a small relay process outside the
   sandbox delivers it. The relay accepts only messages from configured members
   to agent panes, so a sandboxed agent can't use it to run commands in a shell.
-  `up`, `open` and `status` start the relay; it exits after the tab is gone.
+  `up`, `open` and `status` start the relay; it stops about a minute after the tab is gone.
 - **Restarts.** Rex resumes Claude Code through its program resume protocol.
   For OpenCode and Codex, the Rex part (`install.sh --rex` or rexd) adds resume
   rules that recognize the commands rex-crew starts. `open` fills any gaps.
@@ -322,6 +377,9 @@ between pasting and pressing Enter).
   `-p PROJECT_ROOT` and `--from NAME`.
 - If your agents run in a sandbox, keep the `rex-crew` script where the
   sandbox can read it, or the agents can't run it.
+- The **Crew: Open Project…** picker waits for every host in `rex hosts`, up
+  to 3 seconds each (in parallel), so a slow or unreachable host can delay it
+  by a few seconds. `setup{ hosts = false }` turns that off.
 - Codex asks once per new session whether to trust hooks that are new or
   changed in your Codex config, until you review them in Codex (`/hooks`).
   Answer it in the pane; rex-crew holds messages until Codex is ready.
