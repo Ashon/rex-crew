@@ -4,20 +4,29 @@ Run from the repository root:
 
     python3 -m unittest discover -s tests -v
 
-Only the standard library is used and no external command (rex, claude,
-opencode, ...) is invoked: state lives in a throwaway REX_CREW_HOME and Rex
-is replaced by fakes wherever a pane would be touched.
+Only the standard library is used. State lives in a throwaway REX_CREW_HOME
+and Rex is replaced by fakes wherever a pane would be touched. Two classes
+run outside commands: RexConfigCheckTest runs `rex config check` (it loads a
+file and changes nothing; skipped when no Rex CLI is found), and InstallShTest
+runs install.sh in a temporary HOME with stand-ins for `claude` and `rex`.
 """
 
+import argparse
+import contextlib
 import datetime
 import importlib.machinery
 import importlib.util
+import io
 import itertools
 import json
 import os
+import re
 import shlex
 import shutil
+import subprocess
+import sys
 import tempfile
+import types
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1089,6 +1098,603 @@ class CodexLaunchTest(TempHomeCase):
         self.project.slot("bob")["block_id"] = "b2"
         ok, _ = rc.try_deliver(fake, self.project, FakeWorld(["b2"]), "bob", "hi")
         self.assertTrue(ok)  # Claude Code needs no reported state
+
+
+class FakeRexCli(object):
+    """Stands in for rc.Rex in install-rex: records commands, runs nothing.
+
+    `config check` fails for what fail_checks names: "init" (init.lua, always),
+    "init-new" (init.lua once it has rex-crew lines) and "probe" (the temporary
+    file that loads the module on its own).
+    """
+
+    bin = "/Applications/Rex.app/Contents/MacOS/rex"
+
+    def __init__(self, init_path, fail_checks=()):
+        self.init_path = init_path
+        self.fail_checks = set(fail_checks)
+        self.calls = []
+        self.probes = []
+
+    def run(self, args, input_text=None, check=True):
+        self.calls.append(list(args))
+        code = 0
+        if args[:2] == ["config", "check"]:
+            path = args[2]
+            if path == self.init_path:
+                with open(path) as f:
+                    ours = rc.LUA_MARKER in f.read()
+                failing = "init" in self.fail_checks or ("init-new" in self.fail_checks and ours)
+                code = 1 if failing else 0
+            else:
+                with open(path) as f:
+                    self.probes.append(f.read())
+                code = 1 if "probe" in self.fail_checks else 0
+        return types.SimpleNamespace(returncode=code, stdout="", stderr="")
+
+    def reloads(self):
+        return [c for c in self.calls if c[:2] == ["config", "reload"]]
+
+
+OLD_MODULE = (
+    "-- rex-crew integration for Rex.\n"
+    "--\n"
+    "-- `rex-crew install-rex` copies this file to Rex's config directory as\n"
+    "-- rex_crew.lua, fills in the paths below, and loads it from init.lua.\n"
+    "local PYTHON = \"/usr/bin/python3\"\n"
+    "local CLI = \"/old/rex-crew/bin/rex-crew\"\n"
+)
+USER_INIT = '-- my keys\nrex.bind("cmd+d", "pane.split", { direction = "right" })\n'
+LOADER_LINES = len(rc.rex_loader_lines("/x/rex", "python3", "rex"))
+
+
+class InstallRexTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="rex-crew-config-")
+        self.conf = os.path.join(self.tmp, "rex")
+        self.init = os.path.join(self.conf, "init.lua")
+        self._saved = {k: os.environ.get(k) for k in ("REX_CONFIG", "XDG_CONFIG_HOME")}
+        os.environ["REX_CONFIG"] = self.init
+        self._saved_rex = rc.Rex
+        self.fake = FakeRexCli(self.init)
+        rc.Rex = lambda: self.fake
+
+    def tearDown(self):
+        rc.Rex = self._saved_rex
+        for k, v in self._saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def write(self, path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+
+    def read(self, path):
+        with open(path) as f:
+            return f.read()
+
+    def install(self, uninstall=False, no_reload=False, skip_without_rex=False):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc.cmd_install_rex(argparse.Namespace(uninstall=uninstall, no_reload=no_reload,
+                                                  skip_without_rex=skip_without_rex))
+        return out.getvalue()
+
+    def managed(self, text):
+        return [ln for ln in text.splitlines() if rc.LUA_MARKER in ln]
+
+    def test_config_path_follows_rex(self):
+        self.assertEqual(rc.rex_config_path(), self.init)
+        del os.environ["REX_CONFIG"]
+        os.environ["XDG_CONFIG_HOME"] = self.tmp
+        self.assertEqual(rc.rex_config_path(), os.path.join(self.tmp, "rex", "init.lua"))
+
+    def test_install_appends_loader_lines(self):
+        self.write(self.init, USER_INIT)
+        self.install()
+        text = self.read(self.init)
+        self.assertTrue(text.startswith(USER_INIT))
+        lines = self.managed(text)
+        self.assertEqual(text[len(USER_INIT):], "\n".join(lines) + "\n")
+        lua_dir = os.path.join(ROOT, "rex")
+        self.assertEqual(rc.rex_lua_dir(), os.path.realpath(lua_dir))
+        self.assertIn(rc.lua_quote(rc.rex_lua_dir() + "/?.lua;"), text)
+        setup = rc.rex_setup_call(rc.sys.executable, self.fake.bin)
+        self.assertIn('python = %s' % rc.lua_quote(rc.sys.executable), setup)  # not resolved
+        self.assertIn("pcall(function() %s end)" % setup, text)
+        self.assertIn("package.path = path", text)  # put back after the require
+        self.assertEqual(self.read(self.init + ".rex-crew.bak"), USER_INIT)
+        # The module was checked on its own, without the pcall, then init.lua.
+        self.assertEqual(len(self.fake.probes), 1)
+        self.assertIn(setup, self.fake.probes[0])
+        self.assertNotIn("pcall", self.fake.probes[0])
+        self.assertIn(["config", "check", self.init], self.fake.calls)
+        self.assertEqual(self.fake.reloads(), [["config", "reload", "--autostart=false"]])
+
+    def test_install_creates_the_config(self):
+        out = self.install(no_reload=True)
+        self.assertEqual(len(self.managed(self.read(self.init))), LOADER_LINES)
+        self.assertFalse(os.path.exists(self.init + ".rex-crew.bak"))
+        self.assertEqual(self.fake.reloads(), [])
+        self.assertIn("now loads", out)
+
+    def test_reinstall_changes_nothing(self):
+        self.write(self.init, USER_INIT)
+        self.install()
+        first = self.read(self.init)
+        os.remove(self.init + ".rex-crew.bak")
+        out = self.install()
+        self.assertEqual(self.read(self.init), first)
+        self.assertFalse(os.path.exists(self.init + ".rex-crew.bak"))
+        self.assertEqual(len(self.fake.reloads()), 1)  # only the first install reloaded
+        self.assertIn("already loads", out)
+
+    def test_migrates_the_old_install(self):
+        old_line = 'pcall(require, "rex_crew") -- rex-crew: managed line\n'
+        self.write(self.init, USER_INIT + old_line)
+        old_module = os.path.join(self.conf, "rex_crew.lua")
+        self.write(old_module, OLD_MODULE)
+        self.install()
+        text = self.read(self.init)
+        self.assertFalse(os.path.exists(old_module))
+        self.assertNotIn(old_line, text)
+        self.assertTrue(text.startswith(USER_INIT))
+        self.assertEqual(len(self.managed(text)), LOADER_LINES)
+        self.assertEqual(self.read(self.init + ".rex-crew.bak"), USER_INIT + old_line)
+
+    def test_keeps_a_rex_crew_lua_that_is_not_ours(self):
+        mine = os.path.join(self.conf, "rex_crew.lua")
+        self.write(mine, "-- my own notes about rex-crew\n")
+        self.install()
+        self.assertEqual(self.read(mine), "-- my own notes about rex-crew\n")
+
+    def test_uninstall_leaves_init_as_it_was(self):
+        self.write(self.init, USER_INIT)
+        self.install()
+        self.install(uninstall=True)
+        self.assertEqual(self.read(self.init), USER_INIT)
+        out = self.install(uninstall=True)
+        self.assertEqual(self.read(self.init), USER_INIT)
+        self.assertIn("has no rex-crew lines", out)
+
+    def test_backup_keeps_the_first_version(self):
+        self.write(self.init, USER_INIT)
+        self.install()
+        self.install(uninstall=True)
+        self.write(self.init, USER_INIT + "-- edited later\n")
+        self.install()
+        self.assertEqual(self.read(self.init + ".rex-crew.bak"), USER_INIT)
+
+    def test_moved_checkout(self):
+        gone = os.path.join(self.tmp, "gone", "rex")
+        stale = USER_INIT + "\n".join(rc.rex_loader_lines(gone, None, "rex")) + "\n"
+        self.write(self.init, stale)
+        problem = rc.rex_loader_problem(self.init)
+        self.assertIn(os.path.join(gone, "rex_crew.lua"), problem)
+        self.assertIn("is gone", problem)
+        out = self.install()
+        self.assertIn("checkout that is gone", out)
+        self.assertIsNone(rc.rex_loader_problem(self.init))
+        self.assertNotIn(gone, self.read(self.init))
+
+    def test_loader_problem(self):
+        self.assertIsNone(rc.rex_loader_problem(self.init))  # no init.lua
+        self.write(self.init, USER_INIT)
+        self.assertIsNone(rc.rex_loader_problem(self.init))  # no rex-crew lines
+        old_line = 'pcall(require, "rex_crew") -- rex-crew: managed line\n'
+        self.write(self.init, USER_INIT + old_line)
+        self.assertIn("is gone", rc.rex_loader_problem(self.init))
+        self.write(os.path.join(self.conf, "rex_crew.lua"), OLD_MODULE)
+        self.assertIsNone(rc.rex_loader_problem(self.init))
+        self.install()
+        self.assertIsNone(rc.rex_loader_problem(self.init))
+
+    def test_uninstall_removes_the_old_install(self):
+        self.write(self.init, USER_INIT + 'pcall(require, "rex_crew") -- rex-crew: managed line\n')
+        old_module = os.path.join(self.conf, "rex_crew.lua")
+        self.write(old_module, OLD_MODULE)
+        self.install(uninstall=True)
+        self.assertEqual(self.read(self.init), USER_INIT)
+        self.assertFalse(os.path.exists(old_module))
+
+    def test_uninstall_works_without_rex(self):
+        self.write(self.init, USER_INIT)
+        self.install()
+
+        def no_rex():
+            raise rc.CrewError("the rex command was not found")
+        rc.Rex = no_rex
+        self.install(uninstall=True)
+        self.assertEqual(self.read(self.init), USER_INIT)
+
+    def test_without_rex(self):
+        self.write(self.init, USER_INIT)
+
+        def no_rex():
+            raise rc.CrewError("the rex command was not found")
+        rc.Rex = no_rex
+        with self.assertRaises(rc.CrewError):
+            self.install()
+        self.assertIn("skipped", self.install(skip_without_rex=True))
+        self.assertEqual(self.read(self.init), USER_INIT)
+
+    def test_existing_errors_change_nothing(self):
+        self.write(self.init, USER_INIT)
+        self.fake.fail_checks.add("init")
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(rc.CrewError) as cm:
+                self.install()
+        self.assertIn("already reports errors", str(cm.exception))
+        self.assertEqual(self.read(self.init), USER_INIT)
+        self.assertFalse(os.path.exists(self.init + ".rex-crew.bak"))
+        self.assertEqual(self.fake.probes, [])
+
+    def test_failed_check_puts_init_back(self):
+        self.write(self.init, USER_INIT)
+        self.fake.fail_checks.add("init-new")
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(rc.CrewError) as cm:
+                self.install()
+        self.assertIn("put back", str(cm.exception))
+        self.assertEqual(self.read(self.init), USER_INIT)
+        self.assertEqual(self.fake.reloads(), [])
+
+    def test_failed_check_of_a_new_config_removes_it(self):
+        self.fake.fail_checks.add("init-new")
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(rc.CrewError):
+                self.install()
+        self.assertFalse(os.path.exists(self.init))
+
+    def test_broken_module_changes_nothing(self):
+        self.write(self.init, USER_INIT)
+        self.fake.fail_checks.add("probe")
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(rc.CrewError):
+                self.install()
+        self.assertEqual(self.read(self.init), USER_INIT)
+        self.assertFalse(os.path.exists(self.init + ".rex-crew.bak"))
+        # Only the check of the file as it was, before the module's.
+        self.assertEqual(self.fake.calls.count(["config", "check", self.init]), 1)
+
+    def test_find_rex_never_starts_the_app(self):
+        saved = (os.environ.get("REX_BIN"), os.environ.get("PATH"), rc.os.access)
+        seen = []
+
+        def access(path, mode):
+            seen.append(path)
+            return False
+        try:
+            os.environ.pop("REX_BIN", None)
+            os.environ["PATH"] = ""
+            rc.os.access = access
+            with self.assertRaises(rc.CrewError):
+                rc.find_rex()
+        finally:
+            rc.os.access = saved[2]
+            for key, value in (("REX_BIN", saved[0]), ("PATH", saved[1])):
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+        self.assertIn("/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex",
+                      seen)
+        for path in seen:
+            self.assertFalse(path.lower().endswith("rex.app/contents/macos/rex"), path)
+
+    def test_lua_quote(self):
+        self.assertEqual(rc.lua_quote('a "b" \\c\nd'), '"a \\"b\\" \\\\c\\nd"')
+
+
+class VersionTest(unittest.TestCase):
+    def manifest(self):
+        with open(os.path.join(ROOT, "rex-plugin.toml")) as f:
+            return f.read()
+
+    def toml_string(self, text, key):
+        m = re.search(r'^%s\s*=\s*"([^"]*)"\s*$' % re.escape(key), text, re.M)
+        self.assertIsNotNone(m, "rex-plugin.toml has no %s" % key)
+        return m.group(1)
+
+    def test_versions_match(self):
+        for rel in (".claude-plugin/plugin.json", ".codex-plugin/plugin.json"):
+            with open(os.path.join(ROOT, rel)) as f:
+                self.assertEqual(json.load(f)["version"], rc.VERSION, rel)
+        self.assertEqual(self.toml_string(self.manifest(), "version"), rc.VERSION)
+
+    def test_rexd_manifest(self):
+        text = self.manifest()
+        self.assertRegex(self.toml_string(text, "id"), r"^[a-z0-9-]+(\.[a-z0-9-]+)+$")
+        config = self.toml_string(text, "config")
+        self.assertTrue(os.path.isfile(os.path.join(ROOT, config)), config)
+        with open(os.path.join(ROOT, config)) as f:
+            self.assertIn("/rex/rex_crew.lua", f.read())
+
+
+def rex_cli():
+    """The Rex CLI that rex-crew would use, or None."""
+    try:
+        found = rc.find_rex()
+    except rc.CrewError:
+        return None
+    found = shutil.which(found) or found
+    return found if os.access(found, os.X_OK) else None
+
+
+@unittest.skipUnless(rex_cli(), "no Rex CLI found")
+class RexConfigCheckTest(unittest.TestCase):
+    """The loader lines as Rex itself loads them, with `rex config check`."""
+
+    USER = 'rex.action{ name = "user_%s", title = "User %s", run = function() end }\n'
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="rex-crew-lua-")
+        self.rex = rex_cli()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def check(self, body):
+        path = os.path.join(self.tmp, "init.lua")
+        with open(path, "w") as f:
+            f.write(self.USER % ("before", "before") + body + self.USER % ("after", "after"))
+        p = subprocess.run([self.rex, "config", "check", "--json", "--autostart=false", path],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        report = json.loads(p.stdout)
+        actions = [a["name"] for a in report["actions"]]
+        rules = sorted(r["name"] for r in report["resume_rules"] if "rexcrew" in r["name"])
+        # The user's own lines load whatever happens to rex-crew's.
+        self.assertIn("user_before", actions)
+        self.assertIn("user_after", actions)
+        self.assertEqual(actions.count("crew_open"), 1, actions)
+        return report, rules
+
+    def loader(self, lua_dir):
+        return "\n".join(rc.rex_loader_lines(lua_dir, sys.executable, self.rex)) + "\n"
+
+    def test_loads_in_place(self):
+        report, rules = self.check(self.loader(rc.rex_lua_dir()))
+        self.assertEqual(rules, ["rexcrew_codex", "rexcrew_opencode"])
+        self.assertEqual(report["diagnostics"], [])
+
+    def test_moved_checkout(self):
+        report, rules = self.check(self.loader(os.path.join(self.tmp, "gone", "rex")))
+        self.assertEqual(rules, [])  # only the stand-in action, which reports the error
+        self.assertEqual(report["diagnostics"], [])
+
+    def test_broken_module(self):
+        broken = os.path.join(self.tmp, "broken", "rex")
+        os.makedirs(broken)
+        with open(os.path.join(broken, "rex_crew.lua"), "w") as f:
+            f.write('error("broken on purpose")\n')
+        report, rules = self.check(self.loader(broken))
+        self.assertEqual(rules, [])
+        self.assertEqual(report["diagnostics"], [])
+
+    def rexd(self):
+        """What rexd's index does for the plugin, with this checkout as its folder."""
+        return ('rexd = { plugin = { id = "ashon.rex-crew", version = %s, dir = %s, '
+                'options = {} } }\ndofile(%s)\n' % (
+                    rc.lua_quote(rc.VERSION), rc.lua_quote(os.path.dirname(rc.rex_lua_dir())),
+                    rc.lua_quote(os.path.join(rc.rex_lua_dir(), "config.lua"))))
+
+    def crew_open_source(self, report):
+        return [a["source"] for a in report["actions"] if a["name"] == "crew_open"][0]
+
+    def test_rexd_with_a_stale_init_lua_block(self):
+        # rexd loaded rex-crew; init.lua still loads a checkout that is gone.
+        report, rules = self.check(self.rexd() + self.loader(os.path.join(self.tmp, "gone", "rex")))
+        self.assertIn("rex_crew.lua", self.crew_open_source(report))  # not the stand-in
+        self.assertEqual(rules, ["rexcrew_codex", "rexcrew_opencode"])
+        self.assertEqual(report["diagnostics"], [])  # no "already defined"
+
+    def test_rexd_and_init_lua_both(self):
+        rexd = self.rexd()
+        for body in (rexd + self.loader(rc.rex_lua_dir()), self.loader(rc.rex_lua_dir()) + rexd):
+            report, rules = self.check(body)
+            self.assertEqual(rules, ["rexcrew_codex", "rexcrew_opencode"])
+            self.assertEqual(report["diagnostics"], [])  # no "already defined" warning
+
+
+STUB_CLAUDE = r"""#!%s
+# Stand-in for `claude plugin ...`: keeps marketplaces and plugins in a file.
+import json, os, sys
+home = os.environ["HOME"]
+path = os.path.join(home, "claude-state.json")
+try:
+    with open(path) as f:
+        state = json.load(f)
+except (OSError, ValueError):
+    state = {"marketplaces": {}, "plugins": []}
+args = sys.argv[1:]
+with open(os.path.join(home, "claude-calls.log"), "a") as f:
+    f.write(" ".join(args) + "\n")
+mk = state["marketplaces"]
+
+def done(code=0):
+    with open(path, "w") as f:
+        json.dump(state, f)
+    sys.exit(code)
+
+if args[:3] == ["plugin", "marketplace", "list"]:
+    print(json.dumps([{"name": n, "source": "directory", "path": p, "installLocation": p}
+                      for n, p in mk.items()]))
+    done()
+if args[:3] == ["plugin", "marketplace", "add"]:
+    if "rex-crew" in mk and os.environ.get("STUB_CLAUDE_OLD_ADD"):
+        sys.exit("marketplace rex-crew already exists")  # older Claude Code
+    mk["rex-crew"] = args[3]
+    done()
+if args[:3] == ["plugin", "marketplace", "update"]:
+    done(0 if args[3] in mk else 1)
+if args[:3] == ["plugin", "marketplace", "remove"]:
+    if args[3] not in mk:
+        done(1)
+    del mk[args[3]]
+    state["plugins"] = [p for p in state["plugins"] if not p.endswith("@" + args[3])]
+    done()
+if args[:2] == ["plugin", "install"]:
+    if os.environ.get("STUB_CLAUDE_INSTALL_FAIL") or args[2].split("@")[1] not in mk:
+        sys.exit("install failed")
+    if args[2] not in state["plugins"]:
+        state["plugins"].append(args[2])
+    done()
+if args[:2] == ["plugin", "uninstall"]:
+    if args[2] not in state["plugins"]:
+        done(1)
+    state["plugins"].remove(args[2])
+    done()
+sys.exit("unexpected: " + " ".join(args))
+"""
+
+STUB_REX = """#!/bin/sh
+# Stand-in for the rex CLI: every config check passes, nothing runs.
+echo "$*" >> "$HOME/rex-calls.log"
+exit 0
+"""
+
+
+class InstallShTest(unittest.TestCase):
+    """install.sh in a temporary HOME, with stand-ins for claude and rex."""
+
+    def setUp(self):
+        self.home = os.path.realpath(tempfile.mkdtemp(prefix="rex-crew-install-"))
+        self.root = os.path.realpath(ROOT)
+        stubs = os.path.join(self.home, "stubs")
+        os.makedirs(stubs)
+        for name, text in (("claude", STUB_CLAUDE % sys.executable), ("rex", STUB_REX)):
+            with open(os.path.join(stubs, name), "w") as f:
+                f.write(text)
+            os.chmod(os.path.join(stubs, name), 0o755)
+        self.init = os.path.join(self.home, ".config", "rex", "init.lua")
+        self.env = {
+            "HOME": self.home,
+            "PATH": stubs + ":/usr/bin:/bin:/usr/sbin:/sbin",
+            "REX_CONFIG": self.init,
+            "REX_CREW_HOME": os.path.join(self.home, "state"),
+            "TMPDIR": tempfile.gettempdir(),
+        }
+
+    def tearDown(self):
+        shutil.rmtree(self.home, ignore_errors=True)
+
+    def run_sh(self, *args, **env):
+        e = dict(self.env)
+        e.update(env)
+        return subprocess.run(["sh", os.path.join(self.root, "install.sh")] + list(args),
+                              env=e, cwd=self.home, capture_output=True, text=True,
+                              timeout=120)
+
+    def claude_state(self):
+        path = os.path.join(self.home, "claude-state.json")
+        if not os.path.exists(path):
+            return {"marketplaces": {}, "plugins": []}
+        with open(path) as f:
+            return json.load(f)
+
+    def set_claude_state(self, marketplaces, plugins):
+        with open(os.path.join(self.home, "claude-state.json"), "w") as f:
+            json.dump({"marketplaces": marketplaces, "plugins": plugins}, f)
+
+    def lines(self, name):
+        try:
+            with open(os.path.join(self.home, name)) as f:
+                return f.read().splitlines()
+        except FileNotFoundError:
+            return []
+
+    def read(self, path):
+        with open(path) as f:
+            return f.read()
+
+    def link(self, rel):
+        return os.readlink(os.path.join(self.home, rel))
+
+    def test_fresh_install_then_again(self):
+        p = self.run_sh()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.link(".local/bin/rex-crew"),
+                         os.path.join(self.root, "bin", "rex-crew"))
+        for skill in ("crew-setup", "crew-lead"):
+            self.assertEqual(self.link(".agents/skills/" + skill),
+                             os.path.join(self.root, "skills", skill))
+        self.assertEqual(self.claude_state(), {"marketplaces": {"rex-crew": self.root},
+                                               "plugins": ["rex-crew@rex-crew"]})
+        text = self.read(self.init)
+        self.assertIn(rc.lua_quote(os.path.join(self.root, "rex") + "/?.lua;"), text)
+        self.assertIn("config reload --autostart=false", self.lines("rex-calls.log"))
+
+        p = self.run_sh()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.read(self.init), text)
+        self.assertIn("already loads", p.stdout)
+        self.assertEqual(self.lines("rex-calls.log").count("config reload --autostart=false"), 1)
+        self.assertNotIn("plugin marketplace remove rex-crew", self.lines("claude-calls.log"))
+
+    def test_failed_step_keeps_going(self):
+        p = self.run_sh(STUB_CLAUDE_INSTALL_FAIL="1")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("claude plugin install rex-crew@rex-crew` failed", p.stderr)
+        self.assertIn(rc.LUA_MARKER, self.read(self.init))  # --rex still ran
+
+    def test_unwritable_bin_dir_keeps_going(self):
+        blocker = os.path.join(self.home, "not-a-dir")
+        with open(blocker, "w") as f:
+            f.write("")
+        p = self.run_sh("--bin", "--skills", REX_CREW_BIN_DIR=os.path.join(blocker, "bin"))
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("bin: could not link", p.stderr)
+        self.assertTrue(os.path.islink(os.path.join(self.home, ".agents/skills/crew-lead")))
+
+    def test_uninstall(self):
+        self.assertEqual(self.run_sh().returncode, 0)
+        other = os.path.join(self.home, "other-checkout", "skills", "crew-lead")
+        os.makedirs(other)
+        crew_lead = os.path.join(self.home, ".agents", "skills", "crew-lead")
+        os.remove(crew_lead)
+        os.symlink(other, crew_lead)
+        p = self.run_sh("--uninstall")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertFalse(os.path.lexists(os.path.join(self.home, ".local/bin/rex-crew")))
+        self.assertFalse(os.path.lexists(os.path.join(self.home, ".agents/skills/crew-setup")))
+        self.assertEqual(os.readlink(crew_lead), other)  # another checkout's link stays
+        self.assertIn("kept %s" % crew_lead, p.stdout)
+        self.assertEqual(self.claude_state(), {"marketplaces": {}, "plugins": []})
+        self.assertNotIn(rc.LUA_MARKER, self.read(self.init))
+
+    def test_uninstall_keeps_another_checkouts_plugin(self):
+        other = os.path.join(self.home, "other-checkout")
+        os.makedirs(other)
+        self.set_claude_state({"rex-crew": other}, ["rex-crew@rex-crew"])
+        p = self.run_sh("--uninstall")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.claude_state()["plugins"], ["rex-crew@rex-crew"])
+        self.assertIn("kept the Claude plugin", p.stdout)
+
+    def moved_clone(self, **env):
+        old = os.path.join(self.home, "old-clone")
+        os.makedirs(old)
+        self.set_claude_state({"rex-crew": old}, ["rex-crew@rex-crew"])
+        p = self.run_sh("--claude", **env)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("marketplace rex-crew moved from %s to %s" % (old, self.root), p.stdout)
+        self.assertEqual(self.claude_state(), {"marketplaces": {"rex-crew": self.root},
+                                               "plugins": ["rex-crew@rex-crew"]})
+        return self.lines("claude-calls.log")
+
+    def test_moved_clone_switches_the_marketplace(self):
+        calls = self.moved_clone()  # Claude Code that points the marketplace on add
+        self.assertNotIn("plugin marketplace remove rex-crew", calls)
+
+    def test_moved_clone_with_an_older_claude(self):
+        calls = self.moved_clone(STUB_CLAUDE_OLD_ADD="1")  # add fails while it exists
+        self.assertIn("plugin marketplace remove rex-crew", calls)
+        self.assertIn("plugin marketplace add %s" % self.root, calls)
 
 
 if __name__ == "__main__":

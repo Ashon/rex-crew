@@ -1,0 +1,13 @@
+# rexd manifest (https://github.com/tornikegomareli/rexd/blob/main/docs/plugins.md).
+# rexd installs only the Rex part: the "Crew: Open Project…" action and the
+# resume rules. The rex-crew command, the skills and the Claude Code plugin
+# come from install.sh --bin --skills --claude.
+id = "ashon.rex-crew"
+name = "rex-crew"
+version = "0.2.0"
+description = "Open rex-crew projects from the Rex command palette, and resume OpenCode and Codex crew members after Rex restarts."
+homepage = "https://github.com/Ashon/rex-crew"
+license = "MIT"
+rex_api = 31
+
+config = "rex/config.lua"

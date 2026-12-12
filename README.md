@@ -24,15 +24,21 @@ the same `rex-crew` command, so the config doesn't depend on which agent leads.
 
 ## Install
 
-Requirements: macOS with Rex, `python3` 3.8 or later (the one that ships with
-the Xcode command line tools is fine), and the agents you want to use.
+Requirements: macOS only, Rex 1.0.1 or later, `python3` 3.8 or later (the one
+that ships with the Xcode command line tools is fine), and the agents you want
+to use.
 
 ```sh
-git clone https://github.com/Ashon/rex-crew.git ~/git/rex-crew
-~/git/rex-crew/install.sh
+git clone https://github.com/Ashon/rex-crew.git ~/git/rex-crew && ~/git/rex-crew/install.sh
 ```
 
-With no options, `install.sh` does all of this:
+Keep the clone where it is: the command, the skills, the Claude Code plugin and
+Rex's `init.lua` all point into it. If you move it, run `install.sh` again from
+the new place.
+
+With no options, `install.sh` does all of this. Running it again is safe: it
+updates what is already there. A step that fails is reported, the others still
+run, and the exit status is 1.
 
 | Option | What it does |
 | --- | --- |
@@ -42,9 +48,14 @@ With no options, `install.sh` does all of this:
 | `--rex` | Adds the **Crew: Open Project…** palette action and session resume rules to Rex's `init.lua` |
 | `--uninstall` | Removes all of the above. Project `.rex-crew/` folders are kept |
 
-`--rex` writes `~/.config/rex/rex_crew.lua` and adds one line to `init.lua`
-(a backup is saved as `init.lua.rex-crew.bak`). Run `rex-crew install-rex
---uninstall` to take it out again.
+To update:
+
+```sh
+git -C ~/git/rex-crew pull && ~/git/rex-crew/install.sh
+```
+
+Claude Code loads the plugin from the clone, so new skills reach it at the next
+session start (or `/reload-plugins`).
 
 In Claude Code you can also install just the plugin from the clone:
 `claude plugin marketplace add ~/git/rex-crew` and then
@@ -53,6 +64,83 @@ command, so run `install.sh --bin` too, or let the crew-setup skill do it.
 
 Codex can also install the plugin from this folder: it holds a Codex plugin
 (`.codex-plugin/plugin.json`) and a marketplace (`.agents/plugins/marketplace.json`).
+
+### What it changes on your machine
+
+`install.sh`:
+
+- `--bin`: a link `~/.local/bin/rex-crew` to `bin/rex-crew` in the clone.
+- `--skills`: links `~/.agents/skills/crew-setup` and `~/.agents/skills/crew-lead`
+  to `skills/` in the clone.
+- `--claude`: runs `claude plugin marketplace add` (or `marketplace update
+  rex-crew`) and `claude plugin install rex-crew@rex-crew`, which add the
+  marketplace and the plugin to your Claude Code plugin settings (user scope).
+  If a `rex-crew` marketplace already points at another folder, such as the
+  clone's old place, it is pointed at this clone (removed and added again if
+  need be).
+- `--rex`: runs `rex-crew install-rex`. It adds a block of lines, each marked
+  `-- rex-crew: managed line`, to the end of Rex's `init.lua` (`$REX_CONFIG`,
+  else `~/.config/rex/init.lua`). They load `rex/rex_crew.lua` from the clone
+  and pass it the paths of `python3` and `rex`. Before the first change the
+  file is saved as `init.lua.rex-crew.bak`; an existing backup is never
+  overwritten. It refuses to change an `init.lua` that `rex config check`
+  already finds errors in, checks the result and puts the file back if that
+  fails, and runs `rex config reload` when the file changed (not with
+  `--no-reload`). `rex` needn't be on PATH: rex-crew also looks for it in the
+  Rex app. An install by an older version (`~/.config/rex/rex_crew.lua` and
+  its line) is replaced.
+- `--uninstall`: removes the links, and the Claude Code plugin and
+  marketplace, only when they belong to this clone (a link pointing at another
+  checkout, or a marketplace from another folder that still exists, stays).
+  It also runs `rex-crew install-rex --uninstall`, which removes the
+  `init.lua` lines whichever checkout they load, and only those lines.
+
+If the clone moves or its `rex/` folder breaks, the rest of your `init.lua`
+still loads. Rex can't log from a config file, so the **Crew: Open Project…**
+entry stays in the palette and running it shows the error, and `rex-crew
+status` prints a warning. Run `install.sh` again from the clone's new place.
+
+Using rex-crew:
+
+- State lives in `~/.local/state/rex-crew` (`$REX_CREW_HOME` or
+  `$XDG_STATE_HOME` to change it): the project list, each project's panes and
+  sessions, the message log and the relay's log.
+- Each project gets `.rex-crew/`: `crew.json`, a `.gitignore`, `outbox/` for
+  queued messages, and `brief.md` if you write one.
+- When the leader or a member is Claude Code, `up` and `open` add a
+  `statusLine` to the project's `.claude/settings.local.json`, and add that file
+  to `.git/info/exclude` when nothing ignores it yet. `rex-crew statusline
+  --remove` takes the `statusLine` out.
+- A small relay process runs in the background for each project (`rex-crew
+  relay`), started by `up`, `open`, `send` and `status`. It exits once the
+  project's tab is gone.
+- Agents start in auto permission mode: Claude Code with `--permission-mode
+  auto`, Codex with `--approve-for-me` and network access in its workspace
+  sandbox (`-c sandbox_workspace_write.network_access=true`), OpenCode with
+  `--auto`. [Agent presets](#agent-presets) shows how to change them.
+
+### The Rex part with rexd
+
+[rexd](https://github.com/tornikegomareli/rexd) can install the Rex part
+instead of `install.sh --rex`, from `rex-plugin.toml`:
+
+```sh
+rexd install Ashon/rex-crew
+```
+
+That only sets up the **Crew: Open Project…** action and the resume rules. The
+`rex-crew` command, the skills and the Claude Code plugin still come from
+`install.sh`:
+
+```sh
+git clone https://github.com/Ashon/rex-crew.git ~/git/rex-crew && ~/git/rex-crew/install.sh --bin --skills --claude
+```
+
+rexd keeps its own copy of the repository and runs `bin/rex-crew` from there.
+To run the clone's instead, or to name the Python, set the plugin's options:
+`rexd set ashon.rex-crew cli=$HOME/git/rex-crew/bin/rex-crew python=/usr/bin/python3`.
+Use one of rexd and `--rex`. If both load it, the first one wins and the second
+does nothing.
 
 ## Quick start
 
@@ -218,8 +306,8 @@ between pasting and pressing Enter).
   to agent panes, so a sandboxed agent can't use it to run commands in a shell.
   `up`, `open` and `status` start the relay; it exits after the tab is gone.
 - **Restarts.** Rex resumes Claude Code through its program resume protocol.
-  For OpenCode and Codex, `install-rex` adds resume rules that recognize the
-  commands rex-crew starts. `open` fills any gaps.
+  For OpenCode and Codex, the Rex part (`install.sh --rex` or rexd) adds resume
+  rules that recognize the commands rex-crew starts. `open` fills any gaps.
 
 ## Notes and limits
 
@@ -242,6 +330,7 @@ between pasting and pressing Enter).
 
 ```sh
 python3 -m unittest discover -s tests -v
+shellcheck install.sh
 ```
 
 `bin/rex-crew` is a single Python file with no dependencies outside the

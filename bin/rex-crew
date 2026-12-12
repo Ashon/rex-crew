@@ -24,6 +24,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 VERSION = "0.2.0"
@@ -217,10 +218,14 @@ def find_rex():
     found = shutil.which("rex")
     if found:
         return found
+    # Not Rex.app/Contents/MacOS/rex: that is the app itself (MacOS/Rex on a
+    # case-insensitive disk), which starts the app instead of running a command.
+    app_cli = "Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
     candidates = [
         os.path.expanduser("~/Library/Application Support/com.superlogical.rex/RexServer/"
                            "Versions/Current/Rex Server.app/Contents/MacOS/rex"),
-        "/Applications/Rex.app/Contents/MacOS/rex",
+        os.path.join("/Applications", app_cli),
+        os.path.join(os.path.expanduser("~/Applications"), app_cli),
         "/usr/local/bin/rex",
         "/opt/homebrew/bin/rex",
         "/usr/bin/rex",
@@ -1935,7 +1940,10 @@ def cmd_status(args):
     rex = Rex()
     project = resolve_project(args.project)
     status = collect_status(rex, project)
+    problem = rex_loader_problem(rex_config_path())
     if args.json:
+        if problem:
+            status["warnings"] = [problem]
         print(json.dumps(status, indent=2, ensure_ascii=False))
         return
     tab = status["window_id"] or "not open (run `rex-crew open %s`)" % project.name
@@ -1950,6 +1958,8 @@ def cmd_status(args):
             detail = "[%d pending] %s" % (r["pending"], detail)
         print("%-12s %-9s %-8s %-9s %s" % (r["name"], r["agent"], r["pane"], state,
                                           short(detail, 70)))
+    if problem:
+        print("warning: " + problem)
 
 
 def cmd_send(args):
@@ -2265,70 +2275,218 @@ def cmd_config(args):
 # -- Rex integration (palette action and resume rules) -----------------------
 
 LUA_MARKER = "-- rex-crew: managed line"
+# Only the module that install-rex copied beside init.lua before 0.2.0 says this.
+OLD_LUA_MODULE_SIGN = "`rex-crew install-rex` copies this file to Rex's config directory"
 
 
-def rex_config_dir():
+def rex_config_path():
+    """The init.lua that Rex reads: $REX_CONFIG, else rex/init.lua in the config dir."""
     env = os.environ.get("REX_CONFIG")
     if env:
-        return os.path.dirname(env)
+        return env
     xdg = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
-    return os.path.join(xdg, "rex")
+    return os.path.join(xdg, "rex", "init.lua")
+
+
+def rex_lua_dir():
+    """This checkout's rex/ folder, which holds rex_crew.lua."""
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "rex")
 
 
 def lua_quote(text):
-    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+
+
+def rex_setup_call(python, rex_bin):
+    opts = []
+    if python:
+        opts.append("python = %s" % lua_quote(python))
+    opts.append("rex_bin = %s" % lua_quote(rex_bin))
+    return 'require("rex_crew").setup{ %s }' % ", ".join(opts)
+
+
+def lua_unquote(text):
+    return re.sub(r"\\(.)", lambda m: "\n" if m.group(1) == "n" else m.group(1), text)
+
+
+# The line of rex_loader_lines that names the folder rex_crew.lua is loaded from.
+LOADER_DIR_RE = re.compile(r'package\.path = "((?:[^"\\]|\\.)*)/\?\.lua;" \.\. path')
+
+
+def rex_loader_problem(init_path, text=None):
+    """Why init.lua's rex-crew lines load nothing, or None when they are fine or absent.
+
+    The lines run inside pcall, so a moved or deleted checkout doesn't break the
+    rest of the config; Rex only logs it. This finds that case from the file.
+    """
+    if text is None:
+        try:
+            with open(init_path) as f:
+                text = f.read()
+        except (OSError, UnicodeDecodeError):
+            return None
+    ours = [ln for ln in text.splitlines() if LUA_MARKER in ln]
+    if not ours:
+        return None
+    for line in ours:
+        m = LOADER_DIR_RE.search(line)
+        if m:
+            module = os.path.join(lua_unquote(m.group(1)), "rex_crew.lua")
+            break
+    else:  # the one line that versions before 0.2.0 wrote
+        module = os.path.join(os.path.dirname(init_path), "rex_crew.lua")
+    if os.path.isfile(module):
+        return None
+    return ("%s loads %s, which is gone, so Rex has no \"Crew: Open Project…\" action or "
+            "resume rules; run `install.sh --rex` (or `rex-crew install-rex`) from the "
+            "rex-crew checkout you use now" % (init_path, module))
+
+
+def rex_loader_lines(lua_dir, python, rex_bin):
+    """The init.lua lines that load rex_crew.lua from lua_dir, each with LUA_MARKER.
+
+    package.path points at lua_dir only while the module loads, so the other
+    files in rex/ never shadow the user's own modules. pcall keeps a moved or
+    broken checkout from stopping the rest of init.lua. rex.log does nothing in
+    a config file, so the error goes into a stand-in for the palette action:
+    running it says what went wrong instead of the action just being gone. The
+    stand-in is left out when another copy, such as rexd's, already set up.
+    """
+    body = [
+        "do",
+        "  local path = package.path",
+        "  package.path = %s .. path" % lua_quote(lua_dir + "/?.lua;"),
+        "  local ok, err = pcall(function() %s end)" % rex_setup_call(python, rex_bin),
+        "  package.path = path",
+        # Not when another copy (rexd's) already ran setup: that action works.
+        '  if not ok and not package.loaded["rex_crew.setup"] then',
+        '    rex.action{ name = "crew_open", title = "Crew: Open Project…", category = "Crew",',
+        '      args = { project = "string?" }, run = function()',
+        '        error("rex-crew did not load (" .. tostring(err):match("^[^\\n]*") .. '
+        '"); run install.sh --rex in your rex-crew checkout", 0)',
+        "      end }",
+        "  end",
+        "end",
+    ]
+    return ["%s %s" % (line, LUA_MARKER) for line in body]
+
+
+def check_rex_module(rex, lua_dir, python, rex_bin):
+    """Load rex_crew.lua in Rex's checker, without the pcall init.lua wraps it in."""
+    fd, probe = tempfile.mkstemp(prefix="rex-crew-check-", suffix=".lua")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write("package.path = %s .. package.path\n" % lua_quote(lua_dir + "/?.lua;"))
+            f.write(rex_setup_call(python, rex_bin) + "\n")
+        check = rex.run(["config", "check", probe], check=False)
+    finally:
+        os.remove(probe)
+    if check.returncode != 0:
+        print(check.stdout + check.stderr, file=sys.stderr)
+        raise CrewError("%s/rex_crew.lua has errors, so %s was not changed"
+                        % (lua_dir, rex_config_path()))
+
+
+def is_old_rex_module(path):
+    """True for the copy that install-rex wrote beside init.lua before 0.2.0."""
+    if os.path.islink(path) or not os.path.isfile(path):
+        return False
+    try:
+        with open(path) as f:
+            return OLD_LUA_MODULE_SIGN in f.read(2048)
+    except (OSError, UnicodeDecodeError):
+        return False
 
 
 def cmd_install_rex(args):
-    here = os.path.realpath(__file__)
-    template = os.path.join(os.path.dirname(os.path.dirname(here)), "rex", "rex_crew.lua")
-    conf_dir = rex_config_dir()
-    init_path = os.environ.get("REX_CONFIG") or os.path.join(conf_dir, "init.lua")
-    module_path = os.path.join(conf_dir, "rex_crew.lua")
-    require_line = 'pcall(require, "rex_crew") %s' % LUA_MARKER
+    init_path = rex_config_path()
+    old_module = os.path.join(os.path.dirname(init_path), "rex_crew.lua")
+    lua_dir = rex_lua_dir()
+    module = os.path.join(lua_dir, "rex_crew.lua")
     try:
         with open(init_path) as f:
             init_text = f.read()
     except FileNotFoundError:
-        init_text = ""
-    lines = [ln for ln in init_text.splitlines() if LUA_MARKER not in ln]
+        init_text = None
+    current = init_text or ""
+    stale = rex_loader_problem(init_path, current)
+    # Our lines, from this version or an older one, all carry the marker.
+    kept = "".join(ln for ln in current.splitlines(True) if LUA_MARKER not in ln)
+    try:
+        rex = Rex()
+    except CrewError:
+        if args.uninstall:
+            rex = None  # removing our lines needs no Rex
+        elif args.skip_without_rex:
+            print("rex: Rex isn't installed, skipped; install Rex, then run "
+                  "`rex-crew install-rex`")
+            return
+        else:
+            raise
     if args.uninstall:
-        if os.path.exists(module_path):
-            os.remove(module_path)
-        new_text = "\n".join(lines) + ("\n" if lines else "")
+        new_text = kept
     else:
-        with open(template) as f:
-            lua = f.read()
-        lua = lua.replace("__PYTHON__", lua_quote(os.path.realpath(sys.executable)))
-        lua = lua.replace("__REX_CREW_CLI__", lua_quote(here))
-        lua = lua.replace("__REX_BIN__", lua_quote(Rex().bin))
-        os.makedirs(conf_dir, exist_ok=True)
-        with open(module_path, "w") as f:
-            f.write(lua)
-        check = Rex().run(["config", "check", module_path], check=False)
+        if init_text is not None:
+            # Our own lines run inside pcall, so any error here is the user's.
+            check = rex.run(["config", "check", init_path], check=False)
+            if check.returncode != 0:
+                print(check.stdout + check.stderr, file=sys.stderr)
+                raise CrewError("rex config check already reports errors in %s, before any "
+                                "change; fix them and run install-rex again (nothing was "
+                                "changed)" % init_path)
+        python = sys.executable or None  # as is: a resolved path breaks on upgrades
+        check_rex_module(rex, lua_dir, python, rex.bin)
+        if kept and not kept.endswith("\n"):
+            kept += "\n"
+        new_text = kept + "\n".join(rex_loader_lines(lua_dir, python, rex.bin)) + "\n"
+
+    changed = new_text != current
+    backup = init_path + ".rex-crew.bak"
+    backed_up = False
+    if changed:
+        # Only the first change is backed up, so the backup stays the file as it
+        # was before rex-crew touched it.
+        if init_text and not os.path.exists(backup):
+            shutil.copyfile(init_path, backup)
+            backed_up = True
+        os.makedirs(os.path.dirname(os.path.abspath(init_path)), exist_ok=True)
+        with open(init_path, "w") as f:  # through a link, if init.lua is one
+            f.write(new_text)
+    if rex is not None and changed:
+        check = rex.run(["config", "check", init_path], check=False)
         if check.returncode != 0:
             print(check.stdout + check.stderr, file=sys.stderr)
-            raise CrewError("the generated %s has errors" % module_path)
-        lines.append(require_line)
-        new_text = "\n".join(lines) + "\n"
-    if new_text != init_text:
-        if init_text:
-            shutil.copyfile(init_path, init_path + ".rex-crew.bak")
-        with open(init_path, "w") as f:
-            f.write(new_text)
-    rex = Rex()
-    check = rex.run(["config", "check"], check=False)
-    if check.returncode != 0:
-        print(check.stdout + check.stderr, file=sys.stderr)
-        raise CrewError("rex config check failed; %s.rex-crew.bak holds the old init.lua"
-                        % init_path)
-    if not args.no_reload:
-        rex.run(["config", "reload"], check=False)
+            if not args.uninstall:
+                if init_text is None:
+                    os.remove(init_path)
+                else:
+                    with open(init_path, "w") as f:
+                        f.write(init_text)
+                raise CrewError("rex config check reports errors in %s with the rex-crew "
+                                "lines in it, so it was put back as it was" % init_path)
+            print("note: rex config check reports errors in %s" % init_path, file=sys.stderr)
+    if is_old_rex_module(old_module):
+        os.remove(old_module)
+        print("removed %s, the copy that older versions installed" % old_module)
+    reloaded = False
+    if rex is not None and changed and not args.no_reload:
+        reloaded = rex.run(["config", "reload", "--autostart=false"],
+                           check=False).returncode == 0
     if args.uninstall:
-        print("removed the rex-crew action and resume rules from %s" % init_path)
+        if changed:
+            print("removed the rex-crew lines from %s" % init_path)
+        else:
+            print("%s has no rex-crew lines" % init_path)
     else:
-        print("installed %s and loaded it from %s" % (module_path, init_path))
+        if stale:
+            print("note: %s loaded rex-crew from a checkout that is gone; it loads %s now"
+                  % (init_path, module))
+        print("%s %s %s" % (init_path, "now loads" if changed else "already loads", module))
         print("Rex palette: \"Crew: Open Project…\"  (CLI: rex do crew_open)")
+    if backed_up:
+        print("saved the old init.lua as %s" % backup)
+    if changed and rex is not None and not args.no_reload and not reloaded:
+        print("Rex isn't running here; it reads init.lua when it starts")
 
 
 def cmd_version(args):
@@ -2431,8 +2589,10 @@ def build_parser():
 
     sp = add("install-rex", cmd_install_rex,
              "add the \"Crew: Open Project…\" action and resume rules to Rex's init.lua")
-    sp.add_argument("--uninstall", action="store_true")
-    sp.add_argument("--no-reload", action="store_true")
+    sp.add_argument("--uninstall", action="store_true", help="remove the lines again")
+    sp.add_argument("--no-reload", action="store_true", help="don't ask Rex to reload init.lua")
+    sp.add_argument("--skip-without-rex", action="store_true",
+                    help="do nothing when Rex isn't installed (used by install.sh)")
 
     sp = add("relay", cmd_relay, "deliver queued messages in the background "
              "(started by up, open and status)")
