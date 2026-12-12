@@ -31,6 +31,13 @@ import types
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# Home crews live in REX_CREW_CONFIG_HOME: never the user's ~/.config/rex-crew.
+# TempHomeCase gives each test its own; this covers the rest of the run.
+import atexit
+_CONFIG_HOME = tempfile.mkdtemp(prefix="rex-crew-config-home-")
+os.environ["REX_CREW_CONFIG_HOME"] = _CONFIG_HOME
+atexit.register(shutil.rmtree, _CONFIG_HOME, True)
 _loader = importlib.machinery.SourceFileLoader("rex_crew", os.path.join(ROOT, "bin", "rex-crew"))
 _spec = importlib.util.spec_from_loader("rex_crew", _loader)
 rc = importlib.util.module_from_spec(_spec)
@@ -100,15 +107,22 @@ class TempHomeCase(unittest.TestCase):
 
     def setUp(self):
         self._saved_home = os.environ.get("REX_CREW_HOME")
+        self._saved_config_home = os.environ.get("REX_CREW_CONFIG_HOME")
         self.home = tempfile.mkdtemp(prefix="rex-crew-home-")
+        self.config_home = tempfile.mkdtemp(prefix="rex-crew-config-home-")
         os.environ["REX_CREW_HOME"] = self.home
+        os.environ["REX_CREW_CONFIG_HOME"] = self.config_home
+        rc._WARNED.clear()
 
     def tearDown(self):
-        if self._saved_home is None:
-            os.environ.pop("REX_CREW_HOME", None)
-        else:
-            os.environ["REX_CREW_HOME"] = self._saved_home
+        for var, saved in (("REX_CREW_HOME", self._saved_home),
+                           ("REX_CREW_CONFIG_HOME", self._saved_config_home)):
+            if saved is None:
+                os.environ.pop(var, None)
+            else:
+                os.environ[var] = saved
         shutil.rmtree(self.home, ignore_errors=True)
+        shutil.rmtree(self.config_home, ignore_errors=True)
 
     def make_project(self, config=None):
         """A Project in a temporary directory with the given (or sample) config."""
@@ -491,6 +505,618 @@ class ProjectTest(TempHomeCase):
         self.assertTrue(os.path.isfile(project.state_path))
         with open(project.state_path) as f:
             self.assertEqual(json.load(f)["crew"]["bob"]["block_id"], "B")
+
+
+# ---------------------------------------------------------------------------
+# Home crews: crew definitions in REX_CREW_CONFIG_HOME/crews/NAME
+
+
+class HomeCrewCase(TempHomeCase):
+    def setUp(self):
+        super().setUp()
+        self.base = os.path.realpath(tempfile.mkdtemp(prefix="rex-crew-ws-"))
+        self.addCleanup(shutil.rmtree, self.base, True)
+
+    def dir(self, *parts):
+        path = os.path.join(self.base, *parts)
+        os.makedirs(path, exist_ok=True)
+        return path
+
+    def home_crew(self, name, root, **extra):
+        cfg = copy_config()
+        cfg.pop("project")
+        cfg["root"] = root
+        cfg.update(extra)
+        path = rc.home_config_path(name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            json.dump(cfg, f)
+        return path
+
+    def repo_crew(self, root, name="repo"):
+        cfg = copy_config()
+        cfg["project"] = name
+        write_config(root, cfg)
+        return rc.repo_config_path(root)
+
+    def cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = rc.main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def in_dir(self, path):
+        saved = os.getcwd()
+        os.chdir(path)
+        self.addCleanup(os.chdir, saved)
+
+
+class ConfigHomeTest(unittest.TestCase):
+    def test_env_and_xdg(self):
+        with mock_env({"REX_CREW_CONFIG_HOME": "/x/conf", "HOME": "/h"}):
+            self.assertEqual(rc.crews_dir(), "/x/conf/crews")
+        with mock_env({"XDG_CONFIG_HOME": "/xdg", "HOME": "/h"}):
+            self.assertEqual(rc.config_home(), "/xdg/rex-crew")
+        with mock_env({"HOME": "/h"}):
+            self.assertEqual(rc.config_home(), "/h/.config/rex-crew")
+
+
+class HomeResolutionTest(HomeCrewCase):
+    def test_home_crew_from_its_root_and_below(self):
+        root = self.dir("app")
+        path = self.home_crew("app", root)
+        self.assertEqual(rc.find_crew_config(root), path)
+        self.assertEqual(rc.find_crew_config(self.dir("app", "src", "deep")), path)
+        self.assertIsNone(rc.find_crew_config(self.base))
+
+    def test_deepest_home_root_wins(self):
+        outer = self.home_crew("outer", self.dir("mono"))
+        inner = self.home_crew("inner", self.dir("mono", "svc"))
+        self.assertEqual(rc.find_crew_config(self.dir("mono", "svc", "x")), inner)
+        self.assertEqual(rc.find_crew_config(self.dir("mono", "web")), outer)
+
+    def test_nearest_wins_between_repo_and_home(self):
+        # A repo crew at the top, a home crew for a subdirectory, and the reverse.
+        top_repo = self.repo_crew(self.dir("r1"))
+        sub_home = self.home_crew("sub", self.dir("r1", "sub"))
+        self.assertEqual(rc.find_crew_config(self.dir("r1", "sub", "x")), sub_home)
+        self.assertEqual(rc.find_crew_config(self.dir("r1", "other")), top_repo)
+        self.home_crew("top", self.dir("r2"))
+        sub_repo = self.repo_crew(self.dir("r2", "sub"), name="subrepo")
+        self.assertEqual(rc.find_crew_config(self.dir("r2", "sub", "y")), sub_repo)
+
+    def test_same_root_uses_the_repo_crew_and_warns_once(self):
+        root = self.dir("both")
+        repo = self.repo_crew(root)
+        self.home_crew("both", root)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(rc.find_crew_config(root), repo)
+            self.assertEqual(rc.find_crew_config(self.dir("both", "x")), repo)
+        self.assertEqual(err.getvalue().count("warning"), 1, err.getvalue())
+        self.assertIn("using the repo crew", err.getvalue())
+        self.assertIn("both", err.getvalue())
+
+    def test_two_home_crews_on_one_root_are_ambiguous(self):
+        root = self.dir("dup")
+        self.home_crew("one", root)
+        self.home_crew("two", root)
+        with self.assertRaises(rc.CrewError) as e:
+            rc.find_crew_config(root)
+        self.assertIn("one, two", str(e.exception))
+        self.assertIn("-p NAME", str(e.exception))
+
+    def test_symlinks_resolve(self):
+        real = self.dir("real")
+        link = os.path.join(self.base, "link")
+        os.symlink(real, link)
+        path = self.home_crew("viaroot", link)  # root written through the link
+        self.assertEqual(rc.find_crew_config(real), path)
+        self.assertEqual(rc.find_crew_config(os.path.join(link, "sub")), path)
+        self.assertEqual(rc.Project(config_path=path).root, real)
+
+    def test_unreadable_or_rootless_home_crews_are_ignored(self):
+        bad = rc.home_config_path("bad")
+        os.makedirs(os.path.dirname(bad))
+        with open(bad, "w") as f:
+            f.write("{nope")
+        noroot = self.home_crew("noroot", None)
+        self.assertEqual(sorted(rc.home_crews()), ["bad", "noroot"])
+        self.assertIsNone(rc.home_crews()["noroot"]["root"])
+        self.assertIsNone(rc.find_crew_config(self.base))
+        with self.assertRaises(rc.CrewError) as e:
+            rc.Project(config_path=noroot)
+        self.assertIn('needs "root"', str(e.exception))
+
+
+class HomeProjectTest(HomeCrewCase):
+    def test_home_project(self):
+        root = self.dir("svc")
+        project = rc.Project(config_path=self.home_crew("svc", root))
+        self.assertEqual((project.kind, project.name, project.root), ("home", "svc", root))
+        self.assertEqual(project.brief_path, os.path.join(rc.crews_dir(), "svc", "brief.md"))
+        self.assertEqual(project.selector(), os.path.join(rc.crews_dir(), "svc"))
+        self.assertIn("-p %s" % shlex.quote(project.selector()), project.cli())
+        self.assertEqual(project.where(), "home crew, %s" % project.config_path)
+        repo = self.make_project()
+        self.assertEqual((repo.kind, repo.selector()), ("repo", repo.root))
+
+    def test_project_key_must_match_the_folder(self):
+        path = self.home_crew("svc", self.dir("svc"), project="other")
+        with self.assertRaises(rc.CrewError) as e:
+            rc.Project(config_path=path)
+        self.assertIn("named after its folder", str(e.exception))
+        self.home_crew("same", self.dir("same"), project="same")
+        self.assertEqual(rc.load_project_by_name("same").name, "same")
+
+    def test_absolute_member_cwd(self):
+        other_repo = self.dir("other-repo")
+        cfg_crew = [{"name": "far", "agent": "codex", "cwd": other_repo},
+                    {"name": "near", "agent": "claude", "cwd": "sub"}]
+        project = rc.Project(config_path=self.home_crew("span", self.dir("main"),
+                                                        crew=cfg_crew))
+        self.assertEqual(project.member_cwd(project.member("far")), other_repo)
+        self.assertEqual(project.member_cwd(project.member("near")),
+                         os.path.join(self.base, "main", "sub"))
+        # A member working outside the root queues messages in its own directory,
+        # always in a subfolder named after the project.
+        far_box = os.path.join(other_repo, rc.CONFIG_DIR, rc.OUTBOX_DIR, "span")
+        near_box = os.path.join(project.outbox(), "span")
+        self.assertEqual(project.outbox_for("far"), far_box)
+        self.assertEqual(project.outbox_for("near"), near_box)
+        self.assertEqual(project.outbox_for("leader"), near_box)
+        self.assertEqual(project.outboxes(), [project.outbox(), near_box, far_box])
+        rc.write_outbox(project, "far", ["leader"], "from far")
+        rc.write_outbox(project, "near", ["leader"], "from near")
+        files = rc.outbox_files(project)
+        self.assertEqual([os.path.dirname(f) for f in files], [far_box, near_box])
+        # Folders made only for the outbox are kept out of git.
+        for folder in (os.path.join(other_repo, rc.CONFIG_DIR),
+                       os.path.join(self.base, "main", rc.CONFIG_DIR)):
+            with open(os.path.join(folder, ".gitignore")) as f:
+                self.assertEqual(f.read(), rc.OUTBOX_ONLY_IGNORE)
+
+    def test_crews_sharing_a_directory_keep_their_messages_apart(self):
+        # "far" of crew span works in the root of crew other: both relays read
+        # that directory's outbox, and each only sees its own subfolder.
+        shared = self.dir("shared")
+        other = rc.Project(config_path=self.home_crew("other", shared))
+        span = rc.Project(config_path=self.home_crew(
+            "span", self.dir("main"), crew=[{"name": "far", "agent": "codex", "cwd": shared}]))
+        rc.write_outbox(span, "far", ["leader"], "for span")
+        rc.write_outbox(other, "alpha", ["leader"], "for other")
+        self.assertEqual([rc.read_json(f)["text"] for f in rc.outbox_files(span)], ["for span"])
+        self.assertEqual([rc.read_json(f)["text"] for f in rc.outbox_files(other)],
+                         ["for other"])
+
+    def test_messages_queued_by_older_versions_are_still_read(self):
+        project = self.make_project()
+        os.makedirs(project.outbox())
+        legacy = os.path.join(project.outbox(), "00000000000000000001-old1.json")
+        with open(legacy, "w") as f:
+            json.dump({"from": "alpha", "to": "leader", "text": "old layout"}, f)
+        rc.write_outbox(project, "alpha", ["leader"], "new layout")
+        files = rc.outbox_files(project)
+        self.assertEqual(files[0], legacy)
+        self.assertEqual(os.path.dirname(files[1]), os.path.join(project.outbox(), project.name))
+
+    def test_out_of_reach_message_names_the_senders_outbox(self):
+        far = self.dir("far")
+        project = rc.Project(config_path=self.home_crew(
+            "span", self.dir("main"), crew=[{"name": "fx", "agent": "codex", "cwd": far}]))
+
+        class Down(object):
+            def __init__(self):
+                raise rc.CrewError("rex unreachable")
+
+        with mock_attr(rc, "Rex", Down):
+            results = rc.send_message(project, "fx", ["leader"], "hi")
+        self.assertEqual(results[0][1], "outbox")
+        self.assertIn(project.outbox_for("fx"), results[0][2])
+        self.assertTrue(project.outbox_for("fx").startswith(far))
+
+    def test_repo_crew_gitignore_is_left_alone(self):
+        project = self.make_project()
+        ignore = os.path.join(project.root, rc.CONFIG_DIR, ".gitignore")
+        rc.write_outbox(project, "alpha", ["leader"], "hi")
+        self.assertFalse(os.path.exists(ignore))  # crew.json is there; init writes its own
+
+    def test_pane_env_carries_the_config_home(self):
+        project = rc.Project(config_path=self.home_crew("svc", self.dir("svc")))
+        self.assertEqual(rc.pane_env(project, "alpha")["REX_CREW_CONFIG_HOME"],
+                         self.config_home)
+
+
+class HomeSelectionTest(HomeCrewCase):
+    def test_p_by_name_path_and_crew_folder(self):
+        root = self.dir("svc")
+        path = self.home_crew("svc", root)
+        for explicit in ("svc", root, os.path.join(root, "x"), os.path.dirname(path)):
+            if explicit.endswith("x"):
+                os.makedirs(explicit, exist_ok=True)
+            self.assertEqual(rc.resolve_project(explicit).config_path, path, explicit)
+
+    def test_p_by_name_for_registered_repo_crews(self):
+        project = self.make_project()
+        rc.register(project.name, project.root, project.config_path)
+        self.assertEqual(rc.resolve_project(project.name).config_path, project.config_path)
+
+    def test_from_the_working_directory(self):
+        root = self.dir("svc")
+        path = self.home_crew("svc", root)
+        self.in_dir(self.dir("svc", "deep"))
+        env = {k: v for k, v in os.environ.items() if k not in ("REX_BLOCK", "REX_CREW_PROJECT")}
+        with mock_env(env):
+            self.assertEqual(rc.resolve_project().config_path, path)
+
+    def test_no_crew_message(self):
+        with self.assertRaises(rc.CrewError) as e:
+            rc.resolve_project(self.dir("nothing"))
+        self.assertIn("no home crew", str(e.exception))
+        self.assertIn(rc.crews_dir(), str(e.exception))
+
+    def test_registry_and_name_uniqueness(self):
+        root = self.dir("svc")
+        path = self.home_crew("svc", root)
+        rc.register("svc", root, path)
+        self.assertEqual(rc.load_registry()["svc"], {"root": root, "config": path})
+        other = self.dir("elsewhere")
+        self.repo_crew(other, name="svc")
+        with self.assertRaises(rc.CrewError) as e:
+            rc.register("svc", other, rc.repo_config_path(other))
+        self.assertIn("home crew", str(e.exception))
+
+    def test_moved_registry_entries_still_load(self):
+        # The registry points at a crew.json that moved to the repo.
+        root = self.dir("svc")
+        self.repo_crew(root, name="svc")
+        rc.write_json(rc.registry_path(), {"svc": {"root": root, "config": "/gone/crew.json"}})
+        self.assertEqual(rc.load_project_by_name("svc").kind, "repo")
+
+
+class CrewsDirPathTest(HomeCrewCase):
+    """-p with a path inside the home crews folder never walks up out of it."""
+
+    def test_deleted_home_crew_fails_clearly(self):
+        path = self.home_crew("gone", self.dir("gone"))
+        folder = os.path.dirname(path)
+        shutil.rmtree(folder)
+        for explicit in (folder, os.path.join(folder, "sub")):
+            with self.assertRaises(rc.CrewError) as e:
+                rc.resolve_project(explicit)
+            self.assertIn("home crew 'gone' is gone", str(e.exception))
+
+    def test_after_move_to_repo_the_old_path_still_finds_the_crew(self):
+        root = self.dir("proj")
+        self.repo_crew(root, name="proj")
+        self.assertEqual(self.cli("-p", root, "move", "--to-home")[0], 0)
+        baked = rc.resolve_project("proj").selector()  # what panes were given
+        self.assertEqual(self.cli("-p", "proj", "move", "--to-repo")[0], 0)
+        self.assertFalse(os.path.exists(baked))
+        project = rc.resolve_project(baked)
+        self.assertEqual((project.kind, project.config_path),
+                         ("repo", rc.repo_config_path(root)))
+
+    def test_crews_folder_inside_a_repo_crew_never_resolves_to_it(self):
+        repo = self.dir("outer")
+        self.repo_crew(repo, name="outer")
+        nested = os.path.join(repo, "conf")
+        os.environ["REX_CREW_CONFIG_HOME"] = nested  # tearDown puts it back
+        os.makedirs(os.path.join(nested, "crews", "ghost"))
+        for explicit in (os.path.join(nested, "crews", "ghost"), os.path.join(nested, "crews")):
+            with self.assertRaises(rc.CrewError) as e:
+                rc.resolve_project(explicit)
+            self.assertRegex(str(e.exception), "names no crew|is gone")
+        self.in_dir(os.path.join(nested, "crews", "ghost"))
+        env = {k: v for k, v in os.environ.items() if k not in ("REX_BLOCK", "REX_CREW_PROJECT")}
+        with mock_env(env), self.assertRaises(rc.CrewError):
+            rc.resolve_project()
+        # Outside the crews folder, the repo crew is still found as usual.
+        self.assertEqual(rc.resolve_project(os.path.join(repo, "conf")).name, "outer")
+
+    def test_crews_dir_name(self):
+        self.assertEqual(rc.crews_dir_name(os.path.join(rc.crews_dir(), "a1", "x")), "a1")
+        self.assertIsNone(rc.crews_dir_name(rc.crews_dir()))
+        self.assertIsNone(rc.crews_dir_name(os.path.join(rc.crews_dir(), ".moving-x")))
+        self.assertIs(rc.crews_dir_name(self.base), False)
+
+
+class HomeInitTest(HomeCrewCase):
+    def test_init_makes_a_home_crew_by_default(self):
+        root = self.dir("newproj")
+        code, out, err = self.cli("init", "--root", root, "--crew", "a:codex")
+        self.assertEqual(code, 0, err)
+        path = rc.home_config_path("newproj")
+        self.assertIn(path, out)
+        self.assertIn("home crew", out)
+        cfg = rc.read_json(path)
+        self.assertEqual((cfg["root"], cfg["project"]), (root, "newproj"))
+        self.assertEqual(cfg["crew"][0]["agent"], "codex")
+        self.assertFalse(os.path.exists(os.path.join(root, rc.CONFIG_DIR)))  # repo untouched
+        self.assertEqual(rc.load_registry()["newproj"]["config"], path)
+        # Again: refused, then --force.
+        code, _, err = self.cli("init", "--root", root)
+        self.assertEqual(code, 1)
+        self.assertIn("already exists", err)
+        self.assertEqual(self.cli("init", "--root", root, "--force")[0], 0)
+
+    def test_init_in_repo(self):
+        root = self.dir("repoproj")
+        code, out, err = self.cli("init", "--in-repo", "--root", root)
+        self.assertEqual(code, 0, err)
+        self.assertTrue(os.path.isfile(rc.repo_config_path(root)))
+        self.assertTrue(os.path.isfile(os.path.join(root, rc.CONFIG_DIR, ".gitignore")))
+        self.assertNotIn("root", rc.read_json(rc.repo_config_path(root)))
+        self.assertFalse(os.path.exists(rc.home_config_path("repoproj")))
+        self.assertIn("repo crew", out)
+
+    def test_init_refusals(self):
+        root = self.dir("taken")
+        self.repo_crew(root, name="taken")
+        code, _, err = self.cli("init", "--root", root)
+        self.assertEqual(code, 1)
+        self.assertIn("move --to-home", err)  # a repo crew would win there
+        other = self.dir("other")
+        self.assertEqual(self.cli("init", "--root", other)[0], 0)
+        code, _, err = self.cli("init", "--root", other, "--name", "second")
+        self.assertIn("already works in", err)  # one home crew per directory
+        code, _, err = self.cli("init", "--in-repo", "--root", self.dir("x"), "--name", "other")
+        self.assertIn("already used by", err)  # names are unique across both kinds
+        code, _, err = self.cli("init", "--root", self.dir("y"), "--name", "Bad Name")
+        self.assertIn("bad project name", err)
+        code, _, err = self.cli("init", "--in-repo", "--root", other, "--name", "fresh")
+        self.assertEqual(code, 1)
+        self.assertIn("move --to-repo", err)  # a home crew works there already
+        self.assertFalse(os.path.exists(rc.repo_config_path(other)))
+
+
+class MoveTest(HomeCrewCase):
+    def setUp(self):
+        super().setUp()
+        self.root = self.dir("proj")
+        self.cfg_path = self.repo_crew(self.root, name="proj")
+        self.brief = os.path.join(self.root, rc.CONFIG_DIR, "brief.md")
+        with open(self.brief, "w") as f:
+            f.write("Notes ✓ for the crew\n")
+        with open(os.path.join(self.root, rc.CONFIG_DIR, ".gitignore"), "w") as f:
+            f.write("outbox/\n")
+        self.original = rc.read_json(self.cfg_path)
+
+    def test_round_trip(self):
+        code, out, err = self.cli("-p", self.root, "move", "--to-home")
+        self.assertEqual(code, 0, err)
+        home = rc.home_config_path("proj")
+        cfg = rc.read_json(home)
+        self.assertEqual(cfg.pop("root"), self.root)
+        self.assertEqual(cfg, self.original)
+        with open(os.path.join(os.path.dirname(home), "brief.md")) as f:
+            self.assertEqual(f.read(), "Notes ✓ for the crew\n")
+        self.assertFalse(os.path.exists(self.cfg_path))
+        self.assertFalse(os.path.exists(self.brief))
+        self.assertTrue(os.path.exists(os.path.join(self.root, rc.CONFIG_DIR, ".gitignore")))
+        self.assertEqual(rc.resolve_project(self.root).kind, "home")
+        self.assertEqual(rc.load_registry()["proj"]["config"], home)
+        self.assertFalse([n for n in os.listdir(rc.crews_dir()) if n.startswith(".")])
+        self.assertIn("removed %s" % self.cfg_path, out)
+        # And back.
+        code, out, err = self.cli("-p", "proj", "move", "--to-repo")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(rc.read_json(self.cfg_path), self.original)
+        with open(self.brief) as f:
+            self.assertEqual(f.read(), "Notes ✓ for the crew\n")
+        self.assertFalse(os.path.exists(os.path.dirname(home)))
+        self.assertEqual(rc.resolve_project(self.root).kind, "repo")
+        self.assertEqual(rc.load_registry()["proj"]["config"], self.cfg_path)
+
+    def test_refuses_to_overwrite_home(self):
+        os.makedirs(os.path.join(rc.crews_dir(), "proj"))
+        code, _, err = self.cli("-p", self.root, "move", "--to-home")
+        self.assertEqual(code, 1)
+        self.assertIn("already exists", err)
+        self.assertEqual(rc.read_json(self.cfg_path), self.original)  # nothing lost
+        self.assertTrue(os.path.isfile(self.brief))
+
+    def test_refuses_to_overwrite_repo(self):
+        self.assertEqual(self.cli("-p", self.root, "move", "--to-home")[0], 0)
+        with open(self.brief, "w") as f:
+            f.write("someone else's brief\n")
+        code, _, err = self.cli("-p", "proj", "move", "--to-repo")
+        self.assertEqual(code, 1)
+        self.assertIn("already exists", err)
+        self.assertTrue(os.path.isfile(rc.home_config_path("proj")))  # nothing lost
+        self.assertFalse(os.path.exists(self.cfg_path))
+        with open(self.brief) as f:
+            self.assertEqual(f.read(), "someone else's brief\n")
+
+    def test_a_running_relay_follows_the_move(self):
+        before = rc.resolve_project(self.root)
+        self.assertEqual(self.cli("-p", self.root, "move", "--to-home")[0], 0)
+        after = rc.reload_project(before)
+        self.assertEqual((after.kind, after.name, after.root), ("home", "proj", self.root))
+        self.assertEqual(rc.reload_project(after).config_path, after.config_path)
+
+    def test_wrong_direction_and_flags(self):
+        code, _, err = self.cli("-p", self.root, "move", "--to-repo")
+        self.assertIn("already a repo crew", err)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            rc.build_parser().parse_args(["move"])
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            rc.build_parser().parse_args(["move", "--to-home", "--to-repo"])
+
+    def test_to_repo_keeps_crew_json_visible_to_git(self):
+        self.assertEqual(self.cli("-p", self.root, "move", "--to-home")[0], 0)
+        ignore = os.path.join(self.root, rc.CONFIG_DIR, ".gitignore")
+        os.remove(ignore)
+        project = rc.load_project_by_name("proj")
+        rc.write_outbox(project, "alpha", ["leader"], "queued while at home")
+        with open(ignore) as f:
+            self.assertEqual(f.read(), rc.OUTBOX_ONLY_IGNORE)
+        self.assertEqual(self.cli("-p", "proj", "move", "--to-repo")[0], 0)
+        with open(ignore) as f:
+            self.assertEqual(f.read(), rc.REPO_CREW_IGNORE)
+        # A .gitignore the user wrote is left alone.
+        self.assertEqual(self.cli("-p", "proj", "move", "--to-home")[0], 0)
+        with open(ignore, "w") as f:
+            f.write("mine\n")
+        self.assertEqual(self.cli("-p", "proj", "move", "--to-repo")[0], 0)
+        with open(ignore) as f:
+            self.assertEqual(f.read(), "mine\n")
+
+    def test_to_repo_names_files_left_in_the_home_folder(self):
+        self.assertEqual(self.cli("-p", self.root, "move", "--to-home")[0], 0)
+        folder = os.path.join(rc.crews_dir(), "proj")
+        with open(os.path.join(folder, "notes.txt"), "w") as f:
+            f.write("mine")
+        code, out, err = self.cli("-p", "proj", "move", "--to-repo")
+        self.assertEqual(code, 0, err)
+        self.assertIn("kept %s: it still holds notes.txt" % folder, out)
+        self.assertTrue(os.path.isfile(os.path.join(folder, "notes.txt")))
+
+    def test_without_brief(self):
+        os.remove(self.brief)
+        self.assertEqual(self.cli("-p", self.root, "move", "--to-home")[0], 0)
+        self.assertFalse(os.path.exists(os.path.join(rc.crews_dir(), "proj", "brief.md")))
+        self.assertEqual(self.cli("-p", "proj", "move", "--to-repo")[0], 0)
+        self.assertFalse(os.path.exists(self.brief))
+
+    def test_a_failed_check_keeps_the_original(self):
+        real = rc.Project
+
+        def broken(*a, **k):
+            p = real(*a, **k)
+            if p.kind == "home":
+                p.root = "/somewhere/else"
+            return p
+
+        with mock_attr(rc, "Project", broken):
+            code, _, err = self.cli("-p", self.root, "move", "--to-home")
+        self.assertEqual(code, 1)
+        self.assertIn("repo copy was kept", err)
+        self.assertEqual(rc.read_json(self.cfg_path), self.original)
+
+
+@unittest.skipUnless(shutil.which("git"), "no git")
+class MoveGitTest(HomeCrewCase):
+    """A round trip leaves `git status` as it was."""
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", self.root] + list(args), capture_output=True,
+                              text=True, check=True).stdout
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.dir("gitproj")
+        self.git("init", "-q")
+        self.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
+                 "--allow-empty", "-m", "base")
+
+    def status(self):
+        return self.git("status", "--short", "--untracked-files=all")
+
+    def test_round_trip_from_home_is_clean(self):
+        self.home_crew("gitproj", self.root)
+        project = rc.load_project_by_name("gitproj")
+        rc.write_outbox(project, "alpha", ["leader"], "queued")
+        self.assertEqual(self.status(), "")
+        self.assertEqual(self.cli("-p", "gitproj", "move", "--to-repo")[0], 0)
+        self.assertIn(".rex-crew/crew.json", self.status())  # committable
+        self.assertEqual(self.cli("-p", self.root, "move", "--to-home")[0], 0)
+        self.assertEqual(self.status(), "")
+        with open(os.path.join(self.root, rc.CONFIG_DIR, ".gitignore")) as f:
+            self.assertEqual(f.read(), rc.OUTBOX_ONLY_IGNORE)
+
+    def test_round_trip_without_an_outbox_is_clean(self):
+        self.home_crew("gitproj", self.root)
+        self.assertEqual(self.cli("-p", "gitproj", "move", "--to-repo")[0], 0)
+        self.assertEqual(self.cli("-p", self.root, "move", "--to-home")[0], 0)
+        self.assertEqual(self.status(), "")
+
+    def test_a_tracked_gitignore_is_left_alone(self):
+        self.repo_crew(self.root, name="gitproj")
+        ignore = os.path.join(self.root, rc.CONFIG_DIR, ".gitignore")
+        with open(ignore, "w") as f:
+            f.write(rc.REPO_CREW_IGNORE)
+        self.git("add", ".rex-crew")
+        self.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "crew")
+        self.assertEqual(self.cli("-p", self.root, "move", "--to-home")[0], 0)
+        with open(ignore) as f:
+            self.assertEqual(f.read(), rc.REPO_CREW_IGNORE)
+        self.assertEqual(self.status(), " D .rex-crew/crew.json\n")  # for the user to commit
+
+    def test_warns_when_git_would_ignore_crew_json(self):
+        self.home_crew("gitproj", self.root)
+        with open(os.path.join(self.root, ".gitignore"), "w") as f:
+            f.write(".rex-crew/\n")
+        code, out, err = self.cli("-p", "gitproj", "move", "--to-repo")
+        self.assertEqual(code, 0, err)
+        self.assertIn("warning: git ignores", out)
+
+
+class HomeRelayTest(HomeCrewCase):
+    def test_relay_once_reads_a_home_crews_outbox(self):
+        project = rc.Project(config_path=self.home_crew("svc", self.dir("svc")))
+        rc.write_outbox(project, "alpha", ["leader"], "hello")
+        os.makedirs(os.path.join(self.home, "projects"), exist_ok=True)
+        handled = []
+
+        def fake_process(rex, proj, world):
+            handled.append((proj.kind, len(rc.outbox_files(proj))))
+            return 0
+
+        class NoRex(object):
+            def __init__(self):
+                self.bin = "rex"
+
+        with mock_attr(rc, "Rex", NoRex), mock_attr(rc, "World", lambda rex: None), \
+                mock_attr(rc, "process_outbox", fake_process), \
+                mock_attr(rc, "flush_pending", lambda *a: None), \
+                mock_attr(rc, "sync_sessions", lambda *a: False), \
+                mock_attr(rc, "project_window", lambda *a: None):
+            code, _, err = self.cli("-p", project.selector(), "relay", "--once")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(handled, [("home", 1)])
+
+
+class HomeOutputTest(HomeCrewCase):
+    def test_config_says_where(self):
+        root = self.dir("svc")
+        path = self.home_crew("svc", root)
+        code, out, err = self.cli("-p", "svc", "config")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["root"], root)  # stdout stays JSON
+        self.assertIn("home crew, %s" % path, err)
+        self.assertEqual(self.cli("-p", "svc", "config", "--path")[1].strip(), path)
+
+    def test_projects_lists_both_kinds(self):
+        home_root = self.dir("svc")
+        home = self.home_crew("svc", home_root)
+        repo_root = self.dir("rp")
+        repo = self.repo_crew(repo_root, name="rp")
+        rc.register("rp", repo_root, repo)
+        code, out, _ = self.cli("projects", "--json")
+        rows = {r["name"]: r for r in json.loads(out)}
+        self.assertEqual((rows["svc"]["kind"], rows["svc"]["config_path"], rows["svc"]["root"]),
+                         ("home", home, home_root))
+        self.assertEqual((rows["rp"]["kind"], rows["rp"]["config_path"]), ("repo", repo))
+        self.assertTrue(rows["svc"]["config"] and rows["rp"]["config"])
+        self.assertEqual(rows["svc"]["crew"], ["alpha", "bob", "term"])
+        _, text, _ = self.cli("projects")
+        self.assertIn("defined in %s" % home, text)
+        self.assertRegex(text, r"svc\s+home\s+%s" % re.escape(home_root))
+
+    def test_briefs(self):
+        root = self.dir("svc")
+        path = self.home_crew("svc", root)
+        with open(os.path.join(os.path.dirname(path), "brief.md"), "w") as f:
+            f.write("HOME NOTES")
+        _, lead, _ = self.cli("-p", "svc", "brief", "leader")
+        self.assertIn("Crew definition: %s (home crew" % path, lead)
+        self.assertIn("HOME NOTES", lead)
+        self.assertNotIn(".rex-crew", lead)
+        _, member, _ = self.cli("-p", "svc", "brief", "alpha")
+        self.assertIn("HOME NOTES", member)
+        self.assertNotIn(".rex-crew", member)
+        self.assertIn("-p %s" % os.path.dirname(path), member)
 
 
 class CliNameTest(unittest.TestCase):

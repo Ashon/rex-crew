@@ -18,9 +18,13 @@ resumes each agent's session.
                one Rex tab for the project
 ```
 
-The crew is described in `.rex-crew/crew.json` in the project. No agent owns
-that file. Claude Code, Codex and OpenCode all set up and drive the crew with
-the same `rex-crew` command, so the config doesn't depend on which agent leads.
+The crew is described in a `crew.json` that no agent owns. By default it is a
+home crew, kept outside the project in `~/.config/rex-crew/crews/NAME/`, so
+the crew doesn't have to live in the repo: an open source project, or your own
+setup for a shared one. `rex-crew init --in-repo` keeps it in the project's
+`.rex-crew/crew.json` instead. Claude Code, Codex and OpenCode all set up and
+drive the crew with the same `rex-crew` command, so the config doesn't depend
+on which agent leads.
 
 ## Install
 
@@ -46,7 +50,7 @@ run, and the exit status is 1.
 | `--skills` | Links the skills into `~/.agents/skills`, where Codex and OpenCode find them |
 | `--claude` | Adds this folder as a Claude Code plugin marketplace and installs `rex-crew@rex-crew` |
 | `--rex` | Adds the **Crew: Open Project…** palette action (alt+cmd+o) and session resume rules to Rex's `init.lua` |
-| `--uninstall` | Removes all of the above. Project `.rex-crew/` folders are kept |
+| `--uninstall` | Removes all of the above. Home crews and project `.rex-crew/` folders are kept |
 
 To update:
 
@@ -105,8 +109,12 @@ Using rex-crew:
 - State lives in `~/.local/state/rex-crew` (`$REX_CREW_HOME` or
   `$XDG_STATE_HOME` to change it): the project list, each project's panes and
   sessions, the message log and the relay's log.
-- Each project gets `.rex-crew/`: `crew.json`, a `.gitignore`, `outbox/` for
-  queued messages, and `brief.md` if you write one.
+- A home crew lives in `~/.config/rex-crew/crews/NAME/` (`$REX_CREW_CONFIG_HOME`
+  or `$XDG_CONFIG_HOME` to change it): `crew.json` and `brief.md` if you write
+  one. The project only gets `.rex-crew/outbox/PROJECT/` for queued messages,
+  with a `.gitignore` of `*`, so git shows nothing.
+- A repo crew (`init --in-repo`) keeps `crew.json`, a `.gitignore`, `outbox/`
+  and `brief.md` in the project's `.rex-crew/`.
 - When the leader or a member is Claude Code, `up` and `open` add a
   `statusLine` to the project's `.claude/settings.local.json`, and add that file
   to `.git/info/exclude` when nothing ignores it yet. `rex-crew statusline
@@ -154,7 +162,7 @@ Code). Or do it yourself:
 
 ```sh
 cd ~/src/myapp
-rex-crew init --leader claude
+rex-crew init --leader claude      # a home crew; --in-repo puts it in .rex-crew/
 rex-crew add backend  --agent codex    --role "Implements API and database changes"
 rex-crew add frontend --agent claude   --role "Builds UI components and pages"
 rex-crew add reviewer --agent opencode --role "Reviews diffs and runs the tests"
@@ -294,6 +302,7 @@ The relay writes a snapshot of every member's state every few seconds to
 {
   "version": 1,
   "project": "myapp",
+  "root": "/Users/me/src/myapp",
   "leader": { "agent": "claude" },
   "layout": { "leader_ratio": 0.5 },
   "brief": "Run `make test` before you report. Don't touch migrations/.",
@@ -314,13 +323,49 @@ The relay writes a snapshot of every member's state every few seconds to
 
 - `leader.agent` and each member's `agent`: `claude`, `codex`, `opencode`,
   `shell`, or a name under `agents`.
+- `root`: the directory a home crew works in (`init` writes it). A repo crew
+  has none: its root is the folder that holds `.rex-crew/`.
 - `args`: extra arguments for that member's agent. `cwd`: a directory relative
-  to the project root, for example a git worktree.
-- `brief` and `.rex-crew/brief.md`: notes every member reads in its brief.
+  to the root, for example a git worktree, or an absolute path, so one crew
+  can span several repos.
+- `brief` and `brief.md` beside `crew.json`: notes every member reads in its
+  brief.
 - `agents`: new agents, or overrides of the built-in presets below.
 
-Commit `.rex-crew/crew.json` (and `brief.md`). `.rex-crew/outbox/` is ignored
-by the `.gitignore` that `init` writes.
+### Home crews and repo crews
+
+A home crew is `~/.config/rex-crew/crews/NAME/crew.json` and is named after
+its folder. A repo crew is `.rex-crew/crew.json` in the project; commit it
+(and `brief.md`) if your team wants the crew in git. `.rex-crew/outbox/` is
+ignored by the `.gitignore` that `init --in-repo` writes.
+
+- **Which crew a directory gets.** rex-crew walks up from the directory. At
+  each level a repo crew there, or a home crew whose `root` is that directory,
+  counts, and the nearest one wins. When both are on the same directory, the
+  repo crew wins and rex-crew warns. One directory takes one home crew.
+  Project names are unique across both kinds. `init --in-repo` refuses a
+  directory a home crew works in; move that crew instead with
+  `rex-crew -p NAME move --to-repo`.
+- **`-p`** takes a project name, a directory (found as above), or a home
+  crew's folder. A home crew's folder path still works after `move --to-repo`
+  (it is looked up by name); a deleted crew gives a clear error.
+- **`rex-crew config`** prints `crew.json` and says on stderr where it lives;
+  `config --path` prints only the path. `rex-crew projects` shows each crew's
+  kind and where it is defined (`kind` and `config_path` in `--json`), and the
+  **Crew: Open Project…** picker adds `· home crew` to a home crew's path.
+- **`rex-crew move --to-home`** or **`--to-repo`** moves `crew.json` and
+  `brief.md` from one place to the other. It refuses, and moves nothing, when
+  the target already exists. The old files are deleted; if git tracked them,
+  committing that is up to you. `--to-home` turns a leftover
+  `.rex-crew/.gitignore` back into one that ignores everything, when git
+  doesn't track it and you haven't changed it. `--to-repo` warns when git
+  would ignore the new `crew.json`, and keeps the home folder, naming what is
+  left, when it holds other files.
+- **Outbox.** Messages are queued in `ROOT/.rex-crew/outbox/PROJECT/`, one
+  folder per project; an older flat `outbox/` is still read. For a home crew,
+  rex-crew writes a `.gitignore` of `*` in that `.rex-crew/` so git shows
+  nothing. A member whose `cwd` is outside the root queues in
+  `CWD/.rex-crew/outbox/PROJECT/`, ignored the same way.
 
 ### Agent presets
 
@@ -355,8 +400,9 @@ between pasting and pressing Enter).
   Otherwise the message is kept and retried.
 - **Outbox and relay.** Agents in a sandbox, such as an OpenCode service under
   a seatbelt profile or Codex in `workspace-write` mode, can't reach the Rex
-  socket. `rex-crew` then writes the message to `.rex-crew/outbox/` in the
-  project, which the sandbox can write, and a small relay process outside the
+  socket. `rex-crew` then writes the message to `.rex-crew/outbox/PROJECT/` in
+  the project (or in the member's own directory, when its `cwd` is outside the
+  root), which the sandbox can write, and a small relay process outside the
   sandbox delivers it. The relay accepts only messages from configured members
   to agent panes, so a sandboxed agent can't use it to run commands in a shell.
   `up`, `open` and `status` start the relay; it stops about a minute after the tab is gone.
@@ -374,7 +420,7 @@ between pasting and pressing Enter).
   `status`. Answer it in its pane.
 - OpenCode runs its tools in a background service, so they don't see the
   pane's environment. Briefs therefore give every member exact commands with
-  `-p PROJECT_ROOT` and `--from NAME`.
+  `-p` (the project's root, or a home crew's folder) and `--from NAME`.
 - If your agents run in a sandbox, keep the `rex-crew` script where the
   sandbox can read it, or the agents can't run it.
 - The **Crew: Open Project…** picker waits for every host in `rex hosts`, up

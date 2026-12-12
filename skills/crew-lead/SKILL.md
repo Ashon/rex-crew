@@ -28,6 +28,9 @@ stop and delegate it instead.
 
 - No member fits a task: give it to the closest one, or, after checking with
   the user, add a member for it with `rex-crew add` and `rex-crew up`.
+- Your brief names where the crew is defined (a home crew or the repo's
+  `.rex-crew/crew.json`). Change the crew with `rex-crew add` and
+  `rex-crew remove`, not by editing that file by hand.
 - Every member is busy: send the task to the member who should do it (it is
   held until they are free), or wait. Don't do it yourself.
 

@@ -126,7 +126,7 @@ local function pick_project(crew, cfg)
       items[#items + 1] = {
         id = id,
         title = p.label or p.name,
-        subtitle = p.root,
+        subtitle = p.kind == "home" and (p.root .. " · home crew") or p.root,
         detail = table.concat(p.crew or {}, ", "),
         icon = remote and "server" or "folder",
       }

@@ -2,9 +2,11 @@
 """rex-crew: run an agent crew in one Rex tab per project.
 
 The leader is the main chat pane; crew members (Claude Code, Codex, OpenCode,
-or any CLI agent) run in terminal panes beside it. Crew settings live in the
-project's .rex-crew/crew.json and do not depend on any one agent. Runtime
-state (pane IDs, agent sessions, messages) lives under ~/.local/state/rex-crew.
+or any CLI agent) run in terminal panes beside it. A crew is defined by a
+crew.json that does not depend on any one agent. A home crew keeps it in
+~/.config/rex-crew/crews/NAME/ (with "root", the directory it works in); a repo
+crew keeps it in the project's .rex-crew/crew.json. Runtime state (pane IDs,
+agent sessions, messages) lives under ~/.local/state/rex-crew.
 
 Only the Python standard library is used, and Python 3.8+ is enough.
 """
@@ -144,6 +146,16 @@ def parse_iso(text):
             tzinfo=datetime.timezone.utc)
     except ValueError:
         return None
+
+
+def config_home():
+    """Where home crews live: $REX_CREW_CONFIG_HOME, else $XDG_CONFIG_HOME/rex-crew."""
+    base = os.environ.get("REX_CREW_CONFIG_HOME")
+    if base:
+        return base
+    xdg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(
+        os.path.expanduser("~"), ".config")
+    return os.path.join(xdg, "rex-crew")
 
 
 def state_home():
@@ -358,6 +370,7 @@ class Rex:
 
 
 def find_project_root(start):
+    """The nearest directory at or above start with a repo crew (.rex-crew/crew.json)."""
     path = os.path.abspath(start)
     while True:
         if os.path.isfile(os.path.join(path, CONFIG_DIR, CONFIG_FILE)):
@@ -368,6 +381,120 @@ def find_project_root(start):
         path = parent
 
 
+HOME_CREWS_DIR = "crews"
+
+
+def crews_dir():
+    return os.path.join(config_home(), HOME_CREWS_DIR)
+
+
+def home_config_path(name):
+    return os.path.join(crews_dir(), name, CONFIG_FILE)
+
+
+def repo_config_path(root):
+    return os.path.join(root, CONFIG_DIR, CONFIG_FILE)
+
+
+def home_root(cfg):
+    """A home crew's "root", resolved (symlinks, ~), or None when it has none."""
+    root = cfg.get("root") if isinstance(cfg, dict) else None
+    if not isinstance(root, str) or not root.strip():
+        return None
+    return os.path.realpath(os.path.expanduser(root.strip()))
+
+
+def home_crews():
+    """Every home crew: name -> {"config_path", "root"} (root None if unreadable)."""
+    try:
+        names = sorted(os.listdir(crews_dir()))
+    except OSError:
+        return {}
+    crews = {}
+    for name in names:
+        path = home_config_path(name)
+        if not NAME_RE.match(name) or not os.path.isfile(path):
+            continue
+        try:
+            root = home_root(read_json(path) or {})
+        except CrewError:
+            root = None
+        crews[name] = {"config_path": path, "root": root}
+    return crews
+
+
+_WARNED = set()
+
+
+def warn_once(text):
+    if text not in _WARNED:
+        _WARNED.add(text)
+        print("rex-crew: warning: %s" % text, file=sys.stderr)
+
+
+def find_crew_config(start):
+    """The crew.json that governs directory start, or None.
+
+    Walks up from start (symlinks resolved). At each directory a repo crew
+    (.rex-crew/crew.json) and home crews whose "root" is that directory are
+    candidates, so the nearest one wins; on a tie the repo crew wins, with a
+    warning. Two home crews on the same root are ambiguous.
+    """
+    path = os.path.realpath(start)
+    homes = home_crews()
+    while True:
+        here = sorted(n for n, h in homes.items() if h["root"] == path)
+        repo = repo_config_path(path)
+        if os.path.isfile(repo):
+            if here:
+                warn_once("%s has a repo crew and the home crew %s for the same directory; "
+                          "using the repo crew (run `rex-crew move --to-home` or remove one)"
+                          % (path, ", ".join(here)))
+            return repo
+        if len(here) == 1:
+            return homes[here[0]]["config_path"]
+        if len(here) > 1:
+            raise CrewError("the home crews %s all work in %s; pass -p NAME to pick one"
+                            % (", ".join(here), path))
+        parent = os.path.dirname(path)
+        if parent == path:
+            return None
+        path = parent
+
+
+def crews_dir_name(path):
+    """For a path inside crews_dir(): the crew name it is under (None for the
+    crews folder itself or a name that can't be one). False when the path is
+    not inside crews_dir() at all."""
+    crews = os.path.realpath(crews_dir())
+    real = os.path.realpath(os.path.abspath(path))
+    if real != crews and not real.startswith(crews.rstrip(os.sep) + os.sep):
+        return False
+    rest = os.path.relpath(real, crews)
+    name = rest.split(os.sep, 1)[0] if rest != "." else ""
+    return name if NAME_RE.match(name) else None
+
+
+def project_in_crews_dir(path):
+    """The crew a path inside crews_dir() stands for. Never walks up out of it:
+    crews_dir()/NAME means the crew NAME, even after it moved to its repo."""
+    name = crews_dir_name(path)
+    if not name:
+        raise CrewError("%s is inside the home crews folder (%s) but names no crew"
+                        % (path, crews_dir()))
+    try:
+        return load_project_by_name(name)
+    except CrewError as e:
+        raise CrewError("%s: the home crew %r is gone, and %s" % (path, name, e))
+
+
+def is_home_crew_dir(path):
+    """True for a home crew's own folder, such as ~/.config/rex-crew/crews/NAME."""
+    return (os.path.isfile(os.path.join(path, CONFIG_FILE)) and
+            os.path.realpath(os.path.dirname(os.path.abspath(path).rstrip(os.sep))) ==
+            os.path.realpath(crews_dir()))
+
+
 def registry_path():
     return os.path.join(state_home(), "projects.json")
 
@@ -376,16 +503,35 @@ def load_registry():
     return read_json(registry_path(), {}) or {}
 
 
-def register(name, root):
+def registered_config(entry):
+    """The crew.json a registry entry points at, if it still exists."""
+    for path in (entry.get("config"), repo_config_path(entry.get("root") or "")):
+        if path and os.path.isfile(path):
+            return path
+    return None
+
+
+def register(name, root, config_path=None):
+    """Record a project's name, root and crew.json. Names are unique across
+    home and repo crews."""
+    config_path = config_path or repo_config_path(root)
+    real = os.path.realpath(config_path)
+    home = home_config_path(name)
+    if os.path.isfile(home) and os.path.realpath(home) != real:
+        raise CrewError("project name %r is already used by the home crew %s; set a "
+                        "different \"project\" in %s" % (name, home, config_path))
     reg = load_registry()
     other = reg.get(name)
-    if other and os.path.realpath(other.get("root", "")) != os.path.realpath(root):
-        if os.path.isfile(os.path.join(other["root"], CONFIG_DIR, CONFIG_FILE)):
-            raise CrewError(
-                "project name %r is already used by %s; set a different \"project\" "
-                "in %s/%s" % (name, other["root"], CONFIG_DIR, CONFIG_FILE))
-    reg[name] = {"root": root}
-    write_json(registry_path(), reg)
+    if other:
+        theirs = registered_config(other)
+        if theirs and os.path.realpath(theirs) != real and \
+                os.path.realpath(other.get("root", "")) != os.path.realpath(root):
+            raise CrewError("project name %r is already used by %s; set a different "
+                            "\"project\" in %s" % (name, theirs, config_path))
+    entry = {"root": root, "config": config_path}
+    if reg.get(name) != entry:
+        reg[name] = entry
+        write_json(registry_path(), reg)
 
 
 def validate_config(cfg, path):
@@ -429,11 +575,32 @@ def cli_name():
 
 
 class Project:
-    def __init__(self, root):
-        self.root = os.path.realpath(root)
-        self.config_path = os.path.join(self.root, CONFIG_DIR, CONFIG_FILE)
+    """A crew: a repo crew (ROOT/.rex-crew/crew.json) or a home crew
+    (crews/NAME/crew.json in config_home(), whose "root" names the directory
+    it works in)."""
+
+    def __init__(self, root=None, config_path=None):
+        if config_path is None:
+            config_path = repo_config_path(os.path.realpath(root))
+        self.config_path = os.path.abspath(config_path)
+        self.definition_dir = os.path.dirname(self.config_path)
+        self.kind = "repo" if os.path.basename(self.definition_dir) == CONFIG_DIR else "home"
+        if not os.path.isfile(self.config_path):
+            raise CrewError("%s is missing" % self.config_path)
         self.config = validate_config(read_json(self.config_path) or {}, self.config_path)
-        self.name = self.config.get("project") or slugify(os.path.basename(self.root))
+        if self.kind == "repo":
+            self.root = os.path.realpath(os.path.dirname(self.definition_dir))
+            self.name = self.config.get("project") or slugify(os.path.basename(self.root))
+        else:
+            self.name = os.path.basename(self.definition_dir)
+            if self.config.get("project") not in (None, "", self.name):
+                raise CrewError("%s: \"project\" is %r, but a home crew is named after its "
+                                "folder (%r)" % (self.config_path, self.config["project"],
+                                                 self.name))
+            self.root = home_root(self.config)
+            if self.root is None:
+                raise CrewError("%s: a home crew needs \"root\", the directory it works in"
+                                % self.config_path)
         if not NAME_RE.match(self.name):
             raise CrewError("%s: bad project name %r" % (self.config_path, self.name))
         self.state_path = os.path.join(state_home(), "projects", self.name + ".json")
@@ -487,10 +654,49 @@ class Project:
         service) or in a sandbox that can't read rex-crew's state, so the
         project is named by its path rather than looked up from the pane.
         """
-        return "%s -p %s" % (cli_name(), shlex.quote(self.root))
+        return "%s -p %s" % (cli_name(), shlex.quote(self.selector()))
+
+    @property
+    def brief_path(self):
+        return os.path.join(self.definition_dir, "brief.md")
+
+    def where(self):
+        """Where the crew is defined, for people: "home crew, PATH" or "repo crew, PATH"."""
+        return "%s crew, %s" % (self.kind, self.config_path)
+
+    def selector(self):
+        """What `-p` takes to find exactly this crew: the root of a repo crew, the
+        folder of a home crew (a path, so no registry lookup is needed)."""
+        return self.root if self.kind == "repo" else self.definition_dir
 
     def outbox(self):
+        """The root's outbox folder. Older versions queued messages right in it;
+        they are still read from there."""
         return os.path.join(self.root, CONFIG_DIR, OUTBOX_DIR)
+
+    def outbox_for(self, sender):
+        """Where a sender queues messages: outbox/<project>/ under the root, so
+        crews that share a directory never read each other's messages. A
+        sandboxed agent can only write inside its own workspace, so a member
+        whose cwd is outside the root (an absolute "cwd") uses its own
+        directory's .rex-crew/outbox/<project>/."""
+        base = self.root
+        member = self.member(sender or "")
+        if member:
+            cwd = self.member_cwd(member)
+            if not is_within(cwd, self.root):
+                base = cwd
+        return os.path.join(base, CONFIG_DIR, OUTBOX_DIR, self.name)
+
+    def outboxes(self):
+        """Every folder the relay reads: this project's subfolders, and the
+        root's outbox itself for messages queued by older versions."""
+        boxes = [self.outbox()]
+        for name in ["leader"] + [m["name"] for m in self.members()]:
+            box = self.outbox_for(name)
+            if box not in boxes:
+                boxes.append(box)
+        return boxes
 
     def member_cwd(self, member):
         cwd = member.get("cwd") or "."
@@ -523,14 +729,22 @@ class Project:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
 
+def is_within(path, root):
+    path, root = os.path.realpath(path), os.path.realpath(root)
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
 def load_project_by_name(name):
+    if NAME_RE.match(name or "") and os.path.isfile(home_config_path(name)):
+        return Project(config_path=home_config_path(name))
     entry = load_registry().get(name)
     if not entry:
         raise CrewError("no project named %r; run `rex-crew projects` to list them" % name)
-    if not os.path.isfile(os.path.join(entry["root"], CONFIG_DIR, CONFIG_FILE)):
-        raise CrewError("project %r: %s/%s/%s is missing"
-                        % (name, entry["root"], CONFIG_DIR, CONFIG_FILE))
-    return Project(entry["root"])
+    path = registered_config(entry)
+    if not path:
+        raise CrewError("project %r: %s is missing" % (
+            name, entry.get("config") or repo_config_path(entry.get("root") or "?")))
+    return Project(config_path=path)
 
 
 def identify_block(block):
@@ -551,22 +765,39 @@ def resolve_project(explicit=None):
     """Pick the project from --project, the caller's pane, or the directory."""
     if explicit:
         if os.path.isdir(explicit) or os.sep in explicit:
-            root = find_project_root(explicit)
-            if not root:
-                raise CrewError("no %s/%s in or above %s" % (CONFIG_DIR, CONFIG_FILE, explicit))
-            return Project(root)
+            if crews_dir_name(explicit) is not False:
+                return project_in_crews_dir(explicit)
+            path = find_crew_config(explicit)
+            if not path:
+                raise CrewError(no_crew_message(explicit))
+            return Project(config_path=path)
         return load_project_by_name(explicit)
     env_project = os.environ.get("REX_CREW_PROJECT")
     ident = identify_block(os.environ.get("REX_BLOCK"))
     if ident:
         return load_project_by_name(ident[0])
-    root = find_project_root(os.getcwd())
-    if root:
-        return Project(root)
-    if env_project and env_project in load_registry():
+    if crews_dir_name(os.getcwd()) is not False:
+        return project_in_crews_dir(os.getcwd())
+    path = find_crew_config(os.getcwd())
+    if path:
+        return Project(config_path=path)
+    if env_project and (env_project in load_registry() or
+                        os.path.isfile(home_config_path(env_project))):
         return load_project_by_name(env_project)
-    raise CrewError("no rex-crew project here: run `rex-crew init` in the project root, "
-                    "or pass --project NAME")
+    raise CrewError("no rex-crew project here: run `rex-crew init` in the directory the "
+                    "crew works in, or pass --project NAME")
+
+
+def reload_project(project):
+    """The same crew read again, wherever it lives now (`move` changes the path)."""
+    if os.path.isfile(project.config_path):
+        return Project(config_path=project.config_path)
+    return load_project_by_name(project.name)
+
+
+def no_crew_message(path):
+    return ("no crew for %s: no %s/%s in or above it, and no home crew (%s) whose \"root\" "
+            "is it or a directory above it" % (path, CONFIG_DIR, CONFIG_FILE, crews_dir()))
 
 
 def caller_identity(project):
@@ -748,8 +979,9 @@ def crew_area(nodes):
 
 def pane_env(project, name):
     env = {"REX_CREW_PROJECT": project.name, "REX_CREW_NAME": name}
-    if os.environ.get("REX_CREW_HOME"):
-        env["REX_CREW_HOME"] = os.environ["REX_CREW_HOME"]
+    for var in ("REX_CREW_HOME", "REX_CREW_CONFIG_HOME"):
+        if os.environ.get(var):
+            env[var] = os.environ[var]
     member = project.leader_cfg() if name == "leader" else project.member(name)
     if member:
         values = session_values(project, member)
@@ -1099,8 +1331,9 @@ def write_outbox(project, sender, targets, text):
     Agents that can't reach Rex (a sandbox, or tools that run outside the
     pane) can still write inside the project they work on.
     """
-    box = project.outbox()
+    box = project.outbox_for(sender)
     os.makedirs(box, exist_ok=True)
+    ignore_outbox(box)
     for target in targets:
         entry = {"id": secrets.token_hex(4), "at": now_iso(), "from": sender, "to": target,
                  "text": text.strip()}
@@ -1111,20 +1344,43 @@ def write_outbox(project, sender, targets, text):
         os.replace(tmp, os.path.join(box, name))
 
 
-def outbox_files(project):
+OUTBOX_ONLY_IGNORE = "# rex-crew's message outbox; nothing here belongs in git\n*\n"
+REPO_CREW_IGNORE = "# Messages waiting for the rex-crew relay\n%s/\n" % OUTBOX_DIR
+
+
+def ignore_outbox(box):
+    """Keep an outbox out of git. A repo crew's .rex-crew/.gitignore (from
+    init) already does; for any other .rex-crew folder rex-crew made only for
+    the outbox, ignore all of it."""
+    folder = os.path.dirname(os.path.dirname(box))  # .rex-crew/ of .rex-crew/outbox/NAME
+    ignore = os.path.join(folder, ".gitignore")
+    if os.path.exists(ignore) or os.path.isfile(os.path.join(folder, CONFIG_FILE)):
+        return
     try:
-        names = os.listdir(project.outbox())
+        with open(ignore, "w") as f:
+            f.write(OUTBOX_ONLY_IGNORE)
     except OSError:
-        return []
-    return sorted(n for n in names if n.endswith(".json") and not n.startswith("."))
+        pass
+
+
+def outbox_files(project):
+    """Every queued message file of the project, as full paths, oldest first."""
+    found = []
+    for box in project.outboxes():
+        try:
+            names = os.listdir(box)
+        except OSError:
+            continue
+        found += [os.path.join(box, n) for n in names
+                  if n.endswith(".json") and not n.startswith(".")]
+    return sorted(found, key=os.path.basename)
 
 
 def process_outbox(rex, project, world):
     """Deliver messages that agents left in the project's outbox."""
     delivered = 0
     stuck = set()
-    for name in outbox_files(project):
-        path = os.path.join(project.outbox(), name)
+    for path in outbox_files(project):
         try:
             msg = read_json(path) or {}
         except CrewError:
@@ -1174,9 +1430,9 @@ def send_message(project, sender, targets, text, force=False):
             write_outbox(project, sender, targets, text)
         except OSError as oe:
             raise CrewError("Rex is out of reach (%s) and %s is not writable (%s)"
-                            % (e, project.outbox(), oe))
+                            % (e, project.outbox_for(sender), oe))
         return [(t, "outbox", "Rex is out of reach from here; the project's relay delivers "
-                 "it from %s" % project.outbox()) for t in targets]
+                 "it from %s" % project.outbox_for(sender)) for t in targets]
     results = []
     with project.lock():
         flush_pending(rex, project, world)
@@ -1226,7 +1482,7 @@ def ensure_relay(project, rex_bin=None):
         return False
     log_path = os.path.join(state_home(), "projects", project.name + ".relay.log")
     with open(log_path, "a") as log:
-        subprocess.Popen([sys.executable, os.path.realpath(__file__), "-p", project.root,
+        subprocess.Popen([sys.executable, os.path.realpath(__file__), "-p", project.selector(),
                           "relay"], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                          cwd=project.root, env=env, close_fds=True, start_new_session=True)
     return True
@@ -1252,7 +1508,7 @@ def cmd_relay(args):
         if outbox_files(project) or now - last_tick >= SNAPSHOT_EVERY:
             last_tick = now
             try:
-                project = Project(project.root)
+                project = reload_project(project)
                 with project.lock():
                     world = World(rex)
                     process_outbox(rex, project, world)
@@ -1671,35 +1927,261 @@ def cmd_statusline(args):
 # Commands
 
 
-def cmd_init(args):
-    root = os.path.realpath(args.root or os.getcwd())
-    path = os.path.join(root, CONFIG_DIR, CONFIG_FILE)
-    if os.path.exists(path) and not args.force:
-        raise CrewError("%s already exists (pass --force to overwrite)" % path)
-    name = args.name or slugify(os.path.basename(root))
-    if not NAME_RE.match(name):
-        raise CrewError("bad project name %r" % name)
-    if args.leader not in AGENT_PRESETS:
-        print("note: %r is not a built-in agent; define it under \"agents\"" % args.leader,
-              file=sys.stderr)
+def new_crew_config(name, leader, crew_specs):
     cfg = {
         "version": 1,
         "project": name,
-        "leader": {"agent": args.leader},
+        "leader": {"agent": leader},
         "layout": {"leader_ratio": DEFAULT_LEADER_RATIO},
         "brief": "",
         "crew": [],
     }
-    for spec in args.crew or []:
+    for spec in crew_specs or []:
         cname, _, agent = spec.partition(":")
         cfg["crew"].append({"name": cname, "agent": agent or "claude", "role": ""})
+    return cfg
+
+
+def name_taken(name, config_path):
+    """The other crew.json that already uses this project name, or None."""
+    real = os.path.realpath(config_path)
+    home = home_config_path(name)
+    if os.path.isfile(home) and os.path.realpath(home) != real:
+        return home
+    entry = load_registry().get(name)
+    theirs = registered_config(entry) if entry else None
+    if theirs and os.path.realpath(theirs) != real:
+        return theirs
+    return None
+
+
+def home_crews_on(root, but=None):
+    return sorted(n for n, h in home_crews().items() if h["root"] == root and n != but)
+
+
+def cmd_init(args):
+    root = os.path.realpath(args.root or os.getcwd())
+    name = args.name or slugify(os.path.basename(root))
+    if not NAME_RE.match(name) or name in RESERVED_NAMES:
+        raise CrewError("bad project name %r (use a-z, 0-9, - and _)" % name)
+    if args.in_repo:
+        path = repo_config_path(root)
+    else:
+        path = home_config_path(name)
+    if os.path.exists(path) and not args.force:
+        raise CrewError("%s already exists (pass --force to overwrite)" % path)
+    if args.in_repo:
+        homes = home_crews_on(root)
+        if homes:
+            raise CrewError("the home crew %s already works in %s; a repo crew there would "
+                            "take over from it. Use `rex-crew -p %s move --to-repo` to move "
+                            "it into the repo" % (", ".join(homes), root, homes[0]))
+    taken = name_taken(name, path)
+    if taken:
+        raise CrewError("the project name %r is already used by %s; pass --name to pick "
+                        "another" % (name, taken))
+    if not args.in_repo:
+        if os.path.isfile(repo_config_path(root)):
+            raise CrewError("%s has a repo crew (%s), which wins over a home crew for the "
+                            "same directory; move it with `rex-crew move --to-home`, or pass "
+                            "--in-repo" % (root, repo_config_path(root)))
+        others = home_crews_on(root, but=name)
+        if others:
+            raise CrewError("the home crew %s already works in %s; one directory takes one "
+                            "home crew" % (", ".join(others), root))
+        if not os.path.isdir(root):
+            raise CrewError("%s is not a directory" % root)
+    if args.leader not in AGENT_PRESETS:
+        print("note: %r is not a built-in agent; define it under \"agents\"" % args.leader,
+              file=sys.stderr)
+    cfg = new_crew_config(name, args.leader, args.crew)
+    if not args.in_repo:
+        cfg["root"] = root
     validate_config(cfg, path)
     write_json(path, cfg)
-    with open(os.path.join(root, CONFIG_DIR, ".gitignore"), "w") as f:
-        f.write("# Messages waiting for the rex-crew relay\n%s/\n" % OUTBOX_DIR)
-    register(name, root)
-    print("created %s (project %r, leader %s, %d crew)" % (path, name, args.leader,
-                                                          len(cfg["crew"])))
+    if args.in_repo:
+        with open(os.path.join(root, CONFIG_DIR, ".gitignore"), "w") as f:
+            f.write(REPO_CREW_IGNORE)
+    register(name, root, path)
+    print("created %s (%s crew %r for %s, leader %s, %d crew)" % (
+        path, "repo" if args.in_repo else "home", name, root, args.leader, len(cfg["crew"])))
+
+
+# -- Moving a crew between the repo and home ----------------------------------
+
+def read_bytes(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def write_new(path, data):
+    """Write bytes to path through a temp file; refuse if path exists."""
+    tmp = "%s.tmp.%d" % (path, os.getpid())
+    with open(tmp, "wb") as f:
+        f.write(data)
+    if os.path.exists(path):
+        os.remove(tmp)
+        raise CrewError("%s appeared while moving; nothing was changed" % path)
+    os.rename(tmp, path)
+
+
+def crew_json_bytes(cfg):
+    return (json.dumps(cfg, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def git_says(root, *args):
+    """Run git in root; its exit status, or None when git or a repo is missing."""
+    try:
+        p = subprocess.run(["git", "-C", root] + list(args), capture_output=True,
+                           text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return p.returncode
+
+
+def git_tracks(root, path):
+    return git_says(root, "ls-files", "--error-unmatch", "--", os.path.relpath(path, root)) == 0
+
+
+def move_to_home(project):
+    if project.kind == "home":
+        raise CrewError("%s is already a home crew (%s)" % (project.name, project.config_path))
+    target_dir = os.path.join(crews_dir(), project.name)
+    if os.path.exists(target_dir):
+        raise CrewError("%s already exists; nothing was moved" % target_dir)
+    others = home_crews_on(project.root)
+    if others:
+        raise CrewError("the home crew %s already works in %s; nothing was moved"
+                        % (", ".join(others), project.root))
+    cfg = read_json(project.config_path)
+    cfg["project"] = project.name
+    cfg["root"] = project.root
+    brief = read_bytes(project.brief_path) if os.path.isfile(project.brief_path) else None
+    # Build the new folder beside its final place, check it, then rename it in.
+    os.makedirs(crews_dir(), exist_ok=True)
+    tmp = tempfile.mkdtemp(prefix=".%s.moving-" % project.name, dir=crews_dir())
+    try:
+        with open(os.path.join(tmp, CONFIG_FILE), "wb") as f:
+            f.write(crew_json_bytes(cfg))
+        if brief is not None:
+            with open(os.path.join(tmp, "brief.md"), "wb") as f:
+                f.write(brief)
+        if read_json(os.path.join(tmp, CONFIG_FILE)) != cfg or (
+                brief is not None and read_bytes(os.path.join(tmp, "brief.md")) != brief):
+            raise CrewError("the copy in %s doesn't match; nothing was moved" % tmp)
+        if os.path.exists(target_dir):
+            raise CrewError("%s appeared while moving; nothing was moved" % target_dir)
+        os.rename(tmp, target_dir)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    moved = Project(config_path=os.path.join(target_dir, CONFIG_FILE))
+    if (moved.name, moved.root, moved.members()) != (project.name, project.root,
+                                                     project.members()):
+        raise CrewError("%s doesn't load as the same crew; the repo copy was kept"
+                        % moved.config_path)
+    removed = [project.config_path]
+    os.remove(project.config_path)
+    if brief is not None:
+        os.remove(project.brief_path)
+        removed.append(project.brief_path)
+    # The repo crew's .gitignore (from init or move --to-repo) would show up in
+    # git as untracked now that nothing else is there; the outbox-only one
+    # ignores itself. A tracked or user-edited .gitignore is left alone.
+    ignore = os.path.join(project.definition_dir, ".gitignore")
+    try:
+        with open(ignore) as f:
+            ours = f.read() == REPO_CREW_IGNORE
+    except OSError:
+        ours = False
+    if ours and not git_tracks(project.root, ignore):
+        with open(ignore, "w") as f:
+            f.write(OUTBOX_ONLY_IGNORE)
+    register(moved.name, moved.root, moved.config_path)
+    return moved, removed, []
+
+
+def move_to_repo(project):
+    if project.kind == "repo":
+        raise CrewError("%s is already a repo crew (%s)" % (project.name, project.config_path))
+    if not os.path.isdir(project.root):
+        raise CrewError("the crew's root %s is not a directory; nothing was moved"
+                        % project.root)
+    target = repo_config_path(project.root)
+    target_brief = os.path.join(project.root, CONFIG_DIR, "brief.md")
+    for path in (target, target_brief):
+        if os.path.exists(path):
+            raise CrewError("%s already exists; nothing was moved" % path)
+    cfg = read_json(project.config_path)
+    cfg.pop("root", None)
+    cfg["project"] = project.name
+    brief = read_bytes(project.brief_path) if os.path.isfile(project.brief_path) else None
+    folder = os.path.dirname(target)
+    os.makedirs(folder, exist_ok=True)
+    ignore = os.path.join(folder, ".gitignore")
+    written = []
+    try:
+        write_new(target, crew_json_bytes(cfg))
+        written.append(target)
+        if brief is not None:
+            write_new(target_brief, brief)
+            written.append(target_brief)
+        moved = Project(project.root)
+        if (read_json(target) != cfg or (brief is not None and
+                                         read_bytes(target_brief) != brief) or
+                (moved.name, moved.members()) != (project.name, project.members())):
+            raise CrewError("the copy in %s doesn't match; nothing was moved" % folder)
+    except BaseException:
+        for path in written:
+            os.remove(path)
+        raise
+    # A .gitignore that ignores the whole folder (made for a home crew's outbox)
+    # would hide crew.json from git: swap it for the repo crew's.
+    try:
+        with open(ignore) as f:
+            current = f.read()
+    except OSError:
+        current = None
+    if current is None or current == OUTBOX_ONLY_IGNORE:
+        with open(ignore, "w") as f:
+            f.write(REPO_CREW_IGNORE)
+    removed = [project.config_path]
+    os.remove(project.config_path)
+    if brief is not None:
+        os.remove(project.brief_path)
+        removed.append(project.brief_path)
+    notes = []
+    left = sorted(os.listdir(project.definition_dir))
+    if left:
+        notes.append("kept %s: it still holds %s" % (project.definition_dir, ", ".join(left)))
+    else:
+        os.rmdir(project.definition_dir)
+    if git_says(project.root, "check-ignore", "-q", "--",
+                os.path.relpath(target, project.root)) == 0:
+        notes.append("warning: git ignores %s, so it won't be committed; check the repo's "
+                     ".gitignore files (`git check-ignore -v %s`)"
+                     % (target, os.path.relpath(target, project.root)))
+    register(moved.name, moved.root, moved.config_path)
+    return moved, removed, notes
+
+
+def cmd_move(args):
+    project = resolve_project(args.project)
+    with project.lock():
+        if args.to_home:
+            moved, removed, notes = move_to_home(project)
+        else:
+            moved, removed, notes = move_to_repo(project)
+    print("moved crew %s to %s" % (moved.name, moved.where()))
+    for path in removed:
+        print("  removed %s" % path)
+    for note in notes:
+        print("  %s" % note)
+    if moved.kind == "home":
+        print("  if the repo tracked those files in git, commit their removal")
+    else:
+        print("  the crew is now in the repo; commit %s if you want it shared"
+              % os.path.dirname(moved.config_path))
 
 
 def cmd_add(args):
@@ -1745,7 +2227,7 @@ def ensure_up(rex, project, world, adopt_block=None, session_hint=None, fresh=Fa
 
     Returns a dict describing the result.
     """
-    register(project.name, project.root)
+    register(project.name, project.root, project.config_path)
     created = False
     lead = project.slot("leader")
     if adopt_block:
@@ -2237,6 +2719,8 @@ def cmd_brief(args):
             "# rex-crew brief: you are the LEADER of project '%s'" % project.name,
             "",
             "Project root: %s" % project.root,
+            "Crew definition: %s (%s crew; change it with `add`/`remove`, not by hand"
+            " unless asked)" % (project.config_path, project.kind),
             "You run in the left pane of the project's Rex tab, as %s. The crew runs in the"
             " panes beside you; each one is a separate agent session." % lead["agent"],
             "",
@@ -2345,7 +2829,7 @@ def cmd_brief(args):
             "Reply to this brief with one short line confirming your role, then end your turn.",
         ]
     extra = (project.config.get("brief") or "").strip()
-    brief_file = os.path.join(project.root, CONFIG_DIR, "brief.md")
+    brief_file = project.brief_path
     if os.path.isfile(brief_file):
         with open(brief_file) as f:
             extra = (extra + "\n\n" + f.read().strip()).strip()
@@ -2372,20 +2856,32 @@ def cmd_whoami(args):
 
 
 def local_project_rows():
-    """This machine's projects, most recently updated first."""
+    """This machine's projects, home and repo crews, most recently updated first."""
     reg = load_registry()
+    homes = home_crews()
     rows = []
-    for name in sorted(reg):
-        root = reg[name]["root"]
+    for name in sorted(set(reg) | set(homes)):
+        if name in homes:
+            kind, path = "home", homes[name]["config_path"]
+            root = homes[name]["root"] or ""
+        else:
+            entry = reg[name]
+            path = registered_config(entry) or entry.get("config") or \
+                repo_config_path(entry.get("root") or "")
+            kind = "repo" if os.path.basename(os.path.dirname(path)) == CONFIG_DIR else "home"
+            root = entry.get("root") or ""
         state = read_json(os.path.join(state_home(), "projects", name + ".json"), {}) or {}
-        cfg_ok = os.path.isfile(os.path.join(root, CONFIG_DIR, CONFIG_FILE))
+        cfg_ok = os.path.isfile(path)
         crew = []
         if cfg_ok:
             try:
-                crew = [m["name"] for m in Project(root).members()]
+                project = Project(config_path=path)
+                crew = [m["name"] for m in project.members()]
+                root = project.root
             except CrewError:
                 cfg_ok = False
         rows.append({"name": name, "root": root, "config": cfg_ok, "crew": crew,
+                     "kind": kind, "config_path": path,
                      "updated_at": state.get("updated_at")})
     rows.sort(key=lambda r: r.get("updated_at") or "", reverse=True)
     return rows
@@ -2625,8 +3121,9 @@ def cmd_projects(args):
             print("no projects yet; run `rex-crew init` in a project root")
         for r in rows:
             flag = "" if r["config"] else "  (config missing)"
-            print("%-20s %-16s %s  crew: %s%s" % (r["name"], r["host_name"], r["root"],
-                                                  ", ".join(r["crew"]) or "-", flag))
+            print("%-20s %-16s %-4s %s  crew: %s%s" % (
+                r["name"], r["host_name"], r.get("kind") or "?", r["root"],
+                ", ".join(r["crew"]) or "-", flag))
         return
     rows = local_project_rows()
     if args.json:
@@ -2636,7 +3133,9 @@ def cmd_projects(args):
         print("no projects yet; run `rex-crew init` in a project root")
     for r in rows:
         flag = "" if r["config"] else "  (config missing)"
-        print("%-20s %s  crew: %s%s" % (r["name"], r["root"], ", ".join(r["crew"]) or "-", flag))
+        print("%-20s %-4s %s  crew: %s%s" % (r["name"], r["kind"], r["root"],
+                                            ", ".join(r["crew"]) or "-", flag))
+        print("%-20s      defined in %s" % ("", r["config_path"]))
 
 
 def cmd_log(args):
@@ -2659,6 +3158,8 @@ def cmd_config(args):
     if args.path:
         print(project.config_path)
         return
+    # stdout stays plain JSON; where it lives goes to stderr.
+    print("# %s" % project.where(), file=sys.stderr)
     print(json.dumps(project.config, indent=2, ensure_ascii=False))
 
 
@@ -2942,20 +3443,31 @@ def build_parser():
         sp.set_defaults(func=func)
         return sp
 
-    sp = add("init", cmd_init, "create .rex-crew/crew.json in the project root")
+    sp = add("init", cmd_init, "create a crew for this directory: a home crew in "
+             "~/.config/rex-crew/crews/NAME (default), or .rex-crew/crew.json with --in-repo")
+    sp.add_argument("--in-repo", action="store_true",
+                    help="keep the crew in the project's .rex-crew/crew.json (a repo crew)")
     sp.add_argument("--name", help="project name (default: directory name)")
     sp.add_argument("--leader", default="claude", help="leader agent (default: claude)")
     sp.add_argument("--crew", nargs="*", metavar="NAME:AGENT", help="crew members to add")
-    sp.add_argument("--root", help="project root (default: current directory)")
+    sp.add_argument("--root", help="the directory the crew works in (default: current "
+                    "directory)")
     sp.add_argument("--force", action="store_true", help="overwrite an existing config")
 
     sp = add("add", cmd_add, "add or update a crew member")
     sp.add_argument("name")
     sp.add_argument("--agent", help="claude, codex, opencode, shell, or one from \"agents\"")
     sp.add_argument("--role", help="what this member is responsible for")
-    sp.add_argument("--cwd", help="working directory, relative to the project root")
+    sp.add_argument("--cwd", help="working directory: relative to the crew's root, or an "
+                    "absolute path (a crew can span several repos)")
     sp.add_argument("--arg", action="append", help="extra argument for the agent command "
                     "(repeatable), such as --arg=--model --arg=sonnet")
+
+    sp = add("move", cmd_move, "move the crew's crew.json and brief.md between the repo "
+             "(.rex-crew/) and home (~/.config/rex-crew/crews/NAME)")
+    to = sp.add_mutually_exclusive_group(required=True)
+    to.add_argument("--to-home", action="store_true", help="make a repo crew a home crew")
+    to.add_argument("--to-repo", action="store_true", help="make a home crew a repo crew")
 
     sp = add("remove", cmd_remove, "remove a crew member from the config")
     sp.add_argument("name")
@@ -3028,7 +3540,8 @@ def build_parser():
     sp.add_argument("--pending", action="store_true", help="only undelivered messages")
     sp.add_argument("--json", action="store_true")
 
-    sp = add("config", cmd_config, "print the project's crew config")
+    sp = add("config", cmd_config, "print the project's crew config (stderr says where "
+             "it lives)")
     sp.add_argument("--path", action="store_true", help="print only its path")
 
     sp = add("install-rex", cmd_install_rex,

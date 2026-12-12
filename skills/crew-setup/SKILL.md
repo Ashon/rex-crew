@@ -6,9 +6,9 @@ description: Set up, start, or restore a rex-crew agent crew for the current pro
 # Set up a rex-crew crew
 
 rex-crew runs one Rex tab per project: you, the leader, in the left pane and
-the crew in panes on the right. The crew is defined in the project's
-`.rex-crew/crew.json`, which no agent owns, so Claude Code, Codex and OpenCode
-can all read and change it with the same `rex-crew` command.
+the crew in panes on the right. The crew is defined in a `crew.json` that no
+agent owns, so Claude Code, Codex and OpenCode can all read and change it with
+the same `rex-crew` command.
 
 ## 1. Check the environment
 
@@ -47,10 +47,17 @@ rex-crew add reviewer --agent opencode --role "Reviews diffs and runs the tests"
 - Agents: `claude`, `codex`, `opencode`, `shell` (a plain terminal for servers
   or logs), or a custom one defined under `"agents"` in crew.json.
 - Extra agent flags: `--arg=--model --arg=sonnet` (repeatable).
-- A member can work in a subdirectory or worktree: `--cwd services/api`.
+- A member can work in a subdirectory or worktree: `--cwd services/api`, or
+  an absolute path in another repo.
+- `init` makes a home crew by default: `~/.config/rex-crew/crews/NAME/`, outside
+  the repo. With `--in-repo` it goes in the project's `.rex-crew/crew.json`
+  instead. `rex-crew config --path` shows where `crew.json` lives for either
+  kind; `brief.md` sits beside it.
 - Project-wide notes for every member go in `"brief"` in crew.json or in
-  `.rex-crew/brief.md`.
-- Commit `.rex-crew/crew.json` so the crew travels with the project.
+  `brief.md`.
+- Keep the crew out of git (a home crew, the default), or put it in the repo
+  for the team with `--in-repo` and commit `.rex-crew/crew.json`.
+  `rex-crew move --to-repo` / `--to-home` switches an existing crew.
 
 Every agent starts in auto permission mode: Claude Code with
 `--permission-mode auto`, Codex with `--approve-for-me`, OpenCode with `--auto`.
