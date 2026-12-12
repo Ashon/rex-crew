@@ -94,9 +94,13 @@ rex-crew status
   answer it there.
 
 Every pane now shows a crew status line under its prompt: here, each member's
-state; in a member's pane, its name, role and the leader's state. In this
-pane it appears within a few seconds (`up` adds it to the project's
-`.claude/settings.local.json`).
+state; in a member's pane, its name, role and the leader's state. Claude Code
+panes add a second line with the model, effort, context used and directory,
+as Claude Code reports them.
+In this pane it appears within a few seconds (`up` adds it to the project's
+`.claude/settings.local.json`). The user's own `statusLine` command isn't run
+there by default; `rex-crew statusline --set-base show` (or `--machine`)
+brings it back.
 
 ## 4. Tell the user
 

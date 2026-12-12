@@ -312,24 +312,34 @@ to a `shell` member yourself.
 
 ### Status lines
 
-Each agent shows who it is in the crew, under its prompt:
+Each agent shows who it is in the crew, under its prompt. In a Claude Code
+pane that is two lines:
 
 ```
-◆ demo · leader │ bob ● working  carol ! blocked  dev ○ │ ✉ 1 queued
-◇ demo · bob (crew) · Writes shell scripts │ leader ✓ done
+◆ demo · leader │ bob ● working  carol ! blocked  dev ○ │ ✉ 1 queued · home crew
+opus · effort high · ctx 42% (84k) · services/api
 ```
 
-The leader sees every member's state (`●` working, `○` idle, `✓` done, `!`
-blocked, `✗` stopped or error) and how many messages wait for delivery. A
-crew member sees its role and the leader's state. Narrow panes get a shorter
-form. `rex-crew statusline` prints the line for the pane it runs in.
+The first is the crew line. The leader sees every member's state (`●`
+working, `○` idle, `✓` done, `!` blocked, `✗` stopped or error), how many
+messages wait for delivery, and `home crew` or `repo crew` when there's room.
+A crew member sees its name, its role and the leader's state. The second
+line is rex-crew's own: the model, the effort, the context used (a colored
+percentage, with the tokens) and the working directory when it isn't the
+project root. It shows only what the JSON Claude Code passes to its status
+line says, with no other commands, so it costs next to nothing: the effort
+appears only when Claude Code reports one (not for models without effort
+support; `crew.json` doesn't fill it in), and the line is left out when
+there is neither a model nor a context figure. A Claude Code
+pane that isn't part of the crew, in such a project, shows only the second
+line. Narrow panes get a shorter form. `rex-crew statusline` prints the
+crew line for the pane it runs in.
 
 - **Claude Code** runs it as its status line: `--settings` on the panes
   rex-crew starts, and `.claude/settings.local.json` in the project for a
   leader you started yourself (`up` adds it and keeps it out of git;
-  `rex-crew statusline --remove` takes it out). Your own status line keeps
-  showing below the crew line. It runs in the background and its last output
-  is reused, so a slow one doesn't hold up the display. The same `--settings`
+  `rex-crew statusline --remove` takes it out). Your own `statusLine`
+  command isn't run unless you ask for it (below). The same `--settings`
   turns prompt suggestions off in crew members' panes
   (`"promptSuggestionEnabled": false`), since nobody reads them there; the
   leader keeps them. It comes from the preset's `{claude_settings}`
@@ -343,6 +353,24 @@ form. `rex-crew statusline` prints the line for the pane it runs in.
 
 The relay writes a snapshot of every member's state every few seconds to
 `projects/NAME.status.json`, and the status lines read it.
+
+Your own Claude Code `statusLine` command is off by default. Turn it on with
+`"statusline": {"base": "show"}` in `crew.json`, or the same key in
+`~/.config/rex-crew/config.json` for every crew on the machine (the crew's
+setting wins):
+
+- `"show"`: run it and print its output under rex-crew's lines.
+- `"run"`: run it in the background for its side effects (a script that
+  writes usage files, for example) without printing anything.
+- `false`: don't run it.
+
+`rex-crew statusline --set-base show|run|off|default` saves it for the crew,
+or for the machine with `--machine`; `default` clears the setting. With
+`--machine` it refuses a `config.json` that isn't a JSON object rather than
+overwrite it. Your
+command runs with `REX_CREW_STATUSLINE=1`, so it can tell. It runs in the
+background and its last output is reused, so a slow one doesn't hold up the
+display.
 
 ## crew.json
 

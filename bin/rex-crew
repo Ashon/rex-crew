@@ -18,6 +18,7 @@ import fcntl
 import glob
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -29,6 +30,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 
 VERSION = "0.3.0"
 
@@ -594,6 +596,12 @@ def validate_config(cfg, path):
                                 % path)
             if value is not None and not (isinstance(value, str) and value):
                 raise CrewError("%s: %s's %r must be a non-empty string" % (path, where, key))
+    line = cfg.get("statusline", {})
+    if not isinstance(line, dict):
+        raise CrewError("%s: \"statusline\" must be an object" % path)
+    if "base" in line and parse_base_mode(line["base"]) is False:
+        raise CrewError("%s: statusline's \"base\" is \"show\", \"run\" or false, not %r"
+                        % (path, line["base"]))
     return cfg
 
 
@@ -1804,9 +1812,17 @@ def cmd_relay(args):
 #
 # The relay writes a snapshot of every member's state a few times a minute.
 # `rex-crew statusline` turns it into one line for the pane it runs in: the
-# leader sees the crew, a crew member sees who it is. Claude Code runs it as
-# its status line (and still shows the user's own status line under it),
-# OpenCode through a TUI plugin, Codex through its built-in status items.
+# leader sees the crew, a crew member sees who it is. OpenCode shows it
+# through a TUI plugin, Codex through its built-in status items.
+#
+# Claude Code runs `rex-crew statusline --claude` as its status line: the crew
+# line, then a line built from the JSON Claude Code passes (model, effort,
+# context used, the directory when it isn't the project's). Nothing else runs.
+# The user's own statusLine command is left out unless "statusline": {"base":
+# ...} asks for it, in crew.json or for the whole machine in config.json:
+# "show" puts its output underneath, "run" only runs it (for what it writes
+# elsewhere). It runs in the background with a cache, since such commands can
+# be slow.
 
 SNAPSHOT_EVERY = 3            # seconds between the relay's status snapshots
 SNAPSHOT_FRESH = 20           # seconds a snapshot counts as current
@@ -1873,6 +1889,7 @@ def statusline_variants(project, name, snap):
     sep = (" │ ", "2")
     if name == "leader":
         crew = [m["name"] for m in project.members()]
+        kind = (" · %s crew" % project_kind(project), "2")
         pending = sum(int(m.get("pending") or 0) for m in members.values())
         pending += int((snap or {}).get("outbox") or 0)
         tail = [sep, ("✉ %d queued" % pending, "33")] if pending else []
@@ -1888,6 +1905,7 @@ def statusline_variants(project, name, snap):
                 parts += mark(n, words)
             return parts or [("no crew yet", "2")]
         return [
+            head + [kind, sep] + crew_parts(True, "  ") + tail,
             head + [sep] + crew_parts(True, "  ") + tail,
             head + [sep] + crew_parts(False, "  ") + tail,
             [("◆ %s" % project.name, "1"), sep] + crew_parts(False, " "),
@@ -1907,18 +1925,222 @@ def statusline_variants(project, name, snap):
     ]
 
 
-def statusline_text(project, name, width=None, color=False, snap=None):
+def text_width(text):
+    """Terminal columns text takes: East Asian wide and fullwidth characters
+    take two."""
+    return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in text)
+
+
+def cut_to_width(text, limit):
+    """text cut to at most limit columns, ending in … when it was cut."""
+    if text_width(text) <= limit:
+        return text
+    out, used = [], 1  # room for the …
+    for ch in text:
+        w = text_width(ch)
+        if used + w > limit:
+            break
+        out.append(ch)
+        used += w
+    return "".join(out) + "…"
+
+
+def fit_parts(variants, width=None, color=False):
+    """The first form that fits in width (less the 4 columns Claude Code keeps),
+    rendered; the shortest one cut down when none does."""
     def render(parts):
         if not color:
             return "".join(t for t, _ in parts)
         return "".join("\033[%sm%s\033[0m" % (c, t) if c else t for t, c in parts)
 
-    variants = statusline_variants(project, name, snap)
     limit = max(width - 4, 10) if width else None
     for parts in variants:
-        if limit is None or sum(len(t) for t, _ in parts) <= limit:
+        if limit is None or sum(text_width(t) for t, _ in parts) <= limit:
             return render(parts)
-    return short("".join(t for t, _ in variants[-1]), limit)
+    return cut_to_width(" ".join("".join(t for t, _ in variants[-1]).split()), limit)
+
+
+def statusline_text(project, name, width=None, color=False, snap=None):
+    return fit_parts(statusline_variants(project, name, snap), width, color)
+
+
+def project_kind(project):
+    """"repo" for ROOT/.rex-crew/crew.json, else "home"."""
+    path = getattr(project, "config_path", "") or ""
+    return "repo" if os.path.basename(os.path.dirname(path)) == CONFIG_DIR else "home"
+
+
+def claude_info(data):
+    """The JSON Claude Code passes a status line, as a dict ({} when unreadable)."""
+    try:
+        info = json.loads(data) if data and data.strip() else {}
+    except Exception:  # bad JSON, and JSON nested past the recursion limit
+        return {}
+    return info if isinstance(info, dict) else {}
+
+
+def _field(info, *path):
+    for key in path:
+        if not isinstance(info, dict):
+            return None
+        info = info.get(key)
+    return info
+
+
+def tokens_text(n):
+    if n >= 999500:
+        return "%.1fM" % (n / 1e6)
+    if n >= 1000:
+        return "%dk" % round(n / 1000.0)
+    return str(n)
+
+
+def home_path(path):
+    home = os.path.expanduser("~")
+    if path == home or path.startswith(home + "/"):
+        return "~" + path[len(home):]
+    return path
+
+
+def info_variants(info, project=None, name=None):
+    """Claude Code's own facts for the second line, longest form first: model,
+    effort, context used, and the directory when it isn't the project root.
+    Only what the JSON says: effort is absent when the model doesn't take one,
+    and the crew's setting may not be what runs. [] when there is neither a
+    model nor a context figure."""
+    model = _field(info, "model", "display_name") or _field(info, "model", "id")
+    effort = _field(info, "effort", "level")
+    model = " ".join(model.split()) if isinstance(model, str) and model.strip() else None
+    effort = " ".join(effort.split()) if isinstance(effort, str) and effort.strip() else None
+    ctx = tokens = None
+    pct = _field(info, "context_window", "used_percentage")
+    if isinstance(pct, (int, float)) and not isinstance(pct, bool) and math.isfinite(pct):
+        pct = min(100.0, max(0.0, float(pct)))
+        color = "32" if pct < 50 else "33" if pct < 80 else "31"
+        ctx = ("ctx %d%%" % round(pct), color)
+        usage = _field(info, "context_window", "current_usage")
+        if isinstance(usage, dict):
+            n = 0
+            for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"):
+                v = usage.get(k)
+                n += v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
+            if n:
+                tokens = (" (%s)" % tokens_text(n), "2")
+    where = None
+    cwd = _field(info, "workspace", "current_dir") or info.get("cwd")
+    if isinstance(cwd, str) and cwd:
+        root = getattr(project, "root", None)
+        if root is None:
+            where = home_path(cwd)
+        elif os.path.realpath(cwd) != os.path.realpath(root):
+            rel = os.path.relpath(os.path.realpath(cwd), os.path.realpath(root))
+            where = rel if not rel.startswith("..") else home_path(cwd)
+
+    def join(items):
+        parts = []
+        for item in items:
+            if not item:
+                continue
+            if parts:
+                parts.append((" · ", "2"))
+            parts += item
+        return parts
+
+    if not model and not ctx:
+        return []  # nothing from Claude Code worth a line
+    m = [(model, None)] if model else None
+    e = [("effort %s" % effort, None)] if effort else None
+    e_short = [(effort, None)] if effort else None
+    c = [ctx] + ([tokens] if tokens else []) if ctx else None
+    c_short = [ctx] if ctx else None
+    w = [(where, "36")] if where else None
+    forms = [join([m, e, c, w]), join([m, e, c_short, w]), join([m, e, c_short]),
+             join([m, e_short, c_short]), join([m, c_short]), join([c_short or m])]
+    return [f for f in forms if f]
+
+
+def user_config_path():
+    """This machine's rex-crew settings (not a crew's)."""
+    return os.path.join(config_home(), "config.json")
+
+
+def read_user_config():
+    try:
+        cfg = read_json(user_config_path(), {})
+    except CrewError:
+        return {}
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def parse_base_mode(value):
+    """"show", "run", None (off), or False when the value isn't one of them."""
+    if value is None or value is False or value in ("off", "false", "none", ""):
+        return None
+    if value in ("show", "run"):
+        return value
+    return False
+
+
+def base_mode(project=None):
+    """What to do with the user's own Claude Code statusLine command: the crew's
+    "statusline": {"base": ...}, else this machine's config.json, else off."""
+    for cfg in ([project.config] if project is not None else []) + [read_user_config()]:
+        line = cfg.get("statusline") if isinstance(cfg, dict) else None
+        if isinstance(line, dict) and "base" in line:
+            mode = parse_base_mode(line["base"])
+            return mode or None
+    return None
+
+
+def set_base_mode(args):
+    mode = args.set_base
+    value = None if mode == "default" else (mode if mode in ("show", "run") else False)
+    if args.machine:
+        path = user_config_path()
+        try:
+            with open(path) as f:
+                cfg = json.load(f)
+        except FileNotFoundError:
+            cfg = {}
+        except (OSError, ValueError):  # unreadable, or not JSON: never overwrite it
+            cfg = None
+        if not isinstance(cfg, dict):
+            raise CrewError("%s isn't a JSON object; fix or remove %s" % (path, path))
+        line = cfg.get("statusline")
+        if not isinstance(line, dict):
+            line = cfg["statusline"] = {}
+        if value is None:
+            line.pop("base", None)
+        else:
+            line["base"] = value
+        if not line:
+            cfg.pop("statusline", None)
+        os.makedirs(config_home(), exist_ok=True)
+        write_json(user_config_path(), cfg)
+        where = "this machine (%s)" % user_config_path()
+    else:
+        project = resolve_project(args.project)
+        with project.lock():
+            line = project.config.get("statusline")
+            if not isinstance(line, dict):
+                line = project.config["statusline"] = {}
+            if value is None:
+                line.pop("base", None)
+            else:
+                line["base"] = value
+            if not line:
+                project.config.pop("statusline", None)
+            project.save_config()
+        where = "crew %s" % project.name
+    words = {"show": "runs and is shown under the crew line",
+             "run": "runs in the background; its output isn't shown",
+             False: "doesn't run"}
+    if value is None:
+        print("%s: base status line setting cleared (%s)" % (where, "falls back to this "
+              "machine's" if not args.machine else "off unless a crew sets it"))
+    else:
+        print("%s: your own Claude Code statusLine command %s" % (where, words[value]))
+    print("  Claude Code panes pick it up on their next status line refresh.")
 
 
 def statusline_identity(args):
@@ -1942,8 +2164,8 @@ def statusline_identity(args):
     return project, name
 
 
-def crew_statusline(args, width=None, color=False):
-    ident = statusline_identity(args)
+def crew_statusline(args, width=None, color=False, ident=None):
+    ident = ident or statusline_identity(args)
     if not ident:
         return None
     project, name = ident
@@ -2060,8 +2282,10 @@ def claude_base_refresh(args):
     except OSError:
         data = ""
     try:
+        # REX_CREW_STATUSLINE tells the command it runs under the crew line.
         out = subprocess.run(["/bin/sh", "-c", args.base_command], input=data, text=True,
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             env=dict(os.environ, REX_CREW_STATUSLINE="1"),
                              timeout=60).stdout
     except (OSError, subprocess.TimeoutExpired):
         out = ""
@@ -2085,7 +2309,8 @@ def install_project_statusline(project):
 
     It goes in the project's .claude/settings.local.json, which Claude Code
     reloads, so a leader that is already running picks it up too. Panes that
-    are not part of the crew keep showing only the user's own status line.
+    are not part of the crew show only the model/effort/context line (and the
+    user's own status line when the "base" setting asks for it).
     Returns a note for the user, or None when nothing changed.
     """
     path = project_statusline_path(project)
@@ -2150,6 +2375,10 @@ def exclude_from_git(root, relpath):
 def cmd_statusline(args):
     if args.claude_refresh:
         return claude_base_refresh(args)
+    if args.set_base:
+        return set_base_mode(args)
+    if args.machine:
+        raise CrewError("--machine goes with --set-base")
     if args.remove:
         project = resolve_project(args.project)
         print("removed the crew status line from %s" % project_statusline_path(project)
@@ -2163,18 +2392,42 @@ def cmd_statusline(args):
             width = None
     if args.claude:
         # Claude Code shows nothing when this fails, so never fail.
-        data = sys.stdin.read()
+        try:
+            data = sys.stdin.read()
+        except Exception:
+            data = ""
+        try:
+            info = claude_info(data)
+        except Exception:
+            info = {}
         lines = []
+        project = name = None
         try:
-            line = crew_statusline(args, width, color=True)
-            if line:
-                lines.append(line)
+            ident = statusline_identity(args)
+            if ident:
+                project, name = ident
+        except Exception:
+            pass
+        if project is not None:
+            try:
+                lines.append(crew_statusline(args, width, color=True, ident=(project, name)))
+            except Exception:
+                pass
+        try:
+            variants = info_variants(info, project, name)
+            if variants:
+                lines.append(fit_parts(variants, width, color=True))
         except Exception:
             pass
         try:
-            lines += claude_base_lines(data)
+            mode = args.base or base_mode(project)
+            if mode in ("show", "run"):
+                base = claude_base_lines(data)
+                if mode == "show":
+                    lines += base
         except Exception:
             pass
+        lines = [l for l in lines if l]
         if lines:
             print("\n".join(lines))
         return
@@ -4345,7 +4598,15 @@ def build_parser():
     sp.add_argument("name", nargs="?", help="member (default: this pane's)")
     sp.add_argument("--claude", action="store_true",
                     help="run as Claude Code's statusLine command: read its JSON on stdin and "
-                    "add the user's own status line below the crew line")
+                    "add a line with the model, effort and context used")
+    sp.add_argument("--base", choices=("show", "run"),
+                    help="with --claude: run your own statusLine command too, and show its "
+                    "output (show) or not (run); default: the \"statusline\" setting")
+    sp.add_argument("--set-base", choices=("show", "run", "off", "default"),
+                    help="save what --claude does with your own statusLine command, for "
+                    "this crew (or this machine with --machine); default clears it")
+    sp.add_argument("--machine", action="store_true",
+                    help="with --set-base: for every crew on this machine (config.json)")
     sp.add_argument("--width", type=int, help="columns available (default: $COLUMNS)")
     sp.add_argument("--color", action="store_true", help="use ANSI colors")
     sp.add_argument("--remove", action="store_true",

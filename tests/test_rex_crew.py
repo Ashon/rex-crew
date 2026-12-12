@@ -2424,7 +2424,7 @@ class StatuslineTextTest(TempHomeCase):
 
     def test_leader_full(self):
         line = rc.statusline_text(self.project, "leader", None, False, self.snap)
-        self.assertTrue(line.startswith("◆ demo · leader │ "))
+        self.assertTrue(line.startswith("◆ demo · leader · repo crew │ "))
         self.assertIn("alpha ● working", line)
         self.assertIn("bob ! blocked", line)
         self.assertIn("term ▪", line)
@@ -2483,7 +2483,9 @@ class SnapshotTest(TempHomeCase):
         self.assertIsNone(rc.read_snapshot(project))
 
 
-class ClaudeStatuslineTest(TempHomeCase):
+class ClaudeConfigDirCase(TempHomeCase):
+    """A crew project, and Claude Code's config folder in a temporary place."""
+
     def setUp(self):
         TempHomeCase.setUp(self)
         self.project = self.make_project()
@@ -2505,6 +2507,9 @@ class ClaudeStatuslineTest(TempHomeCase):
 
     def info(self):
         return {"workspace": {"project_dir": self.project.root}, "cwd": self.project.root}
+
+
+class ClaudeStatuslineTest(ClaudeConfigDirCase):
 
     def test_start_argv_passes_settings(self):
         argv = rc.start_argv(self.project, self.project.member("bob"))
@@ -2590,6 +2595,235 @@ class ClaudeStatuslineTest(TempHomeCase):
         self.assertIn("isn't valid JSON", rc.install_project_statusline(self.project))
         with open(path) as f:
             self.assertEqual(f.read(), "{oops")
+
+
+class ClaudeLinesTest(ClaudeConfigDirCase):
+    """`rex-crew statusline --claude`: the crew line and Claude Code's own facts."""
+
+    INFO = {"model": {"id": "claude-opus-5-5", "display_name": "Opus 5.5"},
+            "effort": {"level": "high"},
+            "context_window": {"used_percentage": 36.4, "current_usage": {
+                "input_tokens": 4000, "cache_creation_input_tokens": 10000,
+                "cache_read_input_tokens": 130000}}}
+
+    def setUp(self):
+        ClaudeConfigDirCase.setUp(self)
+        rc.write_json(rc.snapshot_path(self.project), dict(snapshot([
+            {"name": "leader", "state": "idle", "pending": 0},
+            {"name": "alpha", "state": "working", "pending": 1},
+            {"name": "bob", "state": "idle", "pending": 0},
+            {"name": "term", "state": "shell", "pending": 0}]), time=time.time()))
+        self.base_calls = []
+
+    def run_line(self, name, info=None, raw=None, columns=None, extra=()):
+        data = raw if raw is not None else json.dumps(
+            info if info is not None else dict(self.INFO, cwd=self.project.root))
+        out = io.StringIO()
+        env = dict(os.environ)
+        env.pop("COLUMNS", None)
+        if columns:
+            env["COLUMNS"] = str(columns)
+        argv = ["statusline", "--claude"] + list(extra)
+        if name:
+            argv = ["-p", self.project.root] + argv + [name]
+        with mock_env(env), mock_attr(sys, "stdin", io.StringIO(data)), \
+                mock_attr(rc, "ensure_relay", lambda *a, **k: self.fail("started a relay")), \
+                mock_attr(rc, "claude_base_lines",
+                          lambda d: self.base_calls.append(d) or ["BASE LINE"]), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = rc.main(argv)
+        self.assertIn(code, (0, None))
+        return [rc.re.sub(r"\033\[[0-9;]*m", "", l) for l in out.getvalue().splitlines()]
+
+    def test_leader(self):
+        lines = self.run_line("leader")
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(lines[0].startswith("◆ demo · leader · repo crew │ alpha ● working"))
+        self.assertTrue(lines[0].endswith("✉ 1 queued"))
+        self.assertEqual(lines[1], "Opus 5.5 · effort high · ctx 36% (144k)")
+        self.assertEqual(self.base_calls, [])  # the user's own command doesn't run
+
+    def test_member_with_its_own_directory(self):
+        sub = os.path.join(self.project.root, "pkg", "web")
+        os.makedirs(sub)
+        info = {"model": {"display_name": "Haiku 5.5"}, "effort": {"level": "low"},
+                "workspace": {"current_dir": sub}, "context_window": {"used_percentage": 85}}
+        lines = self.run_line("bob", info)
+        self.assertEqual(lines, ["◇ demo · bob (crew) │ leader ○",
+                                 "Haiku 5.5 · effort low · ctx 85% · pkg/web"])
+
+    def test_effort_only_from_claude_code(self):
+        # A model without effort.level doesn't take one: the crew's setting
+        # isn't shown in its place.
+        cfg = copy_config()
+        cfg["crew"][1]["effort"] = "high"
+        cfg["defaults"] = {"effort": "high"}
+        write_config(self.project.root, cfg)
+        info = {"model": {"display_name": "Haiku 5.5"}, "context_window": {"used_percentage": 3}}
+        self.assertEqual(self.run_line("bob", info)[1], "Haiku 5.5 · ctx 3%")
+
+    def test_context_color(self):
+        out = io.StringIO()
+        variants = rc.info_variants({"context_window": {"used_percentage": 90}})
+        self.assertEqual(variants[0], [("ctx 90%", "31")])
+        self.assertEqual(rc.info_variants({"context_window": {"used_percentage": 10}})[0],
+                         [("ctx 10%", "32")])
+
+    def test_width(self):
+        wide = self.run_line("leader", columns=200)
+        for columns in (80, 50, 36, 24):
+            lines = self.run_line("leader", columns=columns)
+            self.assertEqual(len(lines), 2, columns)
+            for line in lines:
+                self.assertLessEqual(len(line), max(columns - 4, 10), (columns, line))
+        self.assertEqual(self.run_line("leader", columns=30)[1], "Opus 5.5 · high · ctx 36%")
+        self.assertEqual(self.run_line("leader", columns=24)[1], "Opus 5.5 · ctx 36%")
+
+    def test_missing_or_bad_json(self):
+        for raw in ("", "{oops", "[1, 2]", json.dumps({"model": None, "effort": "x",
+                                                       "context_window": {
+                                                           "used_percentage": None,
+                                                           "current_usage": None}})):
+            lines = self.run_line("leader", raw=raw)
+            self.assertEqual(len(lines), 1, raw)  # the crew line; nothing to add
+            self.assertTrue(lines[0].startswith("◆ demo · leader"))
+        # Crew settings don't make a line of their own.
+        cfg = copy_config()
+        cfg["leader"].update(model="opus", effort="high")
+        write_config(self.project.root, cfg)
+        self.assertEqual(len(self.run_line("leader", raw="")), 1)
+        self.assertEqual(len(self.run_line("leader", {"effort": {"level": "high"},
+                                                      "cwd": "/elsewhere"})), 1)
+
+    def test_deeply_nested_json_never_fails(self):
+        raw = "[" * 100000 + "]" * 100000
+        self.assertEqual(len(self.run_line("leader", raw=raw)), 1)
+        raw = '{"model": ' + "[" * 100000 + "]" * 100000 + "}"
+        self.assertEqual(len(self.run_line("leader", raw=raw)), 1)
+
+    def test_bad_context_figures(self):
+        for pct, shown in ((float("nan"), None), (float("inf"), None), (-5, "ctx 0%"),
+                           (1e300, "ctx 100%"), (250, "ctx 100%"), (True, None), ("40", None)):
+            parts = rc.info_variants({"model": {"display_name": "M"},
+                                      "context_window": {"used_percentage": pct}})[0]
+            text = "".join(t for t, _ in parts)
+            self.assertEqual(text, "M" + (" · " + shown if shown else ""), pct)
+        raw = '{"model": {"display_name": "M"}, "context_window": {"used_percentage": NaN}}'
+        self.assertEqual(self.run_line("leader", raw=raw)[1], "M")
+
+    def test_wide_characters_count_twice(self):
+        self.assertEqual(rc.text_width("ab"), 2)
+        self.assertEqual(rc.text_width("프로젝트"), 8)
+        self.assertEqual(rc.text_width("ｆｕｌｌ"), 8)
+        self.assertEqual(rc.text_width("◆ ● ✓"), 5)  # narrow or ambiguous: one column
+        sub = os.path.join(self.project.root, "문서", "설계")
+        os.makedirs(sub)
+        info = dict(self.INFO, workspace={"current_dir": sub})
+        for columns in (60, 50, 40, 30, 20):
+            for line in self.run_line("leader", info, columns=columns):
+                self.assertLessEqual(rc.text_width(line), max(columns - 4, 10), (columns, line))
+        self.assertIn("문서/설계", self.run_line("leader", info, columns=80)[1])
+        cut = rc.cut_to_width("가나다라마바", 7)
+        self.assertEqual((cut, rc.text_width(cut)), ("가나다…", 7))
+
+    def test_a_pane_outside_the_crew(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("REX_")}
+        env.update(REX_CREW_HOME=self.home, REX_CREW_CONFIG_HOME=self.config_home)
+        with mock_env(env):
+            lines = self.run_line(None, dict(self.INFO, cwd="/srv/app"))
+        self.assertEqual(lines, ["Opus 5.5 · effort high · ctx 36% (144k) · /srv/app"])
+
+    def set_crew_base(self, value):
+        cfg = copy_config()
+        cfg["statusline"] = {"base": value}
+        write_config(self.project.root, cfg)
+
+    def test_base_show_and_run(self):
+        self.set_crew_base("show")
+        lines = self.run_line("bob")
+        self.assertEqual((len(lines), lines[-1], len(self.base_calls)), (3, "BASE LINE", 1))
+        self.set_crew_base("run")
+        lines = self.run_line("bob")
+        self.assertEqual((len(lines), len(self.base_calls)), (2, 2))  # ran, not shown
+        self.assertNotIn("BASE LINE", lines)
+        self.set_crew_base(False)
+        self.run_line("bob")
+        self.assertEqual(len(self.base_calls), 2)
+        self.assertEqual(len(self.run_line("bob", extra=["--base", "show"])), 3)
+
+    def test_machine_setting_and_crew_override(self):
+        rc.write_json(rc.user_config_path(), {"statusline": {"base": "run"}})
+        self.run_line("bob")
+        self.assertEqual(len(self.base_calls), 1)
+        self.set_crew_base(False)  # the crew's say wins
+        self.run_line("bob")
+        self.assertEqual(len(self.base_calls), 1)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("REX_")}
+        env.update(REX_CREW_HOME=self.home, REX_CREW_CONFIG_HOME=self.config_home)
+        with mock_env(env):
+            self.run_line(None)  # a pane outside any crew follows this machine
+        self.assertEqual(len(self.base_calls), 2)
+
+    def test_set_base_machine_never_replaces_a_bad_config(self):
+        path = rc.user_config_path()
+        for body in ("{oops", "[1]"):
+            with open(path, "w") as f:
+                f.write(body)
+            err = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                code = rc.main(["statusline", "--set-base", "run", "--machine"])
+            self.assertEqual(code, 1)
+            self.assertIn("fix or remove %s" % path, err.getvalue())
+            with open(path) as f:
+                self.assertEqual(f.read(), body)
+        if os.geteuid() != 0:  # root reads it anyway
+            with open(path, "w") as f:
+                f.write('{"keep": 1}')
+            os.chmod(path, 0)  # rmtree removes it anyway: that takes the folder's mode
+            with contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(rc.main(["statusline", "--set-base", "run", "--machine"]), 1)
+            os.chmod(path, 0o600)
+            self.assertEqual(rc.read_json(path), {"keep": 1})
+
+    def test_machine_needs_set_base(self):
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = rc.main(["-p", self.project.root, "statusline", "--machine"])
+        self.assertEqual(code, 1)
+        self.assertIn("--machine goes with --set-base", err.getvalue())
+
+    def test_bad_base_value_is_refused(self):
+        self.set_crew_base("always")
+        with self.assertRaises(rc.CrewError):
+            rc.Project(self.project.root)
+        rc.write_json(rc.user_config_path(), {"statusline": {"base": "always"}})
+        self.assertIsNone(rc.base_mode(None))  # a bad machine setting is just off
+
+    def test_set_base(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc.main(["-p", self.project.root, "statusline", "--set-base", "run"])
+            self.assertEqual(rc.Project(self.project.root).config["statusline"], {"base": "run"})
+            rc.main(["-p", self.project.root, "statusline", "--set-base", "off"])
+            self.assertEqual(rc.Project(self.project.root).config["statusline"], {"base": False})
+            rc.main(["-p", self.project.root, "statusline", "--set-base", "default"])
+            self.assertNotIn("statusline", rc.Project(self.project.root).config)
+            rc.main(["statusline", "--set-base", "show", "--machine"])
+            self.assertEqual(rc.read_json(rc.user_config_path()), {"statusline": {"base": "show"}})
+            rc.main(["statusline", "--set-base", "default", "--machine"])
+            self.assertEqual(rc.read_json(rc.user_config_path()), {})
+        self.assertIn("in the background", out.getvalue())
+
+    def test_base_command_runs_with_rex_crew_statusline_set(self):
+        cache = os.path.join(self.home, "sl", "x.json")
+        os.makedirs(os.path.dirname(cache))
+        with open(cache + ".in", "w") as f:
+            f.write("{}")
+        args = types.SimpleNamespace(claude_refresh=cache, key="k",
+                                     base_command='echo "crew=$REX_CREW_STATUSLINE"')
+        rc.claude_base_refresh(args)
+        self.assertEqual(rc.read_json(cache)["lines"], ["crew=1"])
 
 
 class PaneEnvTest(TempHomeCase):
