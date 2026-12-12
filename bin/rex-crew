@@ -1295,13 +1295,17 @@ def create_window(rex, project, session_id, members, focus=True):
     return res.get("window_id")
 
 
-def add_crew_panes(rex, project, world, session_id, missing):
-    """Split new crew panes into the project's window."""
+def add_crew_panes(rex, project, world, session_id, window_id, missing):
+    """Split new crew panes into the project's window (window_id)."""
     if not missing:
         return
     lead = project.slot("leader").get("block_id")
+    # Only panes in that window can anchor the split. A crew pane left in
+    # another tab (one that wouldn't close) isn't in this session's window,
+    # and splitting next to it would fail.
     existing = [project.slot(m["name"]).get("block_id") for m in project.members()
-                if world.alive(project.slot(m["name"]).get("block_id"))]
+                if world.alive(project.slot(m["name"]).get("block_id"))
+                and world.blocks[project.slot(m["name"])["block_id"]].get("window_id") == window_id]
     if existing:
         anchor, direction, ratio = existing[-1], "vertical", 1.0 / (len(missing) + 1)
         layout = stack(crew_nodes(project, missing))
@@ -2984,7 +2988,7 @@ def ensure_up(rex, project, world, adopt_block=None, session_hint=None, fresh=Fa
                 moved.append(name)
     missing = [m for m in project.members()
                if not world.alive(project.slot(m["name"]).get("block_id"))]
-    add_crew_panes(rex, project, world, session_id, missing)
+    add_crew_panes(rex, project, world, session_id, window_id, missing)
     if not created:
         rex.api("session.set_window_label", {"window_id": window_id, "label": project.name},
                 session=session_id, check=False)

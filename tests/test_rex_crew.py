@@ -1917,6 +1917,48 @@ class CycleCommandTest(TempHomeCase):
         self.assertEqual(code, 1)
 
 
+class AddCrewPanesTest(TempHomeCase):
+    """New crew panes split next to a pane in the target window only."""
+
+    class Rex(object):
+        def __init__(self):
+            self.calls = []
+
+        def api(self, method, params=None, session=None, check=True):
+            self.calls.append((method, params, session))
+            return {"block_ids": ["block:new"]}
+
+    class World(object):
+        def __init__(self, blocks):
+            self.blocks = blocks
+
+        def alive(self, b):
+            return bool(b) and b in self.blocks
+
+    def split(self, alpha_window):
+        p = self.make_project()
+        p.state["leader"] = {"block_id": "block:lead"}
+        p.state["crew"] = {"alpha": {"block_id": "block:a"}}
+        world = self.World({"block:lead": {"session_id": "s-new", "window_id": "w-new"},
+                            "block:a": {"session_id": "s-x", "window_id": alpha_window}})
+        rex = self.Rex()
+        bob = [m for m in p.members() if m["name"] == "bob"]
+        rc.add_crew_panes(rex, p, world, "s-new", "w-new", bob)
+        (method, params, session), = rex.calls
+        self.assertEqual((method, session), ("session.new_split", "s-new"))
+        self.assertEqual(world.blocks["block:new"]["window_id"], "w-new")
+        self.assertEqual(p.slot("bob")["block_id"], "block:new")
+        return params
+
+    def test_a_crew_pane_left_in_another_tab_is_not_the_anchor(self):
+        params = self.split("w-old")  # alpha's pane didn't close during adopt
+        self.assertEqual((params["anchor_id"], params["direction"]), ("block:lead", "horizontal"))
+
+    def test_a_crew_pane_in_the_window_is(self):
+        params = self.split("w-new")
+        self.assertEqual((params["anchor_id"], params["direction"]), ("block:a", "vertical"))
+
+
 class BlockTargetTest(unittest.TestCase):
     def test_every_block_command_names_the_blocks_session(self):
         calls = []
