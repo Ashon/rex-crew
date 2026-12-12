@@ -1460,6 +1460,21 @@ class SettingsCliTest(SettingsCase):
                          {"effort": "high", "model": {"claude": "sonnet"}})
         self.assertIn("default model sonnet for claude members: a", out)
 
+    def test_an_undefined_agent_doesnt_break_config_or_set(self):
+        p = self.project_with([{"name": "u", "agent": "ghost", "effort": "high"},
+                               {"name": "c", "agent": "claude"}],
+                              leader={"agent": "phantom"})
+        code, out, err = self.cli("-p", p.root, "config")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["crew"][0]["agent"], "ghost")  # JSON still printed
+        self.assertRegex(err, r"u\s+ghost\s+effort high \(agent not defined\)")
+        code, out, err = self.cli("-p", p.root, "set", "effort", "medium")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(rc.read_json(p.config_path)["defaults"], {"effort": "medium"})
+        self.assertRegex(out, r"c\s+claude\s+effort medium \(crew default\)")
+        code, out, err = self.cli("-p", p.root, "set", "model", "m", "--for", "c")
+        self.assertEqual(code, 0, err)
+
     def test_init_with_an_unknown_leader_agent_and_defaults(self):
         root = tempfile.mkdtemp(prefix="rex-crew-init-")
         self.addCleanup(shutil.rmtree, root, True)
@@ -1532,6 +1547,9 @@ class RelayCodeWatchTest(TempHomeCase):
         self.script("import sys\nsys.exit(0)\n")  # a working version again
         watch.changed(self.said.append)
         self.assertTrue(watch.changed(self.said.append))
+
+    def test_the_smoke_test_is_short(self):
+        self.assertLessEqual(rc.RELAY_CODE_SMOKE, 5)  # the relay waits for it
 
     def test_smoke_test_runs_version_with_this_python(self):
         calls = []

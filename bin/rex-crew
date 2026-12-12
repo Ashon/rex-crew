@@ -955,7 +955,9 @@ def settings_summary(project):
     """Lines with each pane's effective effort and model."""
     lines = []
     for member in [project.leader_cfg()] + project.members():
-        preset = project.preset(member["agent"])
+        # An agent nobody defined must not stop `config` or `set` from showing
+        # the rest; it can't start anyway, and `up` says so.
+        preset = known_preset(project, member["agent"])
         parts = []
         for key in SETTINGS:
             value, source = member_setting(project, member, key)
@@ -965,7 +967,9 @@ def settings_summary(project):
             text = "%s %s" % (key, value)
             if source == "crew default":
                 text += " (crew default)"
-            if not setting_supported(preset, key):
+            if preset is None:
+                text += " (agent not defined)"
+            elif not setting_supported(preset, key):
                 text += " (ignored by %s)" % member["agent"]
             elif raw_setting_args(preset, member, key):
                 text += " (overridden by args)"
@@ -1647,7 +1651,9 @@ def ensure_relay(project, rex_bin=None):
 
 
 RELAY_CODE_CHECK = 5   # seconds between checks for a new rex-crew script
-RELAY_CODE_SMOKE = 15  # seconds the new script gets to run `version`
+RELAY_CODE_SMOKE = 5   # seconds the new script gets to run `version`; the
+                       # relay delivers nothing meanwhile, and a healthy run takes
+                       # well under one
 
 
 def script_signature(path=None):

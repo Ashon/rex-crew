@@ -461,7 +461,7 @@ between pasting and pressing Enter), and `effort_args`, `efforts`,
   When `bin/rex-crew` changes on disk (an update), the relay restarts itself
   with the new code, keeping its pid. It waits until the file settles and
   compiles, and until the new script runs `rex-crew version` and exits 0
-  within 15 seconds; then it logs "rex-crew changed on disk; restarting the
+  within 5 seconds; then it logs "rex-crew changed on disk; restarting the
   relay with the new code". If any check fails, the running relay carries on
   and logs why, once for that version of the file.
 - **Restarts.** Rex resumes Claude Code through its program resume protocol.
