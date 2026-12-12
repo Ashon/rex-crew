@@ -3174,7 +3174,8 @@ class LuaStalenessTest(TempHomeCase):
             f.write(text)
 
     def staleness(self, actions, code=0):
-        env = {k: v for k, v in os.environ.items() if k != "REX_CREW_SERVER_INSTANCE"}
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("REX_CREW_SERVER_INSTANCE", "REX_SERVER")}
         with mock_env(env), mock_attr(rc, "run_rex", lambda b, argv, t: (
                 code, json.dumps({"actions": actions}), "")), \
                 mock_attr(rc, "rex_config_path", lambda: "/nowhere/rex/init.lua"):
@@ -3844,10 +3845,30 @@ class MailboxTest(TempHomeCase):
     def test_source_ids_are_found_only_near_the_end(self):
         rc.mail_message(self.project, "alpha", "x", src="outbox:a")
         self.assertEqual(rc.mail_message(self.project, "alpha", "x", src="outbox:a")["seq"], 1)
+        self.assertEqual(rc.mail_message(self.project, "alpha", "y")["seq"], 2)  # no src: always
         with mock_attr(rc, "MAIL_SRC_SCAN", 10):  # long gone: not looked for
             self.assertEqual(rc.mail_message(self.project, "alpha", "x", src="outbox:a")["seq"],
+                             3)
+
+    def test_a_message_longer_than_the_look_back_is_found(self):
+        big = "x" * 3000
+        rc.mail_message(self.project, "alpha", "small", src="outbox:s")
+        rc.mail_message(self.project, "alpha", big, src="outbox:big")
+        with mock_attr(rc, "MAIL_SRC_SCAN", 100), mock_attr(rc, "MAIL_TAIL_CHUNK", 64):
+            self.assertEqual(rc.mail_message(self.project, "alpha", big, src="outbox:big")["seq"],
                              2)
-        self.assertEqual(rc.mail_message(self.project, "alpha", "y")["seq"], 3)  # no src: always
+            self.assertEqual(rc.mail_message(self.project, "alpha", "small",
+                                             src="outbox:s")["seq"], 3)  # out of reach
+        self.assertEqual(len(rc.read_mail(self.project)), 3)
+
+    def test_a_shared_source_id_with_other_content_is_filed(self):
+        rc.mail_message(self.project, "alpha", "one", src="log:abcd")
+        self.assertEqual(rc.mail_message(self.project, "bob", "one", src="log:abcd")["seq"], 2)
+        self.assertEqual(rc.mail_message(self.project, "alpha", "two", src="log:abcd")["seq"], 3)
+        # A retry of each still finds its own copy.
+        self.assertEqual(rc.mail_message(self.project, "alpha", "one\n", src="log:abcd")["seq"], 1)
+        self.assertEqual(rc.mail_message(self.project, "bob", "one", src="log:abcd")["seq"], 2)
+        self.assertEqual(len(rc.read_mail(self.project)), 3)
 
     def test_relay_files_older_pending_reports_before_the_outbox(self):
         rc.rewrite_log(self.project, [{"id": "p1", "at": "2026-01-01T00:00:00Z", "from": "bob",
@@ -3942,6 +3963,9 @@ class MailNoticeTest(TempHomeCase):
         self.assertIsNotNone(self.notify())
 
     def test_a_leader_that_reports_no_state(self):
+        self.project.config["agents"] = {"mine": {"start": ["mine"], "prompt": "positional",
+                                                  "session": "none"}}
+        self.project.config["leader"] = {"agent": "mine"}
         self.mail()
         self.rex._state = None  # a custom agent: same rules, no state needed
         self.assertIsNotNone(self.notify())
@@ -3957,6 +3981,40 @@ class MailNoticeTest(TempHomeCase):
         self.assertIsNone(self.notify())
         self.state("idle")
         self.assertIsNotNone(self.notify())
+
+    def test_claude_and_opencode_without_state_arent_ready(self):
+        # Both report their state whenever they run: none means a startup
+        # question or a crash, not an agent that never reports.
+        for agent in ("claude", "opencode"):
+            self.project.config["leader"] = {"agent": agent}
+            self.mail()
+            self.rex._state = None
+            self.assertIsNone(self.notify(), agent)
+        self.project.config["agents"] = {"claude": {"submit_delay": 0.1}}  # an override keeps it
+        self.project.config["leader"] = {"agent": "claude"}
+        self.assertIsNone(self.notify())
+        self.state("idle")
+        self.assertIsNotNone(self.notify())
+
+    def test_a_failing_flush_after_filing_is_only_a_warning(self):
+        rex = self.rex
+
+        def broken(*a):
+            raise rc.CrewError("rex went away")
+
+        with mock_attr(rc, "Rex", lambda: rex), mock_attr(rc, "World", lambda r: self.world), \
+                mock_attr(rc, "ensure_relay", lambda *a: False), \
+                mock_attr(rc, "flush_pending", broken):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                results = rc.send_message(self.project, "alpha", ["leader"], "done")
+            self.assertEqual(results, [("leader", "mailed", "#1")])
+            self.assertIn("older pending messages weren't retried (rex went away)",
+                          err.getvalue())
+            self.assertEqual(len(rc.read_mail(self.project)), 1)
+            # Without a message filed, the failure is the send's.
+            with self.assertRaises(rc.CrewError):
+                rc.send_message(self.project, "leader", ["alpha"], "go")
 
     def notices_over(self, seconds, step=10):
         count = 0
@@ -4107,6 +4165,81 @@ class LeaderBriefMailTest(TempHomeCase):
         self.assertIn("mail next", text)
         self.assertIn("one message at a time", text)
         self.assertNotIn("report back by typing into your prompt", text)
+
+
+class ServerIsLocalTest(unittest.TestCase):
+    """reload_rex and lua_staleness only act on this machine's Rex."""
+
+    def check(self, server, ids, instance=None):
+        calls = []
+
+        def run_rex(b, argv, t, env=None):
+            env = os.environ if env is None else env
+            calls.append(env.get("REX_SERVER"))
+            if "REX_SERVER" not in env:  # this machine's own server: never started by asking
+                self.assertIn("--autostart=false", argv)
+            hid = ids.get(env.get("REX_SERVER"))
+            return (0, json.dumps({"host_id": hid}), "") if hid else (1, "", "connection refused")
+
+        env = {k: v for k, v in os.environ.items() if not k.startswith("REX_")}
+        if server is not None:
+            env["REX_SERVER"] = server
+        if instance:
+            env["REX_CREW_SERVER_INSTANCE"] = instance
+        with mock_env(env), mock_attr(rc, "run_rex", run_rex):
+            try:
+                rc.check_server_is_local("rex", timeout=1)
+                return None, calls
+            except rc.CrewError as e:
+                return str(e), calls
+
+    def test_unix_socket_unset_and_pinned_need_no_lookup(self):
+        for server in ("unix:///tmp/rex.sock", "/tmp/rex.sock", None, ""):
+            self.assertEqual(self.check(server, {}), (None, []))
+        self.assertEqual(self.check("tcp://far:1", {}, instance="i-1"), (None, []))
+
+    def test_loopback_addresses_are_this_machine(self):
+        # host_id is per server: a second server here answers with its own.
+        for server in ("http://127.0.0.1:7000", "tcp://127.8.9.10:1", "http://[::1]:7000",
+                       "http://localhost:7000", "localhost:7000", "127.0.0.1:7000",
+                       "http://LOCALHOST"):
+            self.assertEqual(self.check(server, {server: "h-other", None: "h-me"}), (None, []),
+                             server)
+        for server in ("http://128.0.0.1:7000", "http://10.0.0.5:7000", "http://pro.ts.net:7000",
+                       "http://localhost.evil.com:1", "http://[::2]:7000", "http://["):
+            err, calls = self.check(server, {server: "h-other", None: "h-me"})
+            self.assertIsNotNone(err, server)
+            self.assertTrue(calls, server)
+
+    def test_same_host_id_is_this_machine(self):
+        err, calls = self.check("tcp://me.ts.net:7000", {"tcp://me.ts.net:7000": "h-me",
+                                                         None: "h-me"})
+        self.assertIsNone(err)
+        self.assertEqual(calls, ["tcp://me.ts.net:7000", None])  # then without REX_SERVER
+
+    def test_another_host_or_no_answer_is_skipped(self):
+        err, _ = self.check("tcp://pro:7000", {"tcp://pro:7000": "h-pro", None: "h-me"})
+        self.assertIn("answers as host h-pro, not this machine (h-me)", err)
+        err, _ = self.check("tcp://pro:7000", {None: "h-me"})
+        self.assertIn("no answer from it", err)
+        err, _ = self.check("tcp://pro:7000", {"tcp://pro:7000": "h-pro"})
+        self.assertIn("no answer from this machine's own server", err)
+
+    def test_reload_and_staleness_skip_another_machine(self):
+        def refuse(b, timeout=None):
+            raise rc.CrewError("REX_SERVER=tcp://pro:7000 answers as host h-pro")
+
+        ran = []
+        env = {k: v for k, v in os.environ.items() if k != "REX_CREW_SERVER_INSTANCE"}
+        with mock_env(env), mock_attr(rc, "check_server_is_local", refuse), \
+                mock_attr(rc, "run_rex", lambda *a, **k: ran.append(a) or (0, "{}", "")):
+            out = rc.reload_rex("rex", ROOT)
+            st = rc.lua_staleness("rex", ROOT)
+        self.assertEqual(ran, [])  # nothing reloaded, nothing listed
+        self.assertFalse(out["ok"])
+        self.assertIn("answers as host h-pro", out["error"])
+        self.assertIsNone(st["stale"])
+        self.assertIn("answers as host h-pro", st["why"])
 
 
 class FakeRexCli(object):

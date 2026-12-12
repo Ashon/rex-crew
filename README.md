@@ -72,6 +72,10 @@ switch), and only then, since a reload cancels any action running at that
 moment. When it can't tell which file Rex runs, or Rex runs an older copy
 that `update` doesn't refresh, it only says so. `--check` says it would
 reload; a refusal only notes it, and `rex config reload` applies the file.
+With `REX_SERVER` set to an address that isn't this machine's Rex, `update`
+doesn't reload it and says so (use `--host` for another machine). A unix
+socket or a loopback address (`localhost`, `127.x`, `::1`) counts as this
+machine.
 
 - **Skills.** Claude Code reads the plugin from the checkout, and every agent
   loads skills when its session starts (or with `/reload-plugins` in Claude
@@ -363,9 +367,10 @@ The leader then reads one message at a time and handles it before the next.
 There is one notice per batch. After the leader reads something, or when new
 mail arrives after it has seen the last notice, the next one comes at once.
 While nothing is read, the notice repeats after 2 minutes, then 5, then
-every 10. None comes while the leader is busy or blocked. A leader whose
-agent reports no state (`status` marks it `[agent reports no state]`) still
-gets notices, except Codex, which only gets them once it reports a state.
+every 10. None comes while the leader is busy or blocked. Claude Code,
+Codex and OpenCode get notices only once they report a state, so a notice's
+Enter never answers a startup dialog. Only a custom agent that reports no
+state (`status` marks it `[agent reports no state]`) gets them anyway.
 If the notice can't be typed after a
 message was filed, `send`/`report` only warns; the relay tries again.
 

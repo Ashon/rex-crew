@@ -17,6 +17,7 @@ import datetime
 import fcntl
 import glob
 import hashlib
+import ipaddress
 import json
 import math
 import os
@@ -78,6 +79,9 @@ OUTBOX_DIR = "outbox"
 #                 name a new session after the member
 #   status_required  deliver only while the agent reports its state (Codex reports
 #                 nothing while its startup questions are on screen)
+#   reports_state  the agent reports its state whenever it runs, so no state means
+#                 it isn't ready (a startup question, a crash); the leader gets no
+#                 mail notice then. Agents without it (custom ones) still get notices
 #   submit_delay  seconds between pasting a message and pressing Enter
 #   effort_args   argv that sets the reasoning effort ({effort}); absent when the
 #                 agent has no such option
@@ -97,6 +101,7 @@ AGENT_PRESETS = {
         "prompt": "positional",
         "session": "reported",
         "session_flag": "--resume",
+        "reports_state": True,
         "submit_delay": 0.6,
         "effort_args": ["--effort", "{effort}"],
         "efforts": ["low", "medium", "high", "xhigh", "max"],
@@ -114,6 +119,7 @@ AGENT_PRESETS = {
         "statusline": ["-c", CODEX_STATUS_LINE],
         "rename": "/rename {project}/{name}",
         "status_required": True,
+        "reports_state": True,
         "prompt": "positional",
         "session": "codex",
         "submit_delay": 0.6,
@@ -131,6 +137,7 @@ AGENT_PRESETS = {
         "prompt": "--prompt",
         "session": "assigned",
         "session_prefix": "ses_rc",
+        "reports_state": True,
         "submit_delay": 0.5,
     },
     "shell": {
@@ -1700,7 +1707,7 @@ def send_message(project, sender, targets, text, force=False):
             # reports an older rex-crew left pending go in first, as they came first.
             with project.lock():
                 migrate_log_to_mail(project)
-                msg = mail_message(project, sender, text, src="send:" + secrets.token_hex(6))
+                msg = mail_message(project, sender, text, src="send:" + secrets.token_hex(16))
             results["leader"] = ("leader", "mailed", "#%d" % msg["seq"])
         except OSError:
             # Nothing was filed (mail_message raises only then): the state
@@ -1723,7 +1730,15 @@ def send_message(project, sender, targets, text, force=False):
             ensure_relay(project)  # it tells the leader
         return [results[t] for t in targets]
     with project.lock():
-        flush_pending(rex, project, world)
+        try:
+            flush_pending(rex, project, world)
+        except (CrewError, OSError) as e:
+            if results.get("leader", ("", ""))[1] != "mailed":
+                raise
+            # The leader's copy is filed: failing now would make a retry file
+            # it twice. The older messages wait for the relay.
+            print("rex-crew: warning: older pending messages weren't retried (%s); the "
+                  "relay tries again" % e, file=sys.stderr)
         for target in direct:
             if target == "leader":  # the mailbox wasn't writable
                 write_outbox(project, sender, [target], text)
@@ -1830,28 +1845,40 @@ def last_mail_seq(project):
     return 0
 
 
-def mail_with_src(project, src):
-    """The message filed from source src, looking back MAIL_SRC_SCAN bytes from
-    the end of the mailbox: a retry after a crash comes soon after the first
-    try, so the first one is near the end."""
+def mail_with_src(project, src, sender=None, text=None):
+    """The message filed from source src (and, when given, from sender with
+    text: two sources that happen to share an id stay apart), looking back
+    MAIL_SRC_SCAN bytes from the end of the mailbox: a retry after a crash comes
+    soon after the first try, so the first one is near the end. The line the
+    look-back starts in is read whole, however long it is."""
     try:
         f = open(mail_path(project), "rb")
     except FileNotFoundError:
         return None
     with f:
         f.seek(0, os.SEEK_END)
-        size = f.tell()
-        start = max(0, size - MAIL_SRC_SCAN)
+        start = max(0, f.tell() - MAIL_SRC_SCAN)
+        while start > 0:  # back to the start of the line it falls in
+            step = min(MAIL_TAIL_CHUNK, start)
+            f.seek(start - step)
+            nl = f.read(step).rfind(b"\n")
+            if nl >= 0:
+                start = start - step + nl + 1
+                break
+            start -= step
         f.seek(start)
         lines = f.read().split(b"\n")
-    if start:
-        lines = lines[1:]  # cut in the middle
     needle = json.dumps(src).encode("utf-8")
     for line in reversed(lines):
         if needle in line:
             msg = parse_mail_line(line)
-            if msg and msg.get("src") == src:
-                return msg
+            if not msg or msg.get("src") != src:
+                continue
+            if sender is not None and msg.get("from") != sender:
+                continue
+            if text is not None and msg.get("text") != text.strip():
+                continue
+            return msg
     return None
 
 
@@ -1869,7 +1896,7 @@ def mail_message(project, sender, text, sent_at=None, via=None, src=None):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with mail_lock(project):
         if src:
-            done = mail_with_src(project, src)
+            done = mail_with_src(project, src, sender, text)
             if done:
                 return done
         msg = {"seq": last_mail_seq(project) + 1, "id": secrets.token_hex(4), "at": now_iso(),
@@ -2075,9 +2102,11 @@ def notify_leader(rex, project, world):
             notice["seen"] = True
             write_json(mail_state_path(project), ms)
         if state is None:
-            # An agent that reports no state at all gets notices too, by the
-            # same rules; one that always reports (status_required) isn't ready.
-            if project.preset(agent).get("status_required"):
+            # An agent known to report its state (Claude Code, Codex, OpenCode)
+            # isn't ready without one: a startup question, a crash. Only a custom
+            # agent, which may never report, gets notices by the same rules.
+            preset = project.preset(agent)
+            if preset.get("reports_state") or preset.get("status_required"):
                 return False
         elif state not in ("idle", "done"):
             return False  # never into a busy, blocked or failed leader
@@ -4208,11 +4237,11 @@ def label_row(row, host=None):
     return row
 
 
-def run_rex(rex_bin, argv, timeout):
+def run_rex(rex_bin, argv, timeout, env=None):
     """Run rex; return (returncode, stdout, error text). Never raises."""
     try:
         p = subprocess.run([rex_bin] + list(argv), capture_output=True, text=True,
-                           timeout=timeout)
+                           timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
         return None, "", "no answer within %gs" % timeout
     except OSError as e:
@@ -4681,6 +4710,57 @@ def plan_update(root, fetch=True, fetch_timeout=120):
     return plan
 
 
+def is_loopback_endpoint(target):
+    """Whether a Rex endpoint (http://127.0.0.1:7000, tcp://[::1]:7000,
+    localhost:7000) names a loopback host, which is always this machine."""
+    try:
+        host = urllib.parse.urlsplit(target if "://" in target else "//" + target).hostname
+    except ValueError:  # a malformed address, such as "http://["
+        return False
+    if not host:
+        return False
+    if host.lower() == "localhost" or host.lower().endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def check_server_is_local(rex_bin, timeout=HOST_TIMEOUT):
+    """Reloading Rex, or reading which rex_crew.lua it runs, is about this
+    machine's server and this checkout. Outside an action (where the pin
+    checks the server), REX_SERVER may name another machine's server, which
+    can have a file at the same path. A unix socket is on this machine; any
+    loopback address too (host_id is per server, not per machine, so a second
+    server here would not match); any other address must answer with the
+    host_id of this machine's own server (the one rex reaches without
+    REX_SERVER). Raises CrewError otherwise."""
+    if os.environ.get("REX_CREW_SERVER_INSTANCE"):
+        return  # check_pinned_server covers it
+    target = (os.environ.get("REX_SERVER") or "").strip()
+    if not target or target.startswith(("unix:", "/")) or is_loopback_endpoint(target):
+        return
+    there = server_host_id(rex_bin, None, timeout)
+    env = dict(os.environ)
+    env.pop("REX_SERVER", None)
+    # --autostart=false: asking must not start a server that wasn't running.
+    code, out, _ = run_rex(rex_bin, ["--autostart=false", "--timeout", "%gs" % timeout,
+                                     "whoami", "--json"], timeout + 2, env=env)
+    try:
+        here = (json.loads(out or "{}") or {}).get("host_id") if code == 0 else None
+    except (ValueError, AttributeError):
+        here = None
+    if there and here and there == here:
+        return
+    raise CrewError("REX_SERVER=%s %s; skipped, as it may be another machine's Rex. Run it "
+                    "without REX_SERVER, or there with `rex-crew update --host HOST`"
+                    % (target, "answers as host %s, not this machine (%s)" % (there, here)
+                       if there and here else "can't be matched to this machine (%s)"
+                       % ("no answer from it" if not there else
+                          "no answer from this machine's own server")))
+
+
 def reload_rex(rex_bin, root):
     """`rex config reload` here, and where Rex loads rex_crew.lua from.
     {ok, generation, diagnostics, error, loaded_from, note}."""
@@ -4688,6 +4768,7 @@ def reload_rex(rex_bin, root):
            "loaded_from": None, "note": None}
     try:
         check_pinned_server(rex_bin)  # never reload a server nobody asked about
+        check_server_is_local(rex_bin)
     except CrewError as e:
         out["error"] = str(e)
         return out
@@ -4782,6 +4863,7 @@ def lua_staleness(rex_bin, root):
     file it was read from, and that exact file is compared."""
     try:
         check_pinned_server(rex_bin)
+        check_server_is_local(rex_bin)
     except CrewError as e:
         return {"stale": None, "why": str(e)}
     actions = rex_actions(rex_bin)
