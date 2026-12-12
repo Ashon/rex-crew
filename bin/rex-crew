@@ -75,6 +75,11 @@ OUTBOX_DIR = "outbox"
 #   status_required  deliver only while the agent reports its state (Codex reports
 #                 nothing while its startup questions are on screen)
 #   submit_delay  seconds between pasting a message and pressing Enter
+#   effort_args   argv that sets the reasoning effort ({effort}); absent when the
+#                 agent has no such option
+#   efforts       the effort levels the agent accepts (checked when set)
+#   effort_flags  raw arguments that set the effort too (warned about in "args")
+#   model_args, model_flags  the same for the model ({model})
 # Codex's status line takes only its built-in items; the thread title carries the crew name.
 CODEX_STATUS_LINE = ('tui.status_line=["thread-title","run-state","model-with-reasoning",'
                      '"context-remaining","git-branch"]')
@@ -89,6 +94,11 @@ AGENT_PRESETS = {
         "session": "reported",
         "session_flag": "--resume",
         "submit_delay": 0.6,
+        "effort_args": ["--effort", "{effort}"],
+        "efforts": ["low", "medium", "high", "xhigh", "max"],
+        "effort_flags": ["--effort"],
+        "model_args": ["--model", "{model}"],
+        "model_flags": ["--model"],
     },
     "codex": {
         "start": ["codex", "--approve-for-me",
@@ -103,6 +113,12 @@ AGENT_PRESETS = {
         "prompt": "positional",
         "session": "codex",
         "submit_delay": 0.6,
+        # Codex reads both from its config; -c works for new and resumed sessions.
+        "effort_args": ["-c", 'model_reasoning_effort="{effort}"'],
+        "efforts": ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
+        "effort_flags": ["model_reasoning_effort"],
+        "model_args": ["-m", "{model}"],
+        "model_flags": ["-m", "--model", "model"],
     },
     "opencode": {
         "start": ["opencode", "--auto", "--session", "{session}"],
@@ -552,6 +568,14 @@ def validate_config(cfg, path):
             raise CrewError("%s: crew name %r appears twice" % (path, name))
         seen.add(name)
         m.setdefault("agent", "claude")
+    defaults = cfg.get("defaults", {})
+    if not isinstance(defaults, dict):
+        raise CrewError("%s: \"defaults\" must be an object" % path)
+    for where, d in [("defaults", defaults), ("leader", cfg["leader"])] + \
+            [("crew member %s" % m["name"], m) for m in cfg["crew"]]:
+        for key in SETTINGS:
+            if d.get(key) is not None and not (isinstance(d[key], str) and d[key]):
+                raise CrewError("%s: %s's %r must be a non-empty string" % (path, where, key))
     return cfg
 
 
@@ -819,6 +843,104 @@ def caller_identity(project):
 # Agent commands and sessions
 
 
+SETTINGS = ("effort", "model")
+
+
+def member_setting(project, member, key):
+    """(value, source) of a member's effort or model: its own, else the crew's
+    default ("defaults" applies to crew members, not the leader), else (None, None)."""
+    if member.get(key):
+        return member[key], "own"
+    if member["name"] != "leader":
+        value = (project.config.get("defaults") or {}).get(key)
+        if value:
+            return value, "crew default"
+    return None, None
+
+
+def uses_placeholder(preset, key):
+    token = "{%s}" % key
+    return any(token in a for k in ("start", "resume", "resume_last")
+               for a in (preset.get(k) or []))
+
+
+def setting_supported(preset, key):
+    return preset.get(key + "_args") is not None or uses_placeholder(preset, key)
+
+
+def raw_setting_args(preset, member, key):
+    """Raw "args" that already set this (such as --effort medium)."""
+    flags = preset.get(key + "_flags") or []
+    return [a for a in (member.get("args") or [])
+            if any(a == f or a.startswith(f + "=") for f in flags)]
+
+
+def check_setting(project, agent, key, value):
+    """Refuse an effort the agent doesn't accept; a note when it ignores it."""
+    preset = project.preset(agent)
+    if not setting_supported(preset, key):
+        return "%s has no %s option; it is ignored for this agent" % (agent, key)
+    levels = preset.get("efforts") if key == "effort" else None
+    if levels and value not in levels:
+        raise CrewError("%s takes effort %s, not %r" % (agent, ", ".join(levels), value))
+    return None
+
+
+def setting_args(project, member, preset):
+    """The argv for a member's effort and model, by the agent's preset. A
+    problem is warned about once and the setting left out, so the agent still
+    starts: an unknown level, a raw arg that sets it too (that one wins), or an
+    agent without the option (warned only when the member sets it itself)."""
+    out = []
+    for key in SETTINGS:
+        value, source = member_setting(project, member, key)
+        if not value:
+            continue
+        who = "%s/%s" % (project.name, member["name"])
+        template = preset.get(key + "_args")
+        if template is None:
+            if not uses_placeholder(preset, key) and source == "own":
+                warn_once("%s: %s has no %s option; %r is ignored"
+                          % (who, member["agent"], key, value))
+            continue
+        levels = preset.get("efforts") if key == "effort" else None
+        if levels and value not in levels:
+            warn_once("%s: %s takes effort %s, not %r; started without it"
+                      % (who, member["agent"], ", ".join(levels), value))
+            continue
+        raw = raw_setting_args(preset, member, key)
+        if raw:
+            warn_once("%s: \"args\" sets the %s too (%s); using that and not %s %r. "
+                      "Remove it from args to use the setting"
+                      % (who, key, " ".join(raw), key, value))
+            continue
+        out += fill(template, {key: value})
+    return out
+
+
+def settings_summary(project):
+    """Lines with each pane's effective effort and model."""
+    lines = []
+    for member in [project.leader_cfg()] + project.members():
+        preset = project.preset(member["agent"])
+        parts = []
+        for key in SETTINGS:
+            value, source = member_setting(project, member, key)
+            if not value:
+                parts.append("%s -" % key)
+                continue
+            text = "%s %s" % (key, value)
+            if source == "crew default":
+                text += " (crew default)"
+            if not setting_supported(preset, key):
+                text += " (ignored by %s)" % member["agent"]
+            elif raw_setting_args(preset, member, key):
+                text += " (overridden by args)"
+            parts.append(text)
+        lines.append("%-12s %-9s %s" % (member["name"], member["agent"], ", ".join(parts)))
+    return lines
+
+
 def claude_settings(member):
     """The --settings JSON for a Claude Code pane. Crew members start without
     prompt suggestions, which cost tokens nobody reads; the leader keeps them."""
@@ -837,6 +959,8 @@ def session_values(project, member, session=None):
         "cwd": project.member_cwd(member),
         "claude_settings": claude_settings(member),
         "opencode_cli_config": opencode_cli_config(),
+        "effort": member_setting(project, member, "effort")[0] or "",
+        "model": member_setting(project, member, "model")[0] or "",
     }
 
 
@@ -852,7 +976,7 @@ def start_argv(project, member, session=None, prompt=True):
         return None
     values = session_values(project, member, session)
     argv = fill(base, values) + fill(preset.get("statusline") or [], values) + \
-        list(member.get("args") or [])
+        setting_args(project, member, preset) + list(member.get("args") or [])
     style = preset.get("prompt", "positional")
     if prompt and style != "none":
         text = initial_prompt(project, member)
@@ -863,7 +987,8 @@ def start_argv(project, member, session=None, prompt=True):
 def resume_argv(project, member, session):
     preset = project.preset(member["agent"])
     values = session_values(project, member, session)
-    extra = fill(preset.get("statusline") or [], values) + list(member.get("args") or [])
+    extra = fill(preset.get("statusline") or [], values) + \
+        setting_args(project, member, preset) + list(member.get("args") or [])
     if session and preset.get("resume"):
         return fill(preset["resume"], values) + extra
     if preset.get("resume_last"):
@@ -1995,6 +2120,9 @@ def cmd_init(args):
         print("note: %r is not a built-in agent; define it under \"agents\"" % args.leader,
               file=sys.stderr)
     cfg = new_crew_config(name, args.leader, args.crew)
+    defaults = {k: getattr(args, k) for k in SETTINGS if getattr(args, k)}
+    if defaults:
+        cfg["defaults"] = defaults
     if not args.in_repo:
         cfg["root"] = root
     validate_config(cfg, path)
@@ -2005,6 +2133,11 @@ def cmd_init(args):
     register(name, root, path)
     print("created %s (%s crew %r for %s, leader %s, %d crew)" % (
         path, "repo" if args.in_repo else "home", name, root, args.leader, len(cfg["crew"])))
+    if defaults:
+        project = Project(config_path=path)
+        for key, value in sorted(defaults.items()):
+            for note in apply_setting(project, {}, key, value):
+                print("  note: %s" % note)
 
 
 # -- Moving a crew between the repo and home ----------------------------------
@@ -2202,9 +2335,88 @@ def cmd_add(args):
     if args.arg is not None:
         member["args"] = list(args.arg)
     project.preset(member["agent"])  # validates the agent name
+    notes = []
+    for key in SETTINGS:
+        value = getattr(args, key)
+        if value is not None:
+            notes += apply_setting(project, member, key, value)
+    for key in SETTINGS:  # an agent change can make a kept setting invalid
+        if member.get(key) and getattr(args, key) is None and args.agent:
+            note = check_setting(project, member["agent"], key, member[key])
+            if note:
+                notes.append(note)
     project.save_config()
-    print("%s crew member %s (%s). Run `rex-crew up` to start it."
-          % ("added" if created else "updated", args.name, member["agent"]))
+    if created:
+        print("added crew member %s (%s). Run `rex-crew up` to start it."
+              % (args.name, member["agent"]))
+    else:
+        print("updated crew member %s (%s). It takes effect on `rex-crew restart %s`."
+              % (args.name, member["agent"], args.name))
+    for note in notes:
+        print("  note: %s" % note)
+
+
+CLEAR_VALUES = ("", "default")
+
+
+def apply_setting(project, target, key, value):
+    """Set or clear (value "default") an effort or model on a member, the
+    leader or the crew defaults (target is the dict to change). Notes to print."""
+    if value in CLEAR_VALUES:
+        target.pop(key, None)
+        return []
+    notes = []
+    agents = [target["agent"]] if target.get("agent") else \
+        sorted({m["agent"] for m in project.members()})
+    for agent in agents:
+        try:
+            note = check_setting(project, agent, key, value)
+        except CrewError:
+            if target.get("agent"):
+                raise
+            note = "%s doesn't take effort %r; its members start without it" % (agent, value)
+        if note:
+            notes.append(note)
+    for m in [target] if target.get("agent") else []:
+        raw = raw_setting_args(project.preset(m["agent"]), m, key)
+        if raw:
+            notes.append("\"args\" sets the %s too (%s) and wins; remove it with "
+                         "`rex-crew add %s --arg ...` to use this setting"
+                         % (key, " ".join(raw), m.get("name", "")))
+    target[key] = value
+    return notes
+
+
+def cmd_set(args):
+    project = resolve_project(args.project)
+    who = args.target
+    with project.lock():
+        if who is None:
+            target = project.config.setdefault("defaults", {})
+        elif who == "leader":
+            target = project.config.setdefault("leader", {"agent": "claude"})
+            target.setdefault("agent", "claude")
+        else:
+            target = project.member(who)
+            if target is None:
+                raise CrewError("no crew member %r" % who)
+        notes = apply_setting(project, target, args.key, args.value)
+        if who is None and not target:
+            project.config.pop("defaults", None)
+        project.save_config()
+    shown = "cleared" if args.value in CLEAR_VALUES else args.value
+    if who is None:
+        print("crew default %s: %s. Members pick it up on `rex-crew restart NAME`."
+              % (args.key, shown))
+    elif who == "leader":
+        print("leader %s: %s. It applies when rex-crew next starts the leader "
+              "(a running leader is not changed)." % (args.key, shown))
+    else:
+        print("%s %s: %s. It takes effect on `rex-crew restart %s`." % (who, args.key, shown, who))
+    for note in notes:
+        print("  note: %s" % note)
+    for line in settings_summary(project):
+        print("  " + line)
 
 
 def cmd_remove(args):
@@ -3160,6 +3372,8 @@ def cmd_config(args):
         return
     # stdout stays plain JSON; where it lives goes to stderr.
     print("# %s" % project.where(), file=sys.stderr)
+    for line in settings_summary(project):
+        print("#   " + line, file=sys.stderr)
     print(json.dumps(project.config, indent=2, ensure_ascii=False))
 
 
@@ -3453,6 +3667,8 @@ def build_parser():
     sp.add_argument("--root", help="the directory the crew works in (default: current "
                     "directory)")
     sp.add_argument("--force", action="store_true", help="overwrite an existing config")
+    sp.add_argument("--effort", help="the crew's default reasoning effort, such as medium")
+    sp.add_argument("--model", help="the crew's default model")
 
     sp = add("add", cmd_add, "add or update a crew member")
     sp.add_argument("name")
@@ -3461,7 +3677,18 @@ def build_parser():
     sp.add_argument("--cwd", help="working directory: relative to the crew's root, or an "
                     "absolute path (a crew can span several repos)")
     sp.add_argument("--arg", action="append", help="extra argument for the agent command "
-                    "(repeatable), such as --arg=--model --arg=sonnet")
+                    "(repeatable), such as --arg=--verbose")
+    sp.add_argument("--effort", help="reasoning effort for this member, such as medium "
+                    "(\"default\" clears it: the crew default applies)")
+    sp.add_argument("--model", help="model for this member, such as sonnet "
+                    "(\"default\" clears it)")
+
+    sp = add("set", cmd_set, "set the crew's default effort or model, or one member's "
+             "or the leader's (takes effect when the agent restarts)")
+    sp.add_argument("key", choices=SETTINGS)
+    sp.add_argument("value", help="the level or model; \"default\" clears it")
+    sp.add_argument("--for", dest="target", metavar="NAME",
+                    help="a crew member or \"leader\" (default: the crew default)")
 
     sp = add("move", cmd_move, "move the crew's crew.json and brief.md between the repo "
              "(.rex-crew/) and home (~/.config/rex-crew/crews/NAME)")

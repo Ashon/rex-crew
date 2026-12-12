@@ -46,7 +46,11 @@ rex-crew add reviewer --agent opencode --role "Reviews diffs and runs the tests"
 
 - Agents: `claude`, `codex`, `opencode`, `shell` (a plain terminal for servers
   or logs), or a custom one defined under `"agents"` in crew.json.
-- Extra agent flags: `--arg=--model --arg=sonnet` (repeatable).
+- Effort and model: `--effort medium` and `--model sonnet` on `add` (or on
+  `init` for the crew default), or later `rex-crew set effort|model VALUE`
+  (`--for NAME` or `--for leader`; without it, the crew default for every
+  member). Use these rather than `--arg=--effort`, which overrides them.
+- Other extra agent flags: `--arg=--verbose` (repeatable).
 - A member can work in a subdirectory or worktree: `--cwd services/api`, or
   an absolute path in another repo.
 - `init` makes a home crew by default: `~/.config/rex-crew/crews/NAME/`, outside
@@ -119,6 +123,8 @@ the gaps by doing the work itself.
 
 - Add or change a member: `rex-crew add NAME ...`, then `rex-crew up`.
 - Remove one: `rex-crew remove NAME --close`.
+- Change effort or model: `rex-crew set effort LEVEL --for NAME` (or `model`),
+  then `rex-crew restart NAME`.
 - Close every crew pane but keep yours: `rex-crew down`. The relay keeps
   running and stops by itself about a minute after the tab is closed.
 - Start a member over in a new session: `rex-crew restart NAME --fresh`.

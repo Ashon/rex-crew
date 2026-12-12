@@ -1119,6 +1119,243 @@ class HomeOutputTest(HomeCrewCase):
         self.assertIn("-p %s" % os.path.dirname(path), member)
 
 
+# ---------------------------------------------------------------------------
+# Effort and model settings
+
+
+class SettingsCase(TempHomeCase):
+    def project_with(self, crew, defaults=None, leader=None, agents=None):
+        cfg = {"project": "demo", "leader": leader or {"agent": "claude"}, "crew": crew}
+        if defaults is not None:
+            cfg["defaults"] = defaults
+        if agents:
+            cfg["agents"] = agents
+        return self.make_project(cfg)
+
+    def warnings(self, fn, *a):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            out = fn(*a)
+        return out, err.getvalue()
+
+    def start(self, project, name, session=None):
+        member = project.leader_cfg() if name == "leader" else project.member(name)
+        return self.warnings(rc.start_argv, project, member, session, False)
+
+    def cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = rc.main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+
+class SettingsMappingTest(SettingsCase):
+    def test_claude(self):
+        p = self.project_with([{"name": "c", "agent": "claude", "effort": "high",
+                                "model": "opus"}])
+        argv, err = self.start(p, "c")
+        self.assertIn(["--effort", "high"], [argv[i:i + 2] for i in range(len(argv))])
+        self.assertIn(["--model", "opus"], [argv[i:i + 2] for i in range(len(argv))])
+        self.assertEqual(err, "")
+
+    def test_codex(self):
+        p = self.project_with([{"name": "x", "agent": "codex", "effort": "xhigh",
+                                "model": "gpt-6"}])
+        argv, _ = self.start(p, "x")
+        self.assertIn('model_reasoning_effort="xhigh"', argv)
+        self.assertEqual(argv[argv.index('model_reasoning_effort="xhigh"') - 1], "-c")
+        self.assertEqual(argv[argv.index("-m") + 1], "gpt-6")
+
+    def test_resume_carries_them(self):
+        p = self.project_with([{"name": "c", "agent": "claude", "effort": "low"},
+                               {"name": "x", "agent": "codex", "model": "gpt-6"}])
+        argv = rc.resume_argv(p, p.member("c"), "sess-1")
+        self.assertEqual(argv[:3], ["claude", "--resume", "sess-1"])
+        self.assertEqual(argv[argv.index("--effort") + 1], "low")
+        argv = rc.resume_argv(p, p.member("x"), None)  # codex resume --last
+        self.assertEqual(argv[:3], ["codex", "resume", "--last"])
+        self.assertEqual(argv[argv.index("-m") + 1], "gpt-6")
+
+    def test_opencode_and_shell_ignore_them(self):
+        p = self.project_with([{"name": "o", "agent": "opencode", "effort": "high",
+                                "model": "a/b"}, {"name": "t", "agent": "shell"}],
+                              defaults={"effort": "medium"})
+        argv, err = self.start(p, "o")
+        self.assertNotIn("high", argv)
+        self.assertIn("opencode has no effort option", err)
+        self.assertIn("opencode has no model option", err)
+        # An inherited default is skipped without a warning.
+        q = self.project_with([{"name": "o", "agent": "opencode"}],
+                              defaults={"effort": "medium"})
+        argv, err = self.start(q, "o")
+        self.assertEqual(err, "")
+
+    def test_custom_agents(self):
+        agents = {"mine": {"start": ["mine", "--think={effort}", "--llm", "{model}"],
+                           "prompt": "none"},
+                  "flagged": {"start": ["fl"], "prompt": "none",
+                              "effort_args": ["-e", "{effort}"], "efforts": ["a", "b"]},
+                  "plain": {"start": ["plain"], "prompt": "none"}}
+        p = self.project_with([{"name": "m", "agent": "mine", "effort": "deep"},
+                               {"name": "f", "agent": "flagged", "effort": "b"},
+                               {"name": "g", "agent": "flagged", "effort": "zzz"},
+                               {"name": "q", "agent": "plain", "model": "x"}],
+                              defaults={"model": "big"}, agents=agents)
+        self.assertEqual(self.start(p, "m")[0], ["mine", "--think=deep", "--llm", "big"])
+        self.assertEqual(self.start(p, "f")[0], ["fl", "-e", "b"])
+        argv, err = self.start(p, "g")
+        self.assertEqual(argv, ["fl"])
+        self.assertIn("takes effort a, b, not 'zzz'", err)
+        argv, err = self.start(p, "q")
+        self.assertEqual(argv, ["plain"])
+        self.assertIn("plain has no model option", err)
+
+    def test_an_agent_override_can_change_the_levels(self):
+        agents = {"claude": {"efforts": ["low", "medium", "high", "xhigh", "max", "turbo"]}}
+        p = self.project_with([{"name": "c", "agent": "claude", "effort": "turbo"}],
+                              agents=agents)
+        self.assertIn("turbo", self.start(p, "c")[0])
+
+
+class SettingsDefaultsTest(SettingsCase):
+    def test_member_overrides_the_default(self):
+        p = self.project_with([{"name": "a", "agent": "claude"},
+                               {"name": "b", "agent": "claude", "effort": "max"}],
+                              defaults={"effort": "medium", "model": "sonnet"})
+        self.assertEqual(rc.member_setting(p, p.member("a"), "effort"),
+                         ("medium", "crew default"))
+        self.assertEqual(rc.member_setting(p, p.member("b"), "effort"), ("max", "own"))
+        argv = self.start(p, "b")[0]
+        self.assertEqual(argv[argv.index("--effort") + 1], "max")
+        self.assertEqual(argv[argv.index("--model") + 1], "sonnet")
+
+    def test_defaults_skip_the_leader(self):
+        p = self.project_with([], defaults={"effort": "medium"},
+                              leader={"agent": "claude", "model": "opus"})
+        argv = self.start(p, "leader")[0]
+        self.assertNotIn("--effort", argv)
+        self.assertEqual(argv[argv.index("--model") + 1], "opus")
+
+    def test_a_raw_arg_wins_with_a_warning(self):
+        p = self.project_with([{"name": "b", "agent": "claude", "effort": "low",
+                                "model": "opus", "args": ["--effort=high", "--model", "x"]},
+                               {"name": "x", "agent": "codex", "effort": "low",
+                                "args": ["-c", "model_reasoning_effort=high"]}])
+        argv, err = self.start(p, "b")
+        self.assertEqual(argv.count("--model"), 1)
+        self.assertNotIn("low", argv)
+        self.assertIn("--effort=high", argv)
+        self.assertIn('"args" sets the effort too (--effort=high)', err)
+        self.assertIn('"args" sets the model too (--model)', err)
+        argv, err = self.start(p, "x")
+        self.assertNotIn('model_reasoning_effort="low"', argv)
+        self.assertIn("model_reasoning_effort=high", err)
+
+    def test_validation(self):
+        for bad in ({"defaults": []}, {"defaults": {"effort": 3}},
+                    {"leader": {"agent": "claude", "model": ""}}):
+            cfg = {"crew": []}
+            cfg.update(bad)
+            with self.assertRaises(rc.CrewError):
+                rc.validate_config(cfg, "x")
+
+    def test_summary(self):
+        p = self.project_with([{"name": "a", "agent": "claude"},
+                               {"name": "o", "agent": "opencode", "effort": "high"},
+                               {"name": "r", "agent": "claude", "args": ["--effort", "low"]}],
+                              defaults={"effort": "medium"})
+        lines = "\n".join(rc.settings_summary(p))
+        self.assertRegex(lines, r"leader\s+claude\s+effort -, model -")
+        self.assertIn("effort medium (crew default)", lines)
+        self.assertIn("effort high (ignored by opencode)", lines)
+        self.assertIn("effort medium (crew default) (overridden by args)", lines)
+
+
+class SettingsCliTest(SettingsCase):
+    def setUp(self):
+        super().setUp()
+        self.p = self.project_with([{"name": "dev", "agent": "claude"},
+                                    {"name": "cx", "agent": "codex"},
+                                    {"name": "oc", "agent": "opencode"}])
+        self.root = self.p.root
+
+    def cfg(self):
+        return rc.read_json(self.p.config_path)
+
+    def test_add_sets_and_clears(self):
+        code, out, err = self.cli("-p", self.root, "add", "dev", "--effort", "medium",
+                                  "--model", "sonnet")
+        self.assertEqual(code, 0, err)
+        self.assertIn("takes effect on `rex-crew restart dev`", out)
+        dev = self.cfg()["crew"][0]
+        self.assertEqual((dev["effort"], dev["model"]), ("medium", "sonnet"))
+        self.assertEqual(self.cli("-p", self.root, "add", "dev", "--effort", "default")[0], 0)
+        self.assertNotIn("effort", self.cfg()["crew"][0])
+        self.assertEqual(self.cfg()["crew"][0]["model"], "sonnet")
+        code, out, err = self.cli("-p", self.root, "add", "new1", "--effort", "high")
+        self.assertIn("Run `rex-crew up`", out)
+        self.assertEqual(self.cfg()["crew"][-1]["effort"], "high")
+
+    def test_add_validates_per_agent(self):
+        code, _, err = self.cli("-p", self.root, "add", "dev", "--effort", "ultra")
+        self.assertEqual(code, 1)
+        self.assertIn("claude takes effort low, medium, high, xhigh, max", err)
+        self.assertEqual(self.cli("-p", self.root, "add", "cx", "--effort", "ultra")[0], 0)
+        code, out, _ = self.cli("-p", self.root, "add", "oc", "--effort", "high")
+        self.assertEqual(code, 0)
+        self.assertIn("note: opencode has no effort option", out)
+        # Switching agent re-checks a kept setting.
+        code, _, err = self.cli("-p", self.root, "add", "cx", "--agent", "claude")
+        self.assertEqual(code, 1)
+        self.assertIn("not 'ultra'", err)
+
+    def test_add_warns_about_raw_args(self):
+        self.cli("-p", self.root, "add", "dev", "--arg=--effort", "--arg=low")
+        code, out, _ = self.cli("-p", self.root, "add", "dev", "--effort", "high")
+        self.assertEqual(code, 0)
+        self.assertIn('"args" sets the effort too (--effort)', out)
+
+    def test_set_default_leader_and_member(self):
+        code, out, err = self.cli("-p", self.root, "set", "effort", "medium")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.cfg()["defaults"], {"effort": "medium"})
+        self.assertIn("crew default effort: medium", out)
+        self.assertIn("note: opencode has no effort option", out)
+        self.assertRegex(out, r"dev\s+claude\s+effort medium \(crew default\)")
+        code, out, _ = self.cli("-p", self.root, "set", "model", "opus", "--for", "leader")
+        self.assertEqual(self.cfg()["leader"]["model"], "opus")
+        self.assertIn("a running leader is not changed", out)
+        code, out, _ = self.cli("-p", self.root, "set", "effort", "max", "--for", "dev")
+        self.assertEqual(self.cfg()["crew"][0]["effort"], "max")
+        self.assertIn("restart dev", out)
+        # A crew-wide level one agent doesn't take is a note, not an error.
+        code, out, _ = self.cli("-p", self.root, "set", "effort", "ultra")
+        self.assertEqual(code, 0)
+        self.assertIn("claude doesn't take effort 'ultra'", out)
+        self.assertEqual(self.cli("-p", self.root, "set", "effort", "default")[0], 0)
+        self.assertEqual(self.cli("-p", self.root, "set", "model", "default")[0], 0)
+        self.assertNotIn("defaults", self.cfg())  # emptied defaults go away
+        code, _, err = self.cli("-p", self.root, "set", "effort", "low", "--for", "nobody")
+        self.assertIn("no crew member 'nobody'", err)
+        code, _, err = self.cli("-p", self.root, "set", "effort", "nope", "--for", "leader")
+        self.assertEqual(code, 1)
+
+    def test_config_shows_effective_settings(self):
+        self.cli("-p", self.root, "set", "effort", "medium")
+        code, out, err = self.cli("-p", self.root, "config")
+        json.loads(out)  # stdout stays JSON
+        self.assertRegex(err, r"#\s+dev\s+claude\s+effort medium \(crew default\), model -")
+
+    def test_init_sets_defaults(self):
+        root = tempfile.mkdtemp(prefix="rex-crew-init-")
+        self.addCleanup(shutil.rmtree, root, True)
+        code, out, err = self.cli("init", "--root", root, "--name", "eff", "--crew",
+                                  "a:claude", "--effort", "high", "--model", "sonnet")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(rc.read_json(rc.home_config_path("eff"))["defaults"],
+                         {"effort": "high", "model": "sonnet"})
+
+
 class CliNameTest(unittest.TestCase):
     """How briefs and prompts spell the rex-crew command."""
 

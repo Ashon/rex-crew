@@ -44,6 +44,7 @@ stop and delegate it instead.
 | Read the end of a member's pane | `rex-crew peek NAME` (`-n 80` for more) |
 | Messages so far, or not yet delivered | `rex-crew log`, `rex-crew log --pending` |
 | Restart a stuck member | `rex-crew restart NAME` (`--fresh` for a new session) |
+| Change a member's effort (or model) | `rex-crew set effort LEVEL --for NAME`, then `rex-crew restart NAME` |
 | Bring the tab back in shape | `rex-crew open` |
 
 For a long task, pipe it in: `rex-crew send NAME < task.md`.

@@ -255,6 +255,7 @@ The commands:
 | `rex-crew restart NAME` | Restarts a member's agent (`--fresh` for a new session) |
 | `rex-crew down` | Closes the crew panes (or just `NAME …`); the leader and the relay keep running |
 | `rex-crew add` / `remove` | Changes the crew; run `up` or `open` afterwards |
+| `rex-crew set effort\|model VALUE` | Sets the crew default, or one member's with `--for NAME` (`--for leader`); see [Effort and model](#effort-and-model) |
 
 Messages arrive as `[from NAME] …` in the receiver's prompt, with a line that
 tells it how to answer. A message to an agent that waits for the user (a
@@ -303,12 +304,13 @@ The relay writes a snapshot of every member's state every few seconds to
   "version": 1,
   "project": "myapp",
   "root": "/Users/me/src/myapp",
-  "leader": { "agent": "claude" },
+  "leader": { "agent": "claude", "effort": "high" },
+  "defaults": { "effort": "medium" },
   "layout": { "leader_ratio": 0.5 },
   "brief": "Run `make test` before you report. Don't touch migrations/.",
   "crew": [
     { "name": "backend", "agent": "codex", "role": "Implements API and database changes" },
-    { "name": "frontend", "agent": "claude", "role": "Builds UI", "args": ["--model", "sonnet"] },
+    { "name": "frontend", "agent": "claude", "role": "Builds UI", "model": "sonnet" },
     { "name": "web", "agent": "shell", "cwd": "web" }
   ],
   "agents": {
@@ -330,7 +332,39 @@ The relay writes a snapshot of every member's state every few seconds to
   can span several repos.
 - `brief` and `brief.md` beside `crew.json`: notes every member reads in its
   brief.
+- `effort` and `model` (on a member or the leader) and `defaults`: see below.
 - `agents`: new agents, or overrides of the built-in presets below.
+
+### Effort and model
+
+Each member and the leader can set `"effort"` (reasoning effort) and
+`"model"`. `"defaults"` sets them for every crew member that doesn't set its
+own; it doesn't apply to the leader. rex-crew passes them to the agent:
+
+| Agent | `effort` | `model` |
+| --- | --- | --- |
+| `claude` | `--effort` (`low`, `medium`, `high`, `xhigh`, `max`) | `--model` |
+| `codex` | `-c model_reasoning_effort=…` (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`) | `-m` |
+| `opencode`, `shell` | ignored | ignored |
+
+OpenCode and a shell have no such option, so the setting is left out (with a
+warning when the member sets it itself). A custom agent under `agents` gets
+them through `{effort}` and `{model}` in its argv, or `effort_args` (with
+`efforts`, the levels it accepts) and `model_args`. When a member's `args`
+already set the same thing (`--effort high` for example), `args` wins and
+rex-crew warns. A level the agent doesn't take is left out with a warning.
+
+```sh
+rex-crew init --effort medium              # crew default, at creation
+rex-crew add frontend --model sonnet       # one member; "default" clears it
+rex-crew set effort high                   # crew default
+rex-crew set effort max --for backend      # one member (or --for leader)
+rex-crew restart backend                   # a running member picks it up
+```
+
+A member's change applies on `rex-crew restart NAME`; the leader's applies
+the next time rex-crew starts the leader. `rex-crew config` prints each pane's
+effective effort and model on stderr.
 
 ### Home crews and repo crews
 
@@ -382,8 +416,9 @@ of a Claude Code pane), `resume_last`, `prompt` (`positional`, a flag
 such as `--prompt`, or `none`), `session` (`reported`, `assigned`, `codex`,
 `none`), `statusline` (extra argv that shows the crew status line), `env`
 (the pane's environment, filled in like argv), `rename` (a command typed into
-a new session once its first turn is over), and `submit_delay` (seconds
-between pasting and pressing Enter).
+a new session once its first turn is over), `submit_delay` (seconds
+between pasting and pressing Enter), and `effort_args`, `efforts`,
+`model_args` (see [Effort and model](#effort-and-model)).
 
 ## How it works
 
