@@ -21,7 +21,7 @@
     },
     {
       "name": "helper",
-      "agent": "opencode",
+      "agent": "claude",
       "role": "Small mechanical tasks: unit tests, docs, renames"
     }
   ]
