@@ -37,11 +37,29 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 import atexit
 _CONFIG_HOME = tempfile.mkdtemp(prefix="rex-crew-config-home-")
 os.environ["REX_CREW_CONFIG_HOME"] = _CONFIG_HOME
+# No other hosts unless a test names them: never the user's `rex hosts`.
+os.environ["REX_CREW_HOSTS"] = ""
 atexit.register(shutil.rmtree, _CONFIG_HOME, True)
 _loader = importlib.machinery.SourceFileLoader("rex_crew", os.path.join(ROOT, "bin", "rex-crew"))
 _spec = importlib.util.spec_from_loader("rex_crew", _loader)
 rc = importlib.util.module_from_spec(_spec)
 _loader.exec_module(rc)
+
+# Nothing may read the user's real host list or start a real background
+# refresh by accident (that reaches real hosts): a test mocks these, or calls
+# the originals on purpose.
+REAL_REX_HOSTS = rc.rex_hosts
+REAL_REFRESH_IN_BACKGROUND = rc.refresh_in_background
+
+
+def _unmocked(name):
+    def guard(*args, **kwargs):
+        raise AssertionError("rc.%s called without a mock" % name)
+    return guard
+
+
+rc.rex_hosts = _unmocked("rex_hosts")
+rc.refresh_in_background = _unmocked("refresh_in_background")
 
 BASE_CONFIG = {
     "project": "demo",
@@ -1688,6 +1706,217 @@ class NormalizeLuaListsTest(unittest.TestCase):
                          ([], [], [], "h"))
 
 
+def tab_row(name, host=None, session="s1", window=None, blocks=()):
+    row = rc.label_row({"name": name, "crew": [], "config": True}, host)
+    row["tab"] = {"session_id": session, "window_id": window or ("w-" + name),
+                  "blocks": list(blocks)}
+    return row
+
+
+class CycleOrderTest(unittest.TestCase):
+    def tabs(self):
+        local = [tab_row("zeta", blocks=["b-z"]), tab_row("alpha", blocks=["b-a"]),
+                 dict(tab_row("closed"), tab=None)]
+        remote = [tab_row("mid", "pro.ts.net", "rs1", blocks=["b-m"]),
+                  tab_row("beta", "air.ts.net", "rs2", blocks=["b-b"]),
+                  tab_row("aaa", "pro.ts.net", "rs3", blocks=["b-aa"]),
+                  dict(tab_row("shut", "pro.ts.net"), tab=None)]
+        return rc.tab_order(local, remote)
+
+    def test_this_machine_first_then_hosts_in_order_by_name(self):
+        self.assertEqual([r["label"] for r in self.tabs()],
+                         ["alpha \u00b7 local", "zeta \u00b7 local", "aaa \u00b7 pro",
+                          "mid \u00b7 pro", "beta \u00b7 air"])
+
+    def test_wraps_around_both_ends(self):
+        self.assertEqual(rc.cycle_target(self.tabs(), "next", 4), 0)
+        self.assertEqual(rc.cycle_target(self.tabs(), "prev", 0), 4)
+        self.assertEqual(rc.cycle_target(self.tabs(), "next", 1), 2)
+        self.assertEqual(rc.cycle_target(self.tabs(), "prev", 3), 2)
+
+    def test_no_current_tab(self):
+        self.assertEqual(rc.cycle_target(self.tabs(), "next", None), 0)
+        self.assertEqual(rc.cycle_target(self.tabs(), "prev", None), 4)
+        self.assertIsNone(rc.cycle_target([], "next", None))
+        one = self.tabs()[:1]
+        self.assertEqual(rc.cycle_target(one, "next", 0), 0)
+
+    def test_current_tab_from_the_focused_pane(self):
+        tabs = self.tabs()
+        self.assertEqual(rc.current_tab(tabs, "b-m"), 3)  # a pane on the Pro
+        self.assertEqual(rc.current_tab(tabs, "b-z", "rs2"), 1)  # the pane wins
+        self.assertIsNone(rc.current_tab(tabs, "b-other"))
+
+    def test_a_spare_tab_in_a_crew_tabs_session_is_not_current(self):
+        # A shell tab beside the project's tab in session rs2: the session
+        # holds one crew tab, but the focused pane isn't in it.
+        tabs = self.tabs()
+        cur = rc.current_tab(tabs, "b-shell", "rs2")
+        self.assertIsNone(cur)
+        self.assertEqual(rc.cycle_target(tabs, "next", cur), 0)
+        self.assertEqual(rc.cycle_target(tabs, "prev", cur), 4)  # beta itself, not skipped
+
+    def test_current_tab_from_the_session(self):
+        tabs = self.tabs()
+        self.assertEqual(rc.current_tab(tabs, None, "rs2"), 4)
+        self.assertIsNone(rc.current_tab(tabs, None, "s1"))  # two tabs: can't tell
+        self.assertIsNone(rc.current_tab(tabs, None, None))
+
+    def test_open_tab_lists_the_windows_panes(self):
+        class World(object):
+            blocks = {"b1": {"session_id": "s", "window_id": "w"},
+                      "b2": {"session_id": "s", "window_id": "w"},
+                      "b3": {"session_id": "s", "window_id": "other"}}
+
+        class Project(object):
+            pass
+
+        with mock_attr(rc, "project_window", lambda p, w: ("s", "w")):
+            self.assertEqual(rc.open_tab(Project(), World()),
+                             {"session_id": "s", "window_id": "w", "blocks": ["b1", "b2"]})
+        with mock_attr(rc, "project_window", lambda p, w: None):
+            self.assertIsNone(rc.open_tab(Project(), World()))
+
+
+class CycleCacheTest(TempHomeCase):
+    def write_cache(self, age, rows=None):
+        os.makedirs(rc.state_home(), exist_ok=True)
+        rc.write_json(rc.cycle_cache_path(), {
+            "at": 1000.0 - age, "hosts": ["pro.ts.net", "air.ts.net"],
+            "rows": rows if rows is not None else {
+                "air.ts.net": [tab_row("b", "air.ts.net")],
+                "pro.ts.net": [tab_row("a", "pro.ts.net")]}})
+
+    def remote(self, on_refresh=None, wait=None):
+        calls = []
+
+        def bg():
+            calls.append("bg")
+            if on_refresh:
+                on_refresh()
+
+        with mock_attr(rc, "refresh_in_background", bg), \
+                mock_attr(rc, "refresh_cycle_cache", lambda *a, **k: self.fail("inline refresh")), \
+                mock_attr(rc, "CYCLE_WAIT", rc.CYCLE_WAIT if wait is None else wait):
+            t0 = time.monotonic()
+            rows, age = rc.remote_tab_rows("rex", now=1000.0)
+            self.took = time.monotonic() - t0
+        return [r["label"] for r in rows], age, calls
+
+    def test_fresh_list_is_used_as_is(self):
+        self.write_cache(5)
+        labels, age, calls = self.remote()
+        self.assertEqual(labels, ["a \u00b7 pro", "b \u00b7 air"])  # `rex hosts` order
+        self.assertEqual((age, calls), (5, []))
+
+    def test_older_list_is_used_and_refreshed_in_the_background(self):
+        self.write_cache(rc.CYCLE_FRESH + 1)
+        labels, age, calls = self.remote()
+        self.assertEqual(len(labels), 2)
+        self.assertEqual(calls, ["bg"])
+        self.assertLess(self.took, 0.5)
+
+    def test_no_list_waits_briefly_for_the_background_refresh(self):
+        labels, age, calls = self.remote(on_refresh=lambda: self.write_cache(0))
+        self.assertEqual((len(labels), age, calls), (2, 0, ["bg"]))
+        self.assertLess(self.took, 1.0)
+
+    def test_the_wait_is_capped(self):
+        self.assertLessEqual(rc.CYCLE_WAIT, 2.0)
+        labels, age, calls = self.remote(wait=0.3)  # the refresh never lands
+        self.assertEqual((labels, age, calls), ([], None, ["bg"]))
+        self.assertLess(self.took, 0.6)
+
+    def test_a_too_old_list_is_still_better_than_none(self):
+        self.write_cache(rc.CYCLE_KEEP + 1)
+        labels, age, calls = self.remote(wait=0.3)
+        self.assertEqual((len(labels), calls), (2, ["bg"]))
+        # ...and a refresh that lands in time replaces it.
+        labels, age, calls = self.remote(on_refresh=lambda: self.write_cache(0, rows={}))
+        self.assertEqual((labels, age), ([], 0))
+
+    def test_refresh_skips_hosts_that_dont_answer(self):
+        seen = {}
+
+        def fake(rex_bin, hosts=None, timeout=None, fetch=None, include_local=True, tabs=False):
+            seen.update(hosts=hosts, timeout=timeout, local=include_local, tabs=tabs)
+            return ([tab_row("p", "pro.ts.net")],
+                    [{"host": "air.ts.net", "reason": "air.ts.net: no answer within 1.5s"}])
+
+        with mock_attr(rc, "all_host_rows", fake), mock_attr(time, "time", lambda: 1000.0):
+            cache = rc.refresh_cycle_cache("rex", 1.5, ["local", "pro.ts.net", "air.ts.net"])
+        self.assertEqual(seen, {"hosts": ["local", "pro.ts.net", "air.ts.net"], "timeout": 1.5,
+                                "local": False, "tabs": True})
+        self.assertEqual(cache["hosts"], ["pro.ts.net", "air.ts.net"])
+        self.assertEqual(list(cache["rows"]), ["pro.ts.net"])
+        self.assertEqual(rc.read_json(rc.cycle_cache_path(), None)["at"], 1000.0)
+        rows, _ = rc.remote_tab_rows("rex", now=1001.0)
+        self.assertEqual([r["label"] for r in rows], ["p \u00b7 pro"])
+
+    def test_one_refresh_at_a_time(self):
+        os.makedirs(rc.state_home(), exist_ok=True)
+        with open(rc.cycle_cache_path() + ".lock", "a") as held:
+            rc.fcntl.flock(held, rc.fcntl.LOCK_EX)
+            with mock_attr(rc, "all_host_rows", lambda *a, **k: self.fail("asked")):
+                self.assertIsNone(rc.refresh_cycle_cache("rex", 1, ["pro.ts.net"]))
+
+
+class CycleCommandTest(TempHomeCase):
+    def run_cycle(self, argv, local, remote, env=None):
+        calls = []
+        out, err = io.StringIO(), io.StringIO()
+        with mock_attr(rc, "find_rex", lambda: "rex"), \
+                mock_attr(rc, "local_project_rows", lambda tabs=False: local), \
+                mock_attr(rc, "remote_tab_rows", lambda rex_bin: (remote, 3.04)), \
+                mock_attr(rc, "Rex", lambda: "REX"), \
+                mock_attr(rc, "focus", lambda *a: calls.append(("focus",) + a)), \
+                mock_attr(rc, "switch_app", lambda *a: calls.append(("switch",) + a)), \
+                mock_env(env or {}), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = rc.main(["cycle"] + argv)
+        return code, out.getvalue(), calls
+
+    def rows(self):
+        local = [{"name": "b", "crew": [], "config": True,
+                  "tab": {"session_id": "s1", "window_id": "w1", "blocks": ["blk-b"]}},
+                 {"name": "a", "crew": [], "config": True, "tab": None}]
+        return local, [tab_row("p", "pro.ts.net", "rs", "rw", ["blk-p"])]
+
+    def test_json_without_focus(self):
+        local, remote = self.rows()
+        code, out, calls = self.run_cycle(["next", "--json", "--no-focus", "--block", "blk-b"],
+                                          local, remote)
+        self.assertEqual(code, 0)
+        res = json.loads(out)
+        self.assertEqual(res["from"], "b \u00b7 local")
+        self.assertEqual(res["target"], {"name": "p", "host": "pro.ts.net", "host_name": "pro",
+                                         "label": "p \u00b7 pro", "session_id": "rs",
+                                         "window_id": "rw"})
+        self.assertEqual((res["index"], res["count"], res["hosts_age"]), (1, 2, 3.0))
+        self.assertEqual(calls, [])
+
+    def test_wraps_to_this_machine_and_focuses_it(self):
+        local, remote = self.rows()
+        env = dict(os.environ, REX_BLOCK="blk-p")  # this pane is the Pro's tab
+        code, out, calls = self.run_cycle(["next"], local, remote, env)
+        self.assertEqual(out, "b \u00b7 local (1 of 2)\n")
+        self.assertEqual(calls, [("focus", "REX", "s1", "w1", None),
+                                 ("switch", "rex", None, "s1", "w1")])
+
+    def test_switches_the_app_to_another_hosts_tab(self):
+        local, remote = self.rows()
+        code, out, calls = self.run_cycle(["prev", "--block", "blk-b"], local, remote)
+        self.assertEqual(calls, [("switch", "rex", "pro.ts.net", "rs", "rw")])
+
+    def test_nothing_open(self):
+        code, out, calls = self.run_cycle(["next", "--no-hosts"], [], [])
+        self.assertEqual((code, out, calls), (0, "no crew project tab is open\n", []))
+
+    def test_direction_is_needed(self):
+        code, out, calls = self.run_cycle([], [], [])
+        self.assertEqual(code, 1)
+
+
 class BlockTargetTest(unittest.TestCase):
     def test_every_block_command_names_the_blocks_session(self):
         calls = []
@@ -2928,20 +3157,34 @@ class RunRexTest(unittest.TestCase):
 
 
 class RexHostsTest(unittest.TestCase):
+    def setUp(self):
+        # These read `rex hosts` itself, so REX_CREW_HOSTS must be unset.
+        env = {k: v for k, v in os.environ.items() if k != "REX_CREW_HOSTS"}
+        cm = mock_env(env)
+        cm.__enter__()
+        self.addCleanup(cm.__exit__, None, None, None)
+
     def test_labels(self):
         out = json.dumps({"hosts": [{"label": "a"}, {"label": "b"}, {"label": "a"}, {}, "x"]})
         with mock_attr(rc, "run_rex", lambda *a: (0, out, "")):
-            self.assertEqual(rc.rex_hosts("rex"), ["a", "b"])
+            self.assertEqual(REAL_REX_HOSTS("rex"), ["a", "b"])
         # What Rex 1.0.1 prints.
         out = json.dumps({"home": {"label": "", "this_machine": True}, "hosts": [
             {"host": {"label": "pro.ts.net", "endpoints": ["https://pro.ts.net"]},
              "from": "home", "held": False}], "warnings": []})
         with mock_attr(rc, "run_rex", lambda *a: (0, out, "")):
-            self.assertEqual(rc.rex_hosts("rex"), ["pro.ts.net"])
+            self.assertEqual(REAL_REX_HOSTS("rex"), ["pro.ts.net"])
         with mock_attr(rc, "run_rex", lambda *a: (1, "", "boom")):
-            self.assertEqual(rc.rex_hosts("rex"), [])
+            self.assertEqual(REAL_REX_HOSTS("rex"), [])
         with mock_attr(rc, "run_rex", lambda *a: (0, "nope", "")):
-            self.assertEqual(rc.rex_hosts("rex"), [])
+            self.assertEqual(REAL_REX_HOSTS("rex"), [])
+
+    def test_override(self):
+        with mock_attr(rc, "run_rex", lambda *a: self.fail("ran rex hosts")):
+            with mock_env(dict(os.environ, REX_CREW_HOSTS="unix:///t/r.sock, pro.ts.net air")):
+                self.assertEqual(REAL_REX_HOSTS("rex"), ["unix:///t/r.sock", "pro.ts.net", "air"])
+            with mock_env(dict(os.environ, REX_CREW_HOSTS="")):
+                self.assertEqual(REAL_REX_HOSTS("rex"), [])  # no other hosts
 
 
 class AllHostRowsTest(TempHomeCase):
@@ -3133,7 +3376,7 @@ class RexServerTest(unittest.TestCase):
     def test_a_host_answering_as_this_machine_is_skipped(self):
         me = rc.server_host_id(self.rex, self.addr)
         with mock_attr(rc, "local_host_id", lambda *a: me), \
-                mock_attr(rc, "local_project_rows", lambda: []):
+                mock_attr(rc, "local_project_rows", lambda tabs=False: []):
             rows, skipped = rc.all_host_rows(self.rex, hosts=[self.addr], timeout=10)
         self.assertEqual(rows, [])
         self.assertIn("answered as this machine", skipped[0]["reason"])
@@ -3153,7 +3396,8 @@ class ProjectsCommandTest(TempHomeCase):
     def run_cli(self, argv, rows=None, skipped=()):
         seen = {}
 
-        def fake(rex_bin, hosts=None, timeout=None, fetch=None, include_local=True):
+        def fake(rex_bin, hosts=None, timeout=None, fetch=None, include_local=True,
+                 tabs=False):
             seen.update(hosts=hosts, timeout=timeout, include_local=include_local)
             return list(rows or []), list(skipped)
 
@@ -3471,34 +3715,57 @@ class RexConfigCheckTest(unittest.TestCase):
         self.assertIn("crew_projects", [a["name"] for a in report["actions"]])
         open_args = [a for a in report["actions"] if a["name"] == "crew_open"][0]["args"]
         self.assertIn("host", json.dumps(open_args))
-        self.assertEqual(report["bindings"], 1)  # shift+cmd+o
+        self.assertEqual(report["bindings"], 3)  # alt+cmd+o, shift+cmd+k, shift+cmd+j
         self.assertEqual(report["diagnostics"], [])
+        names = [a["name"] for a in report["actions"]]
+        self.assertIn("crew_next", names)
+        self.assertIn("crew_prev", names)
+        lists = [a for a in report["actions"] if a["name"] == "crew_projects"][0]["args"]
+        self.assertIn("tabs", json.dumps(lists))
 
     def test_key_option(self):
-        for options, count in (('{ key = "none" }', 0), ('{ key = "" }', 0),
-                               ('{ key = "ctrl+shift+o" }', 1), ('{ hosts = "false" }', 1)):
+        for options, count in (('{ key = "none" }', 2), ('{ key = "" }', 2),
+                               ('{ key = "ctrl+shift+o" }', 3), ('{ hosts = "false" }', 3),
+                               ('{ next_key = false, prev_key = "none" }', 1),
+                               ('{ key = "off", next_key = "", prev_key = "0" }', 0),
+                               ('{ next_key = "ctrl+alt+n", prev_key = "ctrl+alt+p" }', 3)):
             report, _ = self.check(self.rexd(options))
             self.assertEqual(report["bindings"], count, options)
             self.assertEqual(report["diagnostics"], [], options)
 
-    def crew_open_description(self, report):
-        return [a for a in report["actions"] if a["name"] == "crew_open"][0].get(
+    def crew_open_description(self, report, name="crew_open"):
+        return [a for a in report["actions"] if a["name"] == name][0].get(
             "description") or ""
+
+    def test_leaves_cycle_keys_the_user_bound_alone(self):
+        user = 'rex.bind("Cmd+Shift+K", "pane.zoom")\n'
+        report, _ = self.check(user + self.loader(rc.rex_lua_dir()))
+        self.assertEqual(report["bindings"], 3)  # the user's, crew_open's, crew_prev's
+        self.assertIn("already bound to pane.zoom", self.crew_open_description(report, "crew_next"))
+        self.assertIn("next_key = ...", self.crew_open_description(report, "crew_next"))
+        self.assertNotIn("already bound", self.crew_open_description(report, "crew_prev"))
+        self.assertEqual(report["diagnostics"], [])
+
+    def test_a_cycle_key_on_rex_crews_own_key_is_skipped(self):
+        # prev_key set to what crew_open already binds: the second one gives way.
+        report, _ = self.check(self.rexd('{ prev_key = "option+cmd+o" }'))
+        self.assertEqual(report["bindings"], 2)
+        self.assertIn("already bound to crew_open", self.crew_open_description(report, "crew_prev"))
 
     def test_leaves_a_key_the_user_bound_alone(self):
         # The default key, written another way, already bound by the user.
         user = 'rex.bind("Cmd+Option+O", "pane.split", { direction = "down" })\n'
         report, _ = self.check(user + self.loader(rc.rex_lua_dir()))
-        self.assertEqual(report["bindings"], 1)  # only the user's
+        self.assertEqual(report["bindings"], 3)  # the user's and the two cycle keys
         self.assertIn("already bound to pane.split", self.crew_open_description(report))
         # A sequence that starts with the key counts too.
         report, _ = self.check('rex.bind("alt+cmd+o>x", "pane.zoom")\n'
                                + self.loader(rc.rex_lua_dir()))
-        self.assertEqual(report["bindings"], 1)
+        self.assertEqual(report["bindings"], 3)
         # The user's shift+cmd+o (the old default) leaves the new default free.
         report, _ = self.check('rex.bind("shift+cmd+o", "pane.split", { direction = "down" })\n'
                                + self.loader(rc.rex_lua_dir()))
-        self.assertEqual(report["bindings"], 2)
+        self.assertEqual(report["bindings"], 4)
         self.assertNotIn("already bound", self.crew_open_description(report))
 
     def test_default_key_is_free_in_the_users_init_lua(self):
@@ -3508,7 +3775,8 @@ class RexConfigCheckTest(unittest.TestCase):
         with open(path) as f:
             keys = re.findall(r'rex\.bind\("([^"]+)"', f.read())
         norm = lambda k: "+".join(sorted(k.lower().replace("option", "alt").split("+")))
-        self.assertNotIn(norm("alt+cmd+o"), [norm(k) for k in keys])
+        for key in ("alt+cmd+o", "shift+cmd+k", "shift+cmd+j"):
+            self.assertNotIn(norm(key), [norm(k) for k in keys])
 
 
 STUB_CLAUDE = r"""#!%s

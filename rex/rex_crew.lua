@@ -4,6 +4,9 @@
 --   * the "Crew: Open Project…" action (command palette, Option-Cmd-O, or
 --     `rex do crew_open`). It lists this machine's projects and those of every
 --     host in `rex hosts` that runs rex-crew, and switches to the one picked.
+--   * "Crew: Next Project" and "Crew: Previous Project" (Shift-Cmd-K and
+--     Shift-Cmd-J): go to the next or previous crew project whose tab is open,
+--     here or on another host, without opening or repairing anything
 --   * the "Crew: List Projects" action (`rex -S HOST do crew_projects`), which
 --     other machines call to list this host's projects
 --   * resume rules so OpenCode and Codex crew members come back after Rex restarts
@@ -22,8 +25,12 @@
 --            false, "" or "none" binds no key. A key the config already
 --            bound to something else is left alone, and the action's
 --            description says so.
+--   next_key the shortcut for "Crew: Next Project" (default: "shift+cmd+k")
+--   prev_key the shortcut for "Crew: Previous Project" (default: "shift+cmd+j");
+--            both work like key
 --   hosts    false (or "false") lists only this machine's projects in the
---            picker (default: every host in `rex hosts` too)
+--            picker and cycles only through its tabs (default: every host in
+--            `rex hosts` too)
 --
 -- setup() works once per config load. Later calls, from a second copy loaded
 -- by rexd and by init.lua both for example, change nothing and return false.
@@ -50,7 +57,14 @@ local function default_cli()
   return root .. "/bin/rex-crew"
 end
 
-local DEFAULT_KEY = "alt+cmd+o"
+-- Each action's key option and default shortcut, in the order they're bound.
+local KEYS = {
+  { option = "key", action = "crew_open", default = "alt+cmd+o" },
+  { option = "next_key", action = "crew_next", default = "shift+cmd+k" },
+  { option = "prev_key", action = "crew_prev", default = "shift+cmd+j" },
+}
+local OURS = {}
+for _, k in ipairs(KEYS) do OURS[k.action] = true end
 
 -- A key as Rex matches it: lowercase, modifier aliases folded, modifiers sorted;
 -- each step of a sequence ("ctrl+b>c") the same way.
@@ -86,7 +100,7 @@ local function binding_for(key)
   if not ok or type(all) ~= "table" then return nil end
   local want = normalize_key(key)
   for _, b in ipairs(all) do
-    if b.mode == nil and b.action ~= "crew_open" and type(b.key) == "string" then
+    if b.mode == nil and not OURS[b.action] and type(b.key) == "string" then
       local have = normalize_key(b.key)
       if have == want or have:sub(1, #want + 1) == want .. ">" then return b end
     end
@@ -148,10 +162,48 @@ local function pick_project(crew, cfg)
   return row.name, host
 end
 
+local function describe(cfg, action, text)
+  local note = cfg.key_notes[action]
+  if note then return text .. ". " .. note end
+  return text
+end
+
+-- Shows the next or previous open crew project tab. `rex-crew cycle` works out
+-- which: the other hosts' tabs come from a cache it keeps fresh in the
+-- background, so a keypress doesn't wait on a slow host.
+local function cycle(crew, cfg, direction)
+  return function(ctx, args)
+    local argv = { "cycle", direction, "--json", "--no-focus" }
+    if ctx.block_id then
+      argv[#argv + 1] = "--block"
+      argv[#argv + 1] = ctx.block_id
+    end
+    if ctx.session_id then
+      argv[#argv + 1] = "--session"
+      argv[#argv + 1] = ctx.session_id
+    end
+    if not cfg.hosts then argv[#argv + 1] = "--no-hosts" end
+    local res = rex.json.decode(crew(argv, 20))
+    local t = type(res) == "table" and res.target or nil
+    if type(t) ~= "table" then
+      error("rex-crew: no crew project tab is open", 0)
+    end
+    if type(t.host) ~= "string" or t.host == "" then
+      pcall(rex.session.focus_window, { session_id = t.session_id, window_id = t.window_id })
+    end
+    -- From the CLI there is no app to switch, so don't wait on one.
+    if ctx.origin ~= "api" then
+      pcall(rex.client.queue, "session.select",
+        { session_id = t.session_id, window_id = t.window_id })
+    end
+    return res
+  end
+end
+
 local function define_actions(crew, cfg)
-  local description = "Go to a rex-crew project's tab, on this machine or another host, "
-    .. "opening or repairing its leader and crew panes"
-  if cfg.key_note then description = description .. ". " .. cfg.key_note end
+  local description = describe(cfg, "crew_open",
+    "Go to a rex-crew project's tab, on this machine or another host, "
+    .. "opening or repairing its leader and crew panes")
   rex.action{
     name = "crew_open",
     title = "Crew: Open Project…",
@@ -192,6 +244,21 @@ local function define_actions(crew, cfg)
     end,
   }
 
+  for _, a in ipairs({
+    { "crew_next", "next", "Crew: Next Project", "next" },
+    { "crew_prev", "prev", "Crew: Previous Project", "previous" },
+  }) do
+    rex.action{
+      name = a[1],
+      title = a[3],
+      description = describe(cfg, a[1], "Go to the " .. a[4] .. " rex-crew project whose tab "
+        .. "is open, on this machine or another host; it opens nothing"),
+      category = "Crew",
+      keywords = "rex-crew crew project tab cycle switch " .. a[4] .. " host",
+      run = cycle(crew, cfg, a[2]),
+    }
+  end
+
   -- Other machines list this host's projects with `rex -S HOST do crew_projects`.
   rex.action{
     name = "crew_projects",
@@ -199,6 +266,7 @@ local function define_actions(crew, cfg)
     description = "Return this host's rex-crew projects (used by Crew: Open Project… on other machines)",
     category = "Crew",
     keywords = "rex-crew crew projects list host",
+    args = { tabs = "boolean?" },
     run = function(ctx, args)
       local host_id
       -- server.status carries host_id (server.whoami doesn't). Callers use it
@@ -206,7 +274,10 @@ local function define_actions(crew, cfg)
       local ok, status = pcall(rex.call, "server.status")
       if ok and type(status) == "table" then host_id = status.host_id end
       -- Kept as JSON text: an empty Lua table would come back as {} not [].
-      return { host_id = host_id, projects = crew({ "projects", "--json" }) }
+      -- tabs adds each project's open tab, for cycling from other machines.
+      local argv = { "projects", "--json" }
+      if args and args.tabs then argv[#argv + 1] = "--tabs" end
+      return { host_id = host_id, projects = crew(argv) }
     end,
   }
 end
@@ -217,22 +288,39 @@ local function is_off(v)
   return v == false or v == "" or v == "false" or v == "none" or v == "off" or v == "0"
 end
 
--- Leaves a key the user already bound alone: sets cfg.key_note instead.
-local function check_key(cfg)
-  if cfg.key == nil then return end
-  local taken = binding_for(cfg.key)
-  if taken then
-    cfg.key_note = string.format("%s is already bound to %s%s, so rex-crew left it alone; "
-      .. "pass setup{ key = ... } to choose another", cfg.key,
-      taken.action or "a function", taken.source and (" (" .. taken.source .. ")") or "")
-    cfg.key = nil
+-- Leaves a key the user already bound alone, and one an earlier rex-crew
+-- action has: drops it from cfg.keys and notes why in cfg.key_notes.
+local function check_keys(cfg)
+  local mine = {}
+  for _, k in ipairs(KEYS) do
+    local key = cfg.keys[k.action]
+    if key ~= nil then
+      local taken = binding_for(key)
+      local by
+      if taken then
+        by = (taken.action or "a function") .. (taken.source and (" (" .. taken.source .. ")") or "")
+      elseif mine[normalize_key(key)] then
+        by = mine[normalize_key(key)]
+      end
+      if by then
+        cfg.key_notes[k.action] = string.format("%s is already bound to %s, so rex-crew left "
+          .. "it alone; pass setup{ %s = ... } to choose another", key, by, k.option)
+        cfg.keys[k.action] = nil
+      else
+        mine[normalize_key(key)] = k.action
+      end
+    end
   end
 end
 
-local function bind_key(cfg)
-  if cfg.key == nil then return end
-  local ok, err = pcall(rex.bind, cfg.key, "crew_open")
-  if not ok then error("rex-crew: can't bind " .. tostring(cfg.key) .. ": " .. tostring(err), 0) end
+local function bind_keys(cfg)
+  for _, k in ipairs(KEYS) do
+    local key = cfg.keys[k.action]
+    if key ~= nil then
+      local ok, err = pcall(rex.bind, key, k.action)
+      if not ok then error("rex-crew: can't bind " .. tostring(key) .. ": " .. tostring(err), 0) end
+    end
+  end
 end
 
 local function define_resume_rules()
@@ -266,22 +354,27 @@ function M.setup(opts)
     if v == "" then return nil end
     return v
   end
-  local key = opts.key
-  if key == nil then key = DEFAULT_KEY elseif is_off(key) then key = nil end
+  local keys = {}
+  for _, k in ipairs(KEYS) do
+    local key = opts[k.option]
+    if key == nil then key = k.default elseif is_off(key) then key = nil end
+    keys[k.action] = key
+  end
   local cfg = {
     cli = opt("cli") or default_cli(),
     python = opt("python"),
     rex_bin = opt("rex_bin"),
-    key = key,
+    keys = keys,
+    key_notes = {},
     hosts = not is_off(opts.hosts),
   }
   if cfg.cli == nil then
     error("rex-crew: can't tell where this module was loaded from; pass setup{ cli = ... }", 0)
   end
   package.loaded[LOADED] = cfg
-  check_key(cfg)
+  check_keys(cfg)
   define_actions(crew_runner(cfg), cfg)
-  bind_key(cfg)
+  bind_keys(cfg)
   define_resume_rules()
   return true
 end

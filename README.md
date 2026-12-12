@@ -49,7 +49,7 @@ run, and the exit status is 1.
 | `--bin` | Links `rex-crew` into `~/.local/bin` (set `REX_CREW_BIN_DIR` to change it) |
 | `--skills` | Links the skills into `~/.agents/skills`, where Codex and OpenCode find them |
 | `--claude` | Adds this folder as a Claude Code plugin marketplace and installs `rex-crew@rex-crew` |
-| `--rex` | Adds the **Crew: Open Project…** palette action (alt+cmd+o) and session resume rules to Rex's `init.lua` |
+| `--rex` | Adds the **Crew: Open Project…** palette action (alt+cmd+o), **Crew: Next/Previous Project** (shift+cmd+k / shift+cmd+j) and session resume rules to Rex's `init.lua` |
 | `--uninstall` | Removes all of the above. Home crews and project `.rex-crew/` folders are kept |
 
 To update:
@@ -120,6 +120,9 @@ Using rex-crew:
   or `$XDG_CONFIG_HOME` to change it): `crew.json` and `brief.md` if you write
   one. The project only gets `.rex-crew/outbox/PROJECT/` for queued messages,
   with a `.gitignore` of `*`, so git shows nothing.
+- `$REX_CREW_HOSTS` (labels or addresses, separated by commas or spaces)
+  replaces `rex hosts` as the list of other hosts for `projects --all-hosts`,
+  the picker and cycling. Set but empty, it means no other hosts.
 - A repo crew (`init --in-repo`) keeps `crew.json`, a `.gitignore`, `outbox/`
   and `brief.md` in the project's `.rex-crew/`.
 - When the leader or a member is Claude Code, `up` and `open` add a
@@ -229,20 +232,55 @@ call its **Crew: List Projects** action (`crew_projects`); a host without it is
 skipped ("no crew_projects action"). After updating rex-crew, reload the Rex
 config on both machines (`rex config reload`).
 
+### Cycling through open projects
+
+**Crew: Next Project** (shift+cmd+k) and **Crew: Previous Project**
+(shift+cmd+j) go to the next or previous crew project whose tab is open, on
+this Mac and on other hosts. The order is this Mac's projects by name, then
+each host's in `rex hosts` order, and it wraps around. The current tab is the
+one with the focused pane; from a tab that isn't a crew project's tab (even
+one in a crew project's session), next goes to the first project and
+previous to the last. Cycling never opens a tab.
+
+From a terminal:
+
+```sh
+rex-crew cycle next          # or prev; --no-hosts for this Mac only
+rex-crew cycle prev --no-focus --json   # print the target, don't switch
+rex-crew cycle --refresh     # refresh the other hosts' tab lists and exit
+rex-crew projects --tabs     # each project's open tab ("tab" in --json)
+```
+
+`cycle` also takes `--block` and `--session` (what names the current tab;
+default: this pane) and `--client` (the Rex app to switch). A keypress
+doesn't wait on each host: other hosts' tab lists come from a cache, used as
+is for 15 seconds and for up to 10 minutes while a background refresh
+updates it (3 seconds per host). With no list, or one older than 10
+minutes, a keypress starts the refresh, waits at most 2 seconds, and uses
+what it has. A host's tabs are cycled only when it runs this version of
+rex-crew. Keys pressed while another host's tab is focused may be handled by
+that host's Rex, so install the same rex-crew version on every host for the
+keys to work everywhere.
+
+### Palette options
+
 Options of `setup()` in Rex's config:
 
 - `key`: the picker's shortcut, default `"alt+cmd+o"`. `false`, `""`,
   `"none"` or `"off"` binds no key. A key your config already bound earlier
   is left alone, and the action's description in the palette says so; pass
   another `key` (or `"none"`).
-- `hosts`: `false` lists only this machine's projects in the picker.
+- `next_key` and `prev_key`: the cycling shortcuts, default `"shift+cmd+k"`
+  and `"shift+cmd+j"`; they work like `key`.
+- `hosts`: `false` lists only this machine's projects in the picker and
+  cycles only through its tabs.
 
 With `install.sh --rex`, add them to the managed `setup{ … }` line in
 `init.lua`; running `--rex` again keeps them: strings in single or double
 quotes, booleans, numbers, `nil` and tables of those, separated by `,` or
 `;`. An option it can't keep (a function call, a malformed number such as
-`1.2.3`) is dropped, with a warning that names it. With rexd: `rexd set ashon.rex-crew
-key=none hosts=false`.
+`1.2.3`) is dropped, with a warning that names it. With rexd: `rexd set
+ashon.rex-crew key=none next_key=none prev_key=none hosts=false`.
 
 ## Working with the crew
 

@@ -108,6 +108,8 @@ here after Rex or the computer restarts:
 - a terminal: `rex-crew open PROJECT`
 
 Both open this project's tab, or rebuild it, and resume each agent's session.
+shift+cmd+k / shift+cmd+j (**Crew: Next/Previous Project**) cycle through
+crew tabs that are already open, on this Mac and other hosts.
 The picker also lists projects on the other hosts in `rex hosts`, labeled by
 host. From a terminal, `rex-crew projects --all-hosts` lists them and
 `rex-crew open --host HOST PROJECT` opens one there and switches the Rex app

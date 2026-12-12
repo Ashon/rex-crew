@@ -2885,7 +2885,7 @@ def switch_app(rex_bin, host, session_id, window_id, client=None, timeout=10.0):
     code, _, err1 = run_rex(rex_bin, ["-C", app["client_id"]] + select, timeout)
     if code == 0:
         return None
-    remote_apps, err = ls(["-S", host])
+    remote_apps, err = ls(["-S", host]) if host else ([], None)
     remote = same_app_on_host(remote_apps or [], app)
     if remote is not None:
         code, _, err2 = run_rex(rex_bin, ["-S", host, "-C", remote["client_id"]] + select,
@@ -3327,11 +3327,29 @@ def cmd_whoami(args):
         print("not a rex-crew pane")
 
 
-def local_project_rows():
-    """This machine's projects, home and repo crews, most recently updated first."""
+def open_tab(project, world):
+    """The project's open tab as {session_id, window_id, blocks}, or None.
+    blocks lists every pane in that window, so a focused pane names its tab."""
+    where = project_window(project, world)
+    if where is None:
+        return None
+    blocks = sorted(b for b, info in world.blocks.items()
+                    if (info["session_id"], info["window_id"]) == where)
+    return {"session_id": where[0], "window_id": where[1], "blocks": blocks}
+
+
+def local_project_rows(tabs=False):
+    """This machine's projects, home and repo crews, most recently updated first.
+    With tabs, each row also has "tab": its open tab (open_tab) or None."""
     reg = load_registry()
     homes = home_crews()
     rows = []
+    world = None
+    if tabs:
+        try:
+            world = World(Rex())
+        except CrewError:
+            world = None  # Rex is out of reach: no tab is known to be open
     for name in sorted(set(reg) | set(homes)):
         if name in homes:
             kind, path = "home", homes[name]["config_path"]
@@ -3345,16 +3363,21 @@ def local_project_rows():
         state = read_json(os.path.join(state_home(), "projects", name + ".json"), {}) or {}
         cfg_ok = os.path.isfile(path)
         crew = []
+        tab = None
         if cfg_ok:
             try:
                 project = Project(config_path=path)
                 crew = [m["name"] for m in project.members()]
                 root = project.root
+                if world is not None:
+                    tab = open_tab(project, world)
             except CrewError:
                 cfg_ok = False
-        rows.append({"name": name, "root": root, "config": cfg_ok, "crew": crew,
-                     "kind": kind, "config_path": path,
-                     "updated_at": state.get("updated_at")})
+        row = {"name": name, "root": root, "config": cfg_ok, "crew": crew,
+               "kind": kind, "config_path": path, "updated_at": state.get("updated_at")}
+        if tabs:
+            row["tab"] = tab
+        rows.append(row)
     rows.sort(key=lambda r: r.get("updated_at") or "", reverse=True)
     return rows
 
@@ -3425,7 +3448,12 @@ def first_line(text):
 
 
 def rex_hosts(rex_bin, timeout=HOST_TIMEOUT):
-    """Labels of the hosts in `rex hosts`, in its order. Empty when it fails."""
+    """Labels of the hosts in `rex hosts`, in its order. Empty when it fails.
+    $REX_CREW_HOSTS (labels or addresses, split by commas or spaces) replaces
+    the list: `rex hosts` reads the user's own list whatever REX_SERVER says."""
+    override = os.environ.get("REX_CREW_HOSTS")
+    if override is not None:
+        return [h for h in re.split(r"[\s,]+", override) if h]
     code, out, _ = run_rex(rex_bin, ["hosts", "--json"], timeout)
     if code != 0:
         return []
@@ -3508,9 +3536,14 @@ def parse_remote_projects(result):
     return result.get("host_id"), rows
 
 
-def host_projects(rex_bin, host, timeout=HOST_TIMEOUT):
-    """(host_id, rows) for one host. Raises CrewError with a short reason."""
-    result = host_action(rex_bin, host, "crew_projects", timeout=timeout)
+def host_projects(rex_bin, host, timeout=HOST_TIMEOUT, tabs=False):
+    """(host_id, rows) for one host. Raises CrewError with a short reason.
+    With tabs, rows carry "tab" (see open_tab); a host whose rex-crew is too
+    old to report tabs answers without them, so none of its tabs count."""
+    # An older crew_projects declares no args, so Rex lets tabs through and
+    # it answers without them.
+    result = host_action(rex_bin, host, "crew_projects", {"tabs": True} if tabs else None,
+                         timeout=timeout)
     try:
         host_id, rows = parse_remote_projects(result)
     except CrewError as e:
@@ -3520,7 +3553,8 @@ def host_projects(rex_bin, host, timeout=HOST_TIMEOUT):
     return host_id, rows
 
 
-def all_host_rows(rex_bin, hosts=None, timeout=HOST_TIMEOUT, fetch=None, include_local=True):
+def all_host_rows(rex_bin, hosts=None, timeout=HOST_TIMEOUT, fetch=None, include_local=True,
+                  tabs=False):
     """Projects of this machine, then of each host that answers.
 
     hosts defaults to `rex hosts`. Each host is asked in parallel, and one
@@ -3529,8 +3563,8 @@ def all_host_rows(rex_bin, hosts=None, timeout=HOST_TIMEOUT, fetch=None, include
     rest. A host that turns out to be this machine is left out. Returns
     (rows, skipped), every row labeled by label_row().
     """
-    fetch = fetch or (lambda h: host_projects(rex_bin, h, timeout))
-    rows = [label_row(r) for r in local_project_rows()] if include_local else []
+    fetch = fetch or (lambda h: host_projects(rex_bin, h, timeout, tabs=tabs))
+    rows = [label_row(r) for r in local_project_rows(tabs=tabs)] if include_local else []
     if hosts is None:
         hosts = rex_hosts(rex_bin, timeout)
     hosts = [h for h in hosts if not is_local_host(h)]
@@ -3572,6 +3606,182 @@ def all_host_rows(rex_bin, hosts=None, timeout=HOST_TIMEOUT, fetch=None, include
     return rows, skipped
 
 
+# -- Cycling through open project tabs ---------------------------------------
+#
+# shift+cmd+k / shift+cmd+j run `rex-crew cycle next|prev`. A keypress must not
+# wait on a slow host, so the other hosts' open tabs come from a cache: used
+# as is while fresh, used and refreshed in the background (`cycle --refresh`)
+# while merely recent. With nothing recent, the keypress starts that refresh
+# and waits for it at most CYCLE_WAIT seconds, then goes on without it.
+
+CYCLE_FRESH = 15            # seconds the other hosts' tab list is used as is
+CYCLE_KEEP = 600            # seconds it is still used while a refresh runs
+CYCLE_WAIT = 2.0            # seconds a keypress waits for a list it has to ask for
+
+
+def cycle_cache_path():
+    return os.path.join(state_home(), "cycle-hosts.json")
+
+
+def refresh_cycle_cache(rex_bin, timeout=HOST_TIMEOUT, hosts=None):
+    """Ask every host for its open tabs and save the answer. Hosts that don't
+    answer are left out, so their old tabs stop counting. Returns the cache,
+    or None when another refresh is already running."""
+    os.makedirs(state_home(), exist_ok=True)
+    lock = open(cycle_cache_path() + ".lock", "a")
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return None
+        if hosts is None:
+            hosts = rex_hosts(rex_bin, timeout)
+        rows, skipped = all_host_rows(rex_bin, hosts=hosts, timeout=timeout,
+                                      include_local=False, tabs=True)
+        by_host = {}
+        for r in rows:
+            by_host.setdefault(r["host"], []).append(r)
+        cache = {"at": time.time(), "hosts": [h for h in hosts if not is_local_host(h)],
+                 "rows": by_host, "skipped": skipped}
+        write_json(cycle_cache_path(), cache)
+        return cache
+    finally:
+        lock.close()
+
+
+def refresh_in_background():
+    """Start `rex-crew cycle --refresh` detached, so this keypress doesn't wait."""
+    try:
+        subprocess.Popen([sys.executable, os.path.realpath(__file__), "cycle", "--refresh"],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        pass
+
+
+def read_cycle_cache():
+    cache = read_json(cycle_cache_path(), None)
+    if not isinstance(cache, dict) or not isinstance(cache.get("at"), (int, float)):
+        return None
+    return cache
+
+
+def remote_tab_rows(rex_bin, now=None):
+    """(rows of other hosts, labeled, in `rex hosts` order; age of the list in
+    seconds, or None when there is none)."""
+    now = time.time() if now is None else now
+    cache = read_cycle_cache()
+    age = None if cache is None else now - cache["at"]
+    if age is None or age < 0 or age >= CYCLE_KEEP:
+        # Nothing recent: refresh in the background and wait a little for it.
+        # A host that hangs then delays only the next keypress's list.
+        refresh_in_background()
+        deadline = time.monotonic() + CYCLE_WAIT
+        while time.monotonic() < deadline:
+            time.sleep(0.05)
+            fresh = read_cycle_cache()
+            if fresh is not None and (cache is None or fresh["at"] > cache["at"]):
+                cache = fresh
+                break
+        if cache is None:
+            return [], None
+        age = max(0.0, now - cache["at"])
+    elif age >= CYCLE_FRESH:
+        refresh_in_background()
+    rows = []
+    for host in cache.get("hosts") or []:
+        rows += (cache.get("rows") or {}).get(host) or []
+    return rows, age
+
+
+def tab_order(local_rows, remote_rows):
+    """The open tabs to cycle through: this machine's, then each host's in
+    `rex hosts` order (remote_rows keeps it); by project name within each."""
+    out = sorted((r for r in local_rows if r.get("tab")), key=lambda r: r["name"])
+    groups, order = {}, []
+    for r in remote_rows:
+        if not r.get("tab"):
+            continue
+        if r["host"] not in groups:
+            groups[r["host"]] = []
+            order.append(r["host"])
+        groups[r["host"]].append(r)
+    for host in order:
+        out += sorted(groups[host], key=lambda r: r["name"])
+    return out
+
+
+def current_tab(tabs, block=None, session=None):
+    """The index of the focused tab in tabs, or None. The focused pane (block
+    IDs are unique across hosts) decides. The session counts only when no pane
+    is given, and only if it holds exactly one of the tabs: a pane in another
+    tab of that session (a spare shell tab) is not on a crew tab."""
+    if block:
+        for i, r in enumerate(tabs):
+            if block in (r["tab"].get("blocks") or []):
+                return i
+        return None
+    if session:
+        hits = [i for i, r in enumerate(tabs) if r["tab"].get("session_id") == session]
+        if len(hits) == 1:
+            return hits[0]
+    return None
+
+
+def cycle_target(tabs, direction, current):
+    """The tab to go to: the next or previous one, wrapping around; from no
+    current tab, next is the first and prev the last."""
+    if not tabs:
+        return None
+    step = 1 if direction == "next" else -1
+    if current is None:
+        return 0 if step == 1 else len(tabs) - 1
+    return (current + step) % len(tabs)
+
+
+def cmd_cycle(args):
+    rex_bin = find_rex()
+    if args.refresh:
+        refresh_cycle_cache(rex_bin)
+        return
+    if not args.direction:
+        raise CrewError("say which way: `rex-crew cycle next` or `rex-crew cycle prev`")
+    local = [label_row(r) for r in local_project_rows(tabs=True)]
+    remote, age = ([], None) if args.no_hosts else remote_tab_rows(rex_bin)
+    tabs = tab_order(local, remote)
+    block = args.block or (None if args.session else os.environ.get("REX_BLOCK"))
+    cur = current_tab(tabs, block, args.session)
+    i = cycle_target(tabs, args.direction, cur)
+    result = {"target": None, "from": None, "index": i, "count": len(tabs),
+              "hosts_age": None if age is None else round(age, 1)}
+    if cur is not None:
+        result["from"] = tabs[cur]["label"]
+    if i is not None:
+        t = tabs[i]
+        result["target"] = {"name": t["name"], "host": t["host"], "host_name": t["host_name"],
+                            "label": t["label"], "session_id": t["tab"]["session_id"],
+                            "window_id": t["tab"]["window_id"]}
+    note = None
+    if result["target"] and not args.no_focus:
+        t = result["target"]
+        if t["host"] is None:
+            focus(Rex(), t["session_id"], t["window_id"], args.client)
+        if not args.client:
+            note = switch_app(rex_bin, t["host"], t["session_id"], t["window_id"])
+        result["switched"] = note is None
+        if note:
+            result["switch_error"] = note
+    if args.json:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return
+    if result["target"] is None:
+        print("no crew project tab is open")
+        return
+    print("%s (%d of %d)" % (result["target"]["label"], i + 1, len(tabs)))
+    if note:
+        print("rex-crew: %s" % note, file=sys.stderr)
+
+
 def cmd_projects(args):
     named = list(args.host or [])
     if args.all_hosts or named:
@@ -3583,7 +3793,7 @@ def cmd_projects(args):
             hosts = rex_hosts(rex_bin, args.timeout)
             hosts += [h for h in named if h not in hosts]
         rows, skipped = all_host_rows(rex_bin, hosts=hosts, timeout=args.timeout,
-                                      include_local=include_local)
+                                      include_local=include_local, tabs=args.tabs)
         for s in skipped:
             print("rex-crew: skipped %s" % s["reason"], file=sys.stderr)
         if args.json:
@@ -3597,7 +3807,7 @@ def cmd_projects(args):
                 r["name"], r["host_name"], r.get("kind") or "?", r["root"],
                 ", ".join(r["crew"]) or "-", flag))
         return
-    rows = local_project_rows()
+    rows = local_project_rows(tabs=args.tabs)
     if args.json:
         print(json.dumps(rows, indent=2, ensure_ascii=False))
         return
@@ -4091,6 +4301,23 @@ def build_parser():
                     "with --all-hosts, added to the hosts in `rex hosts`)")
     sp.add_argument("--timeout", type=positive_seconds, default=HOST_TIMEOUT,
                     help="seconds to wait for each host (default: %g)" % HOST_TIMEOUT)
+    sp.add_argument("--tabs", action="store_true",
+                    help="add each project's open tab (\"tab\" in --json; slower)")
+    sp.add_argument("--json", action="store_true")
+
+    sp = add("cycle", cmd_cycle, "go to the next or previous crew project tab that is open, "
+             "on this machine and other hosts (what shift+cmd+k / shift+cmd+j do)")
+    sp.add_argument("direction", nargs="?", choices=("next", "prev"))
+    sp.add_argument("--block", help="the focused pane, which names the current tab "
+                    "(default: this pane, $REX_BLOCK)")
+    sp.add_argument("--session", help="the focused session, when no pane names the tab")
+    sp.add_argument("--no-hosts", action="store_true",
+                    help="only this machine's tabs")
+    sp.add_argument("--no-focus", action="store_true",
+                    help="only print the target; don't switch to it")
+    sp.add_argument("--client", help="the Rex app to switch (see `rex client ls`)")
+    sp.add_argument("--refresh", action="store_true",
+                    help="refresh the other hosts' list of open tabs and exit")
     sp.add_argument("--json", action="store_true")
 
     sp = add("log", cmd_log, "show recent crew messages")
