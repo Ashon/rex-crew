@@ -5588,7 +5588,8 @@ def overview_finish(row):
         group = "not open" if tab is False else "open"
         text = {True: "open", False: "not open"}.get(tab, "tab unknown")
     elif not row.get("tab"):
-        group, text = "not open", "not open"
+        # Unread mail waits for the user whether the tab is open or not.
+        group, text = ("attention" if mail else "not open"), "not open"
     else:
         if counts.get("blocked") or counts.get("error") or mail or \
                 row.get("leader") in ("blocked", "error"):

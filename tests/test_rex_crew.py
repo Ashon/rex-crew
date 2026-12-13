@@ -5130,6 +5130,22 @@ class OverviewTest(TempHomeCase):
         self.assertTrue(all(r["host"] is None and r["host_name"] == "local" for r in rows))
         self.assertEqual(rows[0]["crew"], ["a", "b"])
 
+    def test_unread_mail_ranks_a_closed_tab_with_attention(self):
+        self.CREWS = dict(self.CREWS)
+        mail = {"shut": 1, "mail": 2}
+        with mock_attr(rc, "unread_mail_count", lambda project: mail.get(project.name, 0)):
+            rows = rc.overview_rows()
+        self.assertEqual([(r["name"], r["group"]) for r in rows][:3],
+                         [("mail", "attention"), ("shut", "attention"), ("stuck", "attention")])
+        shut = [r for r in rows if r["name"] == "shut"][0]
+        self.assertEqual(shut["text"], "not open \u00b7 \u2709 1")
+        # Without mail a closed tab stays last.
+        rows = rc.overview_rows()
+        self.assertEqual(rows[-1]["name"], "shut")
+        # A remote row says the same.
+        row = rc.overview_finish({"name": "p", "tab": False, "mail": 3, "counts": {}})
+        self.assertEqual((row["group"], row["text"]), ("attention", "not open \u00b7 \u2709 3"))
+
     def test_a_blocked_leader_needs_attention(self):
         project = self.projects["calm"]
         rc.write_snapshot(project, [{"name": "leader", "agent": "claude", "pane": "open",
