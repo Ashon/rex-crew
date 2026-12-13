@@ -372,7 +372,9 @@ def detach(argv, **popen_args):
         return subprocess.Popen(argv, **popen_args)
     try:
         with open(TEST_NO_DETACH, "a") as f:
-            f.write(json.dumps({"argv": list(argv), "cwd": popen_args.get("cwd")}) + "\n")
+            f.write(json.dumps({"argv": list(argv), "cwd": popen_args.get("cwd"),
+                                "python": (popen_args.get("env") or {}).get("REX_CREW_PYTHON")})
+                    + "\n")
     except OSError as e:
         raise RuntimeError("test detach: %s: %s" % (TEST_NO_DETACH, e))
     return None
@@ -2770,6 +2772,29 @@ def self_python():
     return exe or "python3"
 
 
+def self_command(*args, script=None):
+    """The argv that starts rex-crew again (a relay, its re-exec, a
+    background refresh, the deferred reload, the smoke test): the stub
+    (bin/rex-crew, by stable_script()) run as a command, so the dispatch in
+    its prelude decides which side runs it (rust-port.md 6.1). Start it with
+    self_env(). A stub that isn't executable runs as `python3 FILE`, whose
+    main() dispatches the same way."""
+    script = script or stable_script()
+    if os.access(script, os.X_OK):
+        return [script] + list(args)
+    return [self_python(), script] + list(args)
+
+
+def self_env(env=None):
+    """env (os.environ by default) for self_command(), with REX_CREW_PYTHON
+    naming the interpreter the stub runs the Python with: a start from a
+    minimal PATH (Rex's action environment) has no python3 on it. Always
+    this run's self_python(), never one inherited (it may be gone)."""
+    env = dict(os.environ if env is None else env)
+    env["REX_CREW_PYTHON"] = self_python()
+    return env
+
+
 def ensure_relay(project, rex_bin=None):
     """Start the project's relay unless one is running. Returns True if started."""
     # Whoever calls this wants the project served: a stop request from `close`
@@ -2786,9 +2811,9 @@ def ensure_relay(project, rex_bin=None):
         return False
     log_path = os.path.join(state_home(), "projects", project.name + ".relay.log")
     with open(log_path, "a") as log:
-        detach([self_python(), stable_script(), "-p", project.selector(),
-                "relay"], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-               cwd=project.root, env=env, close_fds=True, start_new_session=True)
+        detach(self_command("-p", project.selector(), "relay"), stdin=subprocess.DEVNULL,
+               stdout=log, stderr=log, cwd=project.root, env=self_env(env), close_fds=True,
+               start_new_session=True)
     return True
 
 
@@ -2847,10 +2872,12 @@ class CodeWatch:
 
 def smoke_test(path):
     """Why the script at path can't run, or None: it must run `version` and
-    exit 0 within RELAY_CODE_SMOKE seconds."""
+    exit 0 within RELAY_CODE_SMOKE seconds, started as the relay will be
+    (self_command), so the new stub's prelude runs too."""
     try:
-        p = subprocess.run([self_python(), path, "version"], stdin=subprocess.DEVNULL,
-                           capture_output=True, text=True, timeout=RELAY_CODE_SMOKE)
+        p = subprocess.run(self_command("version", script=path), stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=RELAY_CODE_SMOKE,
+                           env=self_env())
     except subprocess.TimeoutExpired:
         return "`version` took over %ds" % RELAY_CODE_SMOKE
     except OSError as e:
@@ -2874,8 +2901,9 @@ def restart_relay(lock, say):
     argv = list(sys.argv)
     if argv and brew_keg(os.path.realpath(argv[0])):
         argv[0] = stable_script(os.path.realpath(argv[0]))  # not a versioned keg
-    python = self_python()  # this one may be gone (a Homebrew Python removed)
-    os.execv(python, [python] + argv)
+    # self_env: this interpreter may be gone (a Homebrew Python removed)
+    argv = self_command(*argv[1:], script=argv[0])
+    os.execve(argv[0], argv, self_env())
 
 
 def cmd_relay(args):
@@ -3450,11 +3478,11 @@ def start_base_refresh(cache, key, command, data):
     with open(tmp, "w") as f:
         f.write(data)
     os.replace(tmp, cache + ".in")
-    detach([self_python(), stable_script(), "statusline",
-            "--claude-refresh", cache, "--key", key, "--base-command", command],
+    detach(self_command("statusline", "--claude-refresh", cache, "--key", key,
+                        "--base-command", command),
            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
            stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True,
-           env=outliving_env())
+           env=self_env(outliving_env()))
 
 
 def claude_base_refresh(args):
@@ -6466,10 +6494,10 @@ def refresh_cycle_cache(rex_bin, timeout=HOST_TIMEOUT, hosts=None):
 def refresh_in_background():
     """Start `rex-crew cycle --refresh` detached, so this keypress doesn't wait."""
     try:
-        detach([self_python(), stable_script(), "cycle", "--refresh"],
+        detach(self_command("cycle", "--refresh"),
                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                stderr=subprocess.DEVNULL, start_new_session=True,
-               env=outliving_env())
+               env=self_env(outliving_env()))
     except OSError:
         pass
 
@@ -7117,9 +7145,10 @@ def schedule_reload():
     meanwhile it must not reload whichever server answers now."""
     os.makedirs(state_home(), exist_ok=True)
     write_json(reload_state_path(), {"scheduled_at": wall(), "done": False})
-    detach([self_python(), stable_script(), "update", "--reload-now"],
+    detach(self_command("update", "--reload-now"),
            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-           stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
+           stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True,
+           env=self_env())
 
 
 def deferred_reload():
@@ -8151,6 +8180,9 @@ def cmd_install_rex(args):
                                 "changed)" % init_path)
         # As is (a resolved path breaks on upgrades), except a Homebrew Python:
         # its versioned path goes with python@3.X, so Homebrew's bin/python3.
+        # Kept until every command is native (rust-port.md 6.4): Rex's action
+        # environment may have no python3 on PATH for the stub's prelude, and
+        # `python3 bin/rex-crew` dispatches like the stub does.
         python = lasting_python(sys.executable) or None
         extra = user_setup_options(current)
         check_rex_module(rex, lua_dir, python, rex.bin, extra)

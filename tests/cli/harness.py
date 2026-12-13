@@ -316,10 +316,19 @@ class CliCase(unittest.TestCase):
         argv = list(entry["argv"]) + list(extra)
         return self.run_cli(*argv, cwd=entry.get("cwd") or self.work, **kw)
 
+    def detached_pythons(self):
+        """The REX_CREW_PYTHON each background start was given, oldest first."""
+        path = self.env.get("REX_CREW_TEST_NO_DETACH")
+        if not path or not os.path.exists(path):
+            return []
+        with open(path) as f:
+            return [json.loads(line).get("python") for line in f if line.strip()]
+
     def detached(self):
         """What the runs would have started in the background, oldest first:
-        [{"argv": [...], "cwd": ...}], with argv cut after the build itself
-        (python3 SCRIPT, or a native EXE), so ["-p", "demo", "relay"]."""
+        [{"argv": [...], "cwd": ...}], with argv cut after the build itself,
+        which each starts as a command (rust-port.md 6.1), so ["-p", "demo",
+        "relay"]."""
         path = self.env.get("REX_CREW_TEST_NO_DETACH")
         if not path or not os.path.exists(path):
             return []
@@ -327,11 +336,17 @@ class CliCase(unittest.TestCase):
             found = [json.loads(line) for line in f if line.strip()]
         me = os.path.realpath(target())
         for d in found:
-            cut = [i for i, a in enumerate(d["argv"]) if os.path.realpath(a) == me]
-            if not cut:
-                self.fail("a detached run doesn't start the build under test (%s): %r"
-                          % (me, d["argv"]))
-            d["argv"] = d["argv"][cut[0] + 1:]
+            # REX_CREW_PYTHON handed to the start (self_env): an interpreter
+            # that exists. Tests that care read it from detached_pythons().
+            python = d.pop("python", None)
+            if not (python and os.path.isabs(python) and os.access(python, os.X_OK)):
+                self.fail("a detached run isn't given a usable REX_CREW_PYTHON: %r" % (d,))
+            # Run as a command (self_command), so its prelude dispatches:
+            # never `python3 FILE` while the build is executable.
+            if not d["argv"] or os.path.realpath(d["argv"][0]) != me:
+                self.fail("a detached run doesn't start the build under test (%s) as a "
+                          "command: %r" % (me, d["argv"]))
+            d["argv"] = d["argv"][1:]
         return found
 
     # -- the fake Rex --------------------------------------------------------

@@ -3,6 +3,7 @@ against the fake: what they create, type and record."""
 
 import os
 import shlex
+import sys
 import unittest
 
 from cli.harness import CliCase, both_paths, target
@@ -72,6 +73,8 @@ class UpTest(FakeTabCase):
                                                     "config": self.home_crew_path("demo")}})
         self.assertEqual(self.detached(), [{"argv": ["-p", os.path.dirname(
             self.home_crew_path("demo")), "relay"], "cwd": root}])
+        if self.mode == "python":  # the interpreter it runs under, passed on
+            self.assertEqual(self.detached_pythons(), [self.interpreter or sys.executable])
 
     def test_up_again_changes_nothing_in_rex(self):
         self.init_crew()

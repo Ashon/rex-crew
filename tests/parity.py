@@ -133,6 +133,10 @@ class ParityCase(CliCase):
                 if not line.strip():
                     continue
                 d = json.loads(line)
+                # Each side passes its own interpreter: compare only that it
+                # passes one that runs.
+                python = d.pop("python", None)
+                d["python"] = bool(python and os.access(python, os.X_OK))
                 cut = [i for i, a in enumerate(d["argv"]) if os.path.realpath(a) in builds]
                 d["argv"] = d["argv"][cut[0] + 1:] if cut else ["<no build in argv>"] + d["argv"]
                 out.append(d)

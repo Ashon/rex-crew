@@ -1536,13 +1536,48 @@ class RelayCodeWatchTest(TempHomeCase):
     def test_restart_execs_the_same_command(self):
         calls = []
         lock = open(os.path.join(self.home, "lock"), "a")
-        with mock_attr(rc.os, "execv", lambda exe, argv: calls.append((exe, argv))), \
+        # /x/rex-crew isn't executable: self_command runs it as python3 FILE.
+        with mock_attr(rc.os, "execve", lambda exe, argv, env: calls.append(
+                (exe, argv, env.get("REX_CREW_PYTHON")))), \
                 mock_attr(rc.sys, "argv", ["/x/rex-crew", "-p", "/r", "relay"]):
             rc.restart_relay(lock, self.said.append)
         self.assertEqual(calls, [(sys.executable,
-                                  [sys.executable, "/x/rex-crew", "-p", "/r", "relay"])])
+                                  [sys.executable, "/x/rex-crew", "-p", "/r", "relay"],
+                                  sys.executable)])
         self.assertTrue(lock.closed)
         self.assertIn("restarting the relay", self.said[0])
+
+    def test_restart_runs_the_stub_as_a_command(self):
+        # An executable stub runs itself, so its prelude dispatches, with the
+        # interpreter passed on as REX_CREW_PYTHON (rust-port.md 6.1).
+        stub = os.path.join(self.home, "rex-crew")
+        with open(stub, "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(stub, 0o755)
+        calls = []
+        lock = open(os.path.join(self.home, "lock"), "a")
+        with mock_attr(rc.os, "execve", lambda exe, argv, env: calls.append(
+                (exe, argv, env.get("REX_CREW_PYTHON")))), \
+                mock_attr(rc.os, "execv", lambda *a: self.fail("execv")), \
+                mock_attr(rc.sys, "argv", [stub, "-p", "/r", "relay"]), \
+                mock_attr(rc.os, "environ", dict(os.environ, REX_CREW_PYTHON="/gone/python3")):
+            rc.restart_relay(lock, self.said.append)
+        self.assertEqual(calls, [(stub, [stub, "-p", "/r", "relay"], sys.executable)])
+
+    def test_smoke_test_runs_an_executable_stub_as_a_command(self):
+        stub = os.path.join(self.home, "rex-crew")
+        with open(stub, "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(stub, 0o755)
+        calls = []
+
+        def run(argv, **kw):
+            calls.append((argv, kw["env"].get("REX_CREW_PYTHON")))
+            return subprocess.CompletedProcess(argv, 0, "0.2.0\n", "")
+
+        with mock_attr(rc.subprocess, "run", run):
+            self.assertIsNone(rc.smoke_test(stub))
+        self.assertEqual(calls, [([stub, "version"], sys.executable)])
 
     def test_restart_with_this_python_gone(self):
         # A Homebrew Python removed under a running relay: Homebrew's bin/python3.
@@ -1555,12 +1590,13 @@ class RelayCodeWatchTest(TempHomeCase):
         gone = os.path.join(prefix, "opt", "python@3.15", "bin", "python3.15")
         calls = []
         lock = open(os.path.join(self.home, "lock"), "a")
-        with mock_attr(rc.os, "execv", lambda exe, argv: calls.append((exe, argv))), \
+        with mock_attr(rc.os, "execve", lambda exe, argv, env: calls.append(
+                (exe, argv, env.get("REX_CREW_PYTHON")))), \
                 mock_attr(rc.sys, "argv", ["/x/rex-crew", "-p", "/r", "relay"]), \
                 mock_attr(rc.sys, "executable", gone):
             rc.restart_relay(lock, self.said.append)
             self.assertEqual(rc.self_python(), linked)
-        self.assertEqual(calls, [(linked, [linked, "/x/rex-crew", "-p", "/r", "relay"])])
+        self.assertEqual(calls, [(linked, [linked, "/x/rex-crew", "-p", "/r", "relay"], linked)])
         # Neither there: /usr/bin/python3, then python3 on PATH, each only if
         # it runs Python 3.8 or later.
         os.remove(linked)
@@ -6627,11 +6663,11 @@ class BrewTest(TempHomeCase):
         self.assertTrue(watch.changed(said.append), said)
         # and it comes back by the opt path, never the versioned one
         calls = []
-        with mock_attr(mod.os, "execv", lambda exe, argv: calls.append(argv)), \
+        with mock_attr(mod.os, "execve", lambda exe, argv, env: calls.append(argv)), \
                 mock_attr(mod.sys, "argv", [self.script, "-p", "x", "relay"]):
             mod.restart_relay(io.StringIO(), lambda text: None)
-        self.assertEqual(calls[0][1:], [os.path.join(self.opt, "bin", "rex-crew"),
-                                        "-p", "x", "relay"])
+        self.assertEqual(calls[0][-4:], [os.path.join(self.opt, "bin", "rex-crew"),
+                                         "-p", "x", "relay"])
 
     def update(self, mod, **kw):
         after = []
