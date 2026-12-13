@@ -1,0 +1,244 @@
+"""Black-box CLI tests for rex-crew: run a build of it as a separate process,
+in throwaway homes, and look only at what it prints, the files it leaves and
+the commands it calls.
+
+The build under test is REX_CREW_TEST_BIN (default: this checkout's
+bin/rex-crew). The same tests are meant to run against the Python script and,
+later, the native binary.
+
+Isolation, by construction: a child's environment is built from nothing, not
+copied from this process, so no REX_* variable, real HOME, ~/.claude or
+~/.config reaches it. `rex` is a guard that records the call and fails, until a
+test sets up a fake Rex (see fakerex.py, added later).
+
+Run: `python3 -m unittest discover -s tests` (everything), or from tests/,
+`python3 -m unittest cli.test_config_commands`.
+
+Writing a test:
+    from cli.harness import CliCase, both_paths
+
+    @both_paths                      # also runs it through `python3 FILE`
+    class ThingTest(CliCase):
+        def test_it(self):
+            root = self.init_crew()                  # home crew "demo": dev, rev
+            r = self.ok("config", "--path", cwd=root)  # exit 0, else fails with output
+            self.assertEqual(r.out, self.home_crew_path("demo") + "\n")
+            self.fails("remove", "nobody", cwd=root)   # exit 1 (code=2 for usage)
+            self.assertEqual(self.rex_calls(), [])     # it never called rex
+
+Assert on stdout/stderr text, exit codes, files (crew_json, state, registry,
+files) and rex_calls(); never import bin/rex-crew here.
+"""
+
+import atexit
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+DEFAULT_BIN = os.path.join(ROOT, "bin", "rex-crew")
+
+GUARD_EXIT = 97  # the guard rex's exit status
+
+_SESSION = None
+
+
+def session_dir():
+    """Shared by every test of this run: the guard rex, a python3 for the
+    command path, and the caches (Python's own and rex-crew's code cache),
+    which only make runs faster."""
+    global _SESSION
+    if _SESSION is None:
+        _SESSION = os.path.realpath(tempfile.mkdtemp(prefix="rex-crew-cli-"))
+        atexit.register(shutil.rmtree, _SESSION, True)
+        bindir = os.path.join(_SESSION, "bin")
+        os.makedirs(bindir)
+        os.makedirs(os.path.join(_SESSION, "caches"))
+        # The command path's sh prelude runs `python3`: this Python.
+        os.symlink(sys.executable, os.path.join(bindir, "python3"))
+        guard = os.path.join(bindir, "rex")
+        with open(guard, "w") as f:
+            f.write(GUARD_REX % {"python": sys.executable, "exit": GUARD_EXIT})
+        os.chmod(guard, 0o755)
+    return _SESSION
+
+
+GUARD_REX = '''#!%(python)s
+import json, os, sys
+log = os.environ.get("REX_CREW_TEST_REX_LOG")
+if log:
+    with open(log, "a") as f:
+        f.write(json.dumps({"argv": sys.argv[1:], "guard": True}) + "\\n")
+sys.stderr.write("fake rex: no Rex is set up for this test\\n")
+sys.exit(%(exit)d)
+'''
+
+
+def target():
+    """The build under test."""
+    return os.path.abspath(os.environ.get("REX_CREW_TEST_BIN") or DEFAULT_BIN)
+
+
+def python_runnable(path):
+    """True when `python3 PATH` runs it (the script, or the stub's Python side)."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(4096)
+    except OSError:
+        return False
+    return head.startswith(b"#!") and b"python" in head
+
+
+class Result(object):
+    def __init__(self, argv, code, out, err):
+        self.argv, self.code, self.out, self.err = argv, code, out, err
+
+    def json(self):
+        return json.loads(self.out)
+
+    def lines(self):
+        return self.out.splitlines()
+
+    def __repr__(self):
+        return "Result(%r, code=%r)\n--- stdout\n%s--- stderr\n%s" % (
+            self.argv, self.code, self.out, self.err)
+
+
+class CliCase(unittest.TestCase):
+    """A test with its own homes. `self.run_cli(...)` runs the build under test.
+
+    mode is "command" (run the file itself, as Claude Code, Rex and the agents
+    do) or "python" (`python3 FILE`, as relays, old Lua and the smoke test do);
+    see both_paths()."""
+
+    mode = "command"
+
+    def setUp(self):
+        self.base = os.path.realpath(tempfile.mkdtemp(prefix="rex-crew-test-"))
+        self.addCleanup(shutil.rmtree, self.base, True)
+        for d in ("home", "state", "config", "claude", "codex", "xdg-config", "work"):
+            os.makedirs(os.path.join(self.base, d))
+        lib = os.path.join(self.base, "home", "Library")
+        os.makedirs(lib)
+        os.symlink(os.path.join(session_dir(), "caches"), os.path.join(lib, "Caches"))
+        self.home = self.path("home")
+        self.state_home = self.path("state")
+        self.config_home = self.path("config")
+        self.work = self.path("work")
+        self.rex_log = self.path("rex-calls.jsonl")
+        self.env = self.base_env()
+        if self.mode == "python" and not python_runnable(target()):
+            self.skipTest("%s isn't run by python3" % target())
+
+    def base_env(self):
+        env = {
+            "PATH": os.pathsep.join([os.path.join(session_dir(), "bin"), "/usr/bin", "/bin"]),
+            "HOME": self.home,
+            "LANG": "en_US.UTF-8",
+            "TMPDIR": tempfile.gettempdir(),
+            "REX_CREW_HOME": self.state_home,
+            "REX_CREW_CONFIG_HOME": self.config_home,
+            "REX_CREW_HOSTS": "",
+            "REX_CREW_NO_RELAY": "1",
+            "REX_BIN": os.path.join(session_dir(), "bin", "rex"),
+            "REX_CREW_TEST_REX_LOG": self.rex_log,
+            "CLAUDE_CONFIG_DIR": self.path("claude"),
+            "CODEX_HOME": self.path("codex"),
+            "XDG_CONFIG_HOME": self.path("xdg-config"),
+            "XDG_CACHE_HOME": os.path.join(session_dir(), "caches"),
+        }
+        return env
+
+    # -- paths and files -----------------------------------------------------
+
+    def path(self, *parts):
+        return os.path.join(self.base, *parts)
+
+    def project_dir(self, name="proj"):
+        d = os.path.join(self.work, name)
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    def read_json(self, *parts):
+        with open(os.path.join(*parts)) as f:
+            return json.load(f)
+
+    def write_json(self, path, data):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            json.dump(data, f, indent=2)
+            f.write("\n")
+
+    def home_crew_path(self, name):
+        return os.path.join(self.config_home, "crews", name, "crew.json")
+
+    def crew_json(self, name):
+        return self.read_json(self.home_crew_path(name))
+
+    def state(self, name):
+        path = os.path.join(self.state_home, "projects", name + ".json")
+        return self.read_json(path) if os.path.exists(path) else None
+
+    def registry(self):
+        path = os.path.join(self.state_home, "projects.json")
+        return self.read_json(path) if os.path.exists(path) else {}
+
+    def files(self, root):
+        """Every file under root, as sorted paths relative to it."""
+        found = []
+        for d, _, names in os.walk(root):
+            for n in names:
+                found.append(os.path.relpath(os.path.join(d, n), root))
+        return sorted(found)
+
+    def rex_calls(self):
+        if not os.path.exists(self.rex_log):
+            return []
+        with open(self.rex_log) as f:
+            return [json.loads(line) for line in f if line.strip()]
+
+    # -- running -------------------------------------------------------------
+
+    def argv(self, args):
+        if self.mode == "python":
+            return [sys.executable, target()] + list(args)
+        return [target()] + list(args)
+
+    def run_cli(self, *args, stdin="", cwd=None, env=None, timeout=60):
+        full_env = dict(self.env)
+        full_env.update(env or {})
+        full_env = {k: v for k, v in full_env.items() if v is not None}
+        p = subprocess.run(self.argv(args), input=stdin, capture_output=True, text=True,
+                           cwd=cwd or self.work, env=full_env, timeout=timeout)
+        return Result(list(args), p.returncode, p.stdout, p.stderr)
+
+    def ok(self, *args, **kw):
+        r = self.run_cli(*args, **kw)
+        self.assertEqual(r.code, 0, r)
+        return r
+
+    def fails(self, *args, code=1, **kw):
+        r = self.run_cli(*args, **kw)
+        self.assertEqual(r.code, code, r)
+        return r
+
+    # -- common setups -------------------------------------------------------
+
+    def init_crew(self, name="demo", crew=("dev:claude", "rev:codex"), *extra):
+        """A home crew for a project folder named after it. Returns the folder."""
+        root = self.project_dir(name)
+        self.ok("init", "--name", name, "--crew", *crew, *extra, cwd=root)
+        return root
+
+
+def both_paths(cls):
+    """Run a CliCase class both as a command and through python3: adds a
+    "<Name>Python" twin to the module that defines cls."""
+    twin = type(cls.__name__ + "Python", (cls,), {"mode": "python",
+                                                  "__module__": cls.__module__})
+    sys.modules[cls.__module__].__dict__[twin.__name__] = twin
+    return cls
