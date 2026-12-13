@@ -1,6 +1,6 @@
 {
   "name": "rex-crew",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "Run an agent crew in one Rex tab per project: this session leads, and Claude Code, Codex or OpenCode crew members work in panes beside it.",
   "author": { "name": "ashon" },
   "license": "MIT",
