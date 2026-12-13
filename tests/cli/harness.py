@@ -30,6 +30,10 @@ Writing a test:
 With Rex: `blocks = self.crew_tab()` gives a fake Rex tab with the crew running
 (see fakerex.py for the world it answers from); `self.fake_rex()` is that world.
 Files: snapshot()/changes()/assertUnchanged(), edit_crew(), edit_state().
+Background work (a relay, a refresh) is recorded, never started: detached()
+lists it, run_detached(entry) runs one on demand; start_cli() runs the build
+in the background when a test needs a live relay. claude, brew and
+xcode-select are fakes too: fake_command(name, {"argv": [...], "out": ...}).
 
 Assert on stdout/stderr text, exit codes, files (crew_json, state, registry,
 files) and rex_calls()/ps_calls(); never import bin/rex-crew here.
@@ -84,6 +88,17 @@ def session_dir():
         # Fakes: ps on PATH for every test (it answers only for the fake
         # world's pids, so no test ever reads a real process), and a rex
         # that answers from a world file, used once a test calls fake_rex().
+        # claude, brew, xcode-select: scripted fakes (fake_command()), so a
+        # real one on /usr/bin or anywhere else never runs.
+        script = os.path.join(_SESSION, "fake_cmd.py")
+        with open(script, "w") as f:
+            f.write(fakerex.FAKE_CMD)
+        for name in fakerex.FAKE_COMMANDS:
+            wrapper = os.path.join(bindir, name)
+            with open(wrapper, "w") as f:
+                f.write("#!/bin/sh\nexec %s %s %s \"$@\"\n" % (
+                    shlex.quote(sys.executable), shlex.quote(script), shlex.quote(name)))
+            os.chmod(wrapper, 0o755)
         for name, body in (("rex-fake", fakerex.FAKE_REX), ("ps", fakerex.FAKE_PS)):
             script = os.path.join(_SESSION, name.replace("-", "_") + ".py")
             with open(script, "w") as f:
@@ -166,6 +181,8 @@ class CliCase(unittest.TestCase):
         self._fake = None
         self._background = []
         self.env = self.base_env()
+        self._fake_rules = {k: list(v) for k, v in fakerex.DEFAULT_RULES.items()}
+        self._write_fake_rules()
         if self.mode == "python" and not python_runnable(target()):
             self.skipTest("%s isn't run by python3" % target())
 
@@ -184,6 +201,7 @@ class CliCase(unittest.TestCase):
             "REX_CREW_TEST_NO_DETACH": self.path("detached.jsonl"),
             "REX_BIN": os.path.join(session_dir(), "bin", "rex"),
             "REX_CREW_TEST_REX_LOG": self.rex_log,
+            "REX_CREW_TEST_FAKES": self.path("fakes.json"),
             "CLAUDE_CONFIG_DIR": self.path("claude"),
             "CODEX_HOME": self.path("codex"),
             "XDG_CONFIG_HOME": self.path("xdg-config"),
@@ -258,6 +276,24 @@ class CliCase(unittest.TestCase):
 
     def ps_calls(self):
         return self.calls("ps")
+
+    def fake_command(self, name, *rules):
+        """Rules for the fake `name` (claude, brew, xcode-select), tried before
+        the ones it has: {"argv": prefix, "code": 0, "out": "", "err": ""}."""
+        if name not in fakerex.FAKE_COMMANDS:
+            raise ValueError("no fake %s; add it to fakerex.FAKE_COMMANDS" % name)
+        self._fake_rules[name] = list(rules) + self._fake_rules.get(name, [])
+        self._write_fake_rules()
+
+    def _write_fake_rules(self):
+        with open(self.env["REX_CREW_TEST_FAKES"], "w") as f:
+            json.dump(self._fake_rules, f)
+
+    def run_detached(self, entry, *extra, **kw):
+        """Run what a detached() entry would have started (a relay needs
+        "--once" in extra, or it never ends)."""
+        argv = list(entry["argv"]) + list(extra)
+        return self.run_cli(*argv, cwd=entry.get("cwd") or self.work, **kw)
 
     def detached(self):
         """What the runs would have started in the background, oldest first:
@@ -408,6 +444,8 @@ class CliCase(unittest.TestCase):
     def wait_until(self, check, timeout=30, what="the condition"):
         """Poll check() (real time) until it returns something true; that
         value. The fake world is reloaded before each check."""
+        if self._fake is not None:
+            self._fake.save()  # edits made since the last run reach the world first
         deadline = time.monotonic() + timeout
         while True:
             if self._fake is not None:

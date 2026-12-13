@@ -36,6 +36,10 @@ and it reports itself idle (unless "reports" is false). ctrl+c brings a
 running program back to the shell. A call the fake doesn't know is recorded
 and fails with exit 2 ("fake rex: unsupported").
 
+Each run (and each wait_until poll) reloads the world, replacing rex.blocks
+and the rest with fresh dicts: a reference a test keeps (pane = rex.blocks[b])
+goes stale after the next run. Read through rex.blocks[b] again each time.
+
 Fake pids start at FIRST_PID, above any real pid (macOS 99999, Linux 2**22),
 so code that signals one never reaches a real process. A block named on the
 command line (-b) is found only in the session -s names, else in REX_BLOCK's,
@@ -359,6 +363,40 @@ if command is None:
     sys.exit(1)  # no such process, as ps says it
 print(command)
 '''
+
+# Other commands rex-crew runs (claude, brew, xcode-select): each answers from
+# rules in REX_CREW_TEST_FAKES, {name: [rule, ...]}. A rule is {"argv": a
+# prefix of the arguments, "code", "out", "err"}; the first match answers, and
+# a call no rule matches fails with exit 2 ("fake NAME: unsupported"). Every
+# call is recorded, as {"argv", "cmd": NAME}.
+FAKE_CMD = r'''import json, os, sys
+
+name, argv = sys.argv[1], sys.argv[2:]
+log = os.environ.get("REX_CREW_TEST_REX_LOG")
+if log:
+    with open(log, "a") as f:
+        f.write(json.dumps({"argv": argv, "cmd": name}) + "\n")
+rules = []
+path = os.environ.get("REX_CREW_TEST_FAKES")
+if path:
+    with open(path) as f:
+        rules = json.load(f).get(name) or []
+for rule in rules:
+    prefix = rule.get("argv") or []
+    if argv[:len(prefix)] == prefix:
+        sys.stdout.write(rule.get("out", ""))
+        sys.stderr.write(rule.get("err", ""))
+        sys.exit(rule.get("code", 0))
+sys.stderr.write("fake %s: unsupported: %s\n" % (name, " ".join(argv)))
+sys.exit(2)
+'''
+
+FAKE_COMMANDS = ("claude", "brew", "xcode-select")
+
+# What a fake command answers before a test says otherwise.
+DEFAULT_RULES = {
+    "xcode-select": [{"argv": ["-p"], "out": "/Library/Developer/CommandLineTools\n"}],
+}
 
 # Above any pid an OS hands out (macOS 99999, Linux at most 2**22), so code
 # that signals a fake agent's pid gets ProcessLookupError, never a real process.

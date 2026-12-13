@@ -101,6 +101,17 @@ class FakeRexTest(CliCase):
         self.assertEqual(self.ps_calls()[-1]["argv"], ["-o", "command=", "-p", str(rex.pid(b))])
 
 
+class WorldEditsTest(CliCase):
+
+    def test_edits_survive_a_wait(self):
+        self.init_crew()
+        b = self.crew_tab()
+        self.ok("status", cwd=self.registry()["demo"]["root"])
+        self.fake_rex().blocks[b["dev"]]["stubborn"] = True
+        self.wait_until(lambda: True)
+        self.assertTrue(self.fake_rex().blocks[b["dev"]]["stubborn"])
+
+
 class FileHelpersTest(CliCase):
 
     def test_snapshot_changes_and_edits(self):

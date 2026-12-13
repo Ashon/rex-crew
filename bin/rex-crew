@@ -2681,8 +2681,8 @@ def ensure_relay(project, rex_bin=None):
     log_path = os.path.join(state_home(), "projects", project.name + ".relay.log")
     with open(log_path, "a") as log:
         detach([self_python(), stable_script(), "-p", project.selector(),
-                          "relay"], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                         cwd=project.root, env=env, close_fds=True, start_new_session=True)
+                "relay"], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+               cwd=project.root, env=env, close_fds=True, start_new_session=True)
     return True
 
 
@@ -3309,10 +3309,10 @@ def start_base_refresh(cache, key, command, data):
         f.write(data)
     os.replace(tmp, cache + ".in")
     detach([self_python(), stable_script(), "statusline",
-                      "--claude-refresh", cache, "--key", key, "--base-command", command],
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                     stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True,
-                     env=outliving_env())
+            "--claude-refresh", cache, "--key", key, "--base-command", command],
+           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+           stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True,
+           env=outliving_env())
 
 
 def claude_base_refresh(args):
@@ -6059,9 +6059,9 @@ def refresh_in_background():
     """Start `rex-crew cycle --refresh` detached, so this keypress doesn't wait."""
     try:
         detach([self_python(), stable_script(), "cycle", "--refresh"],
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True,
-                         env=outliving_env())
+               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+               stderr=subprocess.DEVNULL, start_new_session=True,
+               env=outliving_env())
     except OSError:
         pass
 
@@ -6705,8 +6705,8 @@ def schedule_reload():
     os.makedirs(state_home(), exist_ok=True)
     write_json(reload_state_path(), {"scheduled_at": wall(), "done": False})
     detach([self_python(), stable_script(), "update", "--reload-now"],
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                     stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
+           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+           stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
 
 
 def deferred_reload():

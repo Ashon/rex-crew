@@ -13,11 +13,11 @@ class FalsySectionsTest(CliCase):
     def setUp(self):
         super().setUp()
         self.root = self.init_crew()
-        self.base = self.crew_json("demo")
+        self.cfg = self.crew_json("demo")
         self.plain = self.ok("brief", "dev", cwd=self.root).out
 
     def brief_with(self, key, value):
-        cfg = dict(self.base)
+        cfg = dict(self.cfg)
         cfg[key] = value
         self.write_json(self.home_crew_path("demo"), cfg)
         return self.run_cli("brief", "dev", cwd=self.root)
