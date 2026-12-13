@@ -164,9 +164,15 @@ class CliCase(unittest.TestCase):
     see both_paths()."""
 
     mode = "command"
+    interpreter = None  # the Python for mode "python" (default: this one)
+
+    def make_base(self):
+        """The test's folder (removed when it ends). tests/parity.py gives
+        both builds the same one, in turn."""
+        return os.path.realpath(tempfile.mkdtemp(prefix="rex-crew-test-"))
 
     def setUp(self):
-        self.base = os.path.realpath(tempfile.mkdtemp(prefix="rex-crew-test-"))
+        self.base = self.make_base()
         self.addCleanup(shutil.rmtree, self.base, True)
         for d in ("home", "state", "config", "claude", "codex", "xdg-config", "work"):
             os.makedirs(os.path.join(self.base, d))
@@ -400,7 +406,7 @@ class CliCase(unittest.TestCase):
 
     def argv(self, args):
         if self.mode == "python":
-            return [sys.executable, target()] + list(args)
+            return [self.interpreter or sys.executable, target()] + list(args)
         return [target()] + list(args)
 
     def run_cli(self, *args, stdin="", cwd=None, env=None, timeout=60):

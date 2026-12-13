@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Run the test suite in parallel: each test class in a process of its own,
+N at a time, with one summary at the end. The same tests as
+`python3 -m unittest discover -s tests`, in a fraction of the time.
+
+    python3 tests/run.py                 # every test, one worker per CPU
+    python3 tests/run.py -j 4 cli        # 4 workers; only ids containing "cli"
+    REX_CREW_TEST_BIN=... python3 tests/run.py cli     # the CLI suite against a build
+
+The environment is passed on as it is (REX_CREW_TEST_BIN, REX_CREW_HOSTS, a
+decoy HOME). Every test makes its own temp folders, so classes never share
+files. Exit status: 0 when every class passed.
+"""
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def classes(filters):
+    """Test ids grouped by class: [("module.Class", [ids...])], biggest first."""
+    sys.path.insert(0, HERE)
+    suite = unittest.defaultTestLoader.discover(HERE, top_level_dir=HERE)
+    groups = {}
+
+    def walk(s):
+        for t in s:
+            if isinstance(t, unittest.TestSuite):
+                walk(t)
+            else:
+                tid = t.id()
+                if filters and not any(f in tid for f in filters):
+                    continue
+                if tid.startswith("unittest.loader."):  # a module that didn't import
+                    groups.setdefault(tid, []).append(tid)
+                    continue
+                groups.setdefault(tid.rsplit(".", 1)[0], []).append(tid)
+    walk(suite)
+    return sorted(groups.items(), key=lambda kv: -len(kv[1]))
+
+
+SUMMARY = re.compile(r"^Ran (\d+) tests? in")
+COUNTS = re.compile(r"(failures|errors|skipped|expected failures|unexpected successes)=(\d+)")
+
+
+def run_class(name, ids, python, whole):
+    """whole: run the class (no filter); else only its matching ids."""
+    t0 = time.monotonic()
+    if name.startswith("unittest.loader."):
+        argv = [python, "-m", "unittest", ids[0].split(".")[-1]]
+    else:
+        argv = [python, "-m", "unittest"] + ([name] if whole else ids)
+    p = subprocess.run(argv, cwd=HERE, capture_output=True, text=True)
+    out = p.stderr + p.stdout
+    ran = 0
+    counts = {}
+    for line in out.splitlines():
+        m = SUMMARY.match(line)
+        if m:
+            ran = int(m.group(1))
+        if line.startswith(("OK", "FAILED")):
+            counts = {k: int(v) for k, v in COUNTS.findall(line)}
+    return {"name": name, "code": p.returncode, "ran": ran, "counts": counts, "out": out,
+            "time": time.monotonic() - t0}
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("filters", nargs="*", help="only test ids containing one of these")
+    ap.add_argument("-j", type=int, default=os.cpu_count() or 4, help="workers (default: CPUs)")
+    ap.add_argument("--python", default=sys.executable, help="the Python to run tests with")
+    ap.add_argument("-v", action="store_true", help="print every class as it finishes")
+    args = ap.parse_args(argv)
+    groups = classes(args.filters)
+    if not groups:
+        print("run: no test matches", file=sys.stderr)
+        return 1
+    t0 = time.monotonic()
+    results = []
+    with ThreadPoolExecutor(max_workers=args.j) as pool:
+        futures = [pool.submit(run_class, name, ids, args.python, not args.filters) for name, ids in groups]
+        for f in futures:
+            r = f.result()
+            results.append(r)
+            if args.v or r["code"]:
+                print("%s %s (%d, %.1fs)" % ("ok  " if not r["code"] else "FAIL", r["name"],
+                                             r["ran"], r["time"]), flush=True)
+    total = sum(r["ran"] for r in results)
+    sums = {}
+    for r in results:
+        for k, v in r["counts"].items():
+            sums[k] = sums.get(k, 0) + v
+    bad = [r for r in results if r["code"]]
+    for r in bad:
+        print("\n" + "=" * 70 + "\n" + r["name"] + "\n" + r["out"].rstrip())
+    extra = ", ".join("%s=%d" % kv for kv in sorted(sums.items()))
+    print("\nRan %d tests in %d classes in %.1fs (%d workers)" % (
+        total, len(results), time.monotonic() - t0, args.j))
+    print("%s%s" % ("FAILED" if bad else "OK", " (%s)" % extra if extra else ""))
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

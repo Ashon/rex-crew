@@ -1,0 +1,548 @@
+#!/usr/bin/env python3
+"""The parity runner: the same scenarios against two builds of rex-crew,
+compared byte for byte (docs/design/rust-port.md, section 5.3).
+
+Each scenario runs once per build, in turn, in the same temp folder (so no
+paths need rewriting but the builds' own), under the virtual clock and the
+seeded ids. Compared per run:
+  - every command's exit code, stdout and stderr;
+  - the resulting file tree: the same files, the same bytes (JSON files are
+    also compared as parsed values, to tell a formatting difference from a
+    data one);
+  - the fake Rex's call log, and what would have been started in the
+    background (argv cut after the build, as CliCase.detached() does).
+Mixed runs alternate the builds command by command (A writes, B reads, and
+the reverse), and must match the A-only run. The contention check has N
+processes of each build file mail at once: the mailbox must hold every
+message, once, on whole lines, with gapless numbers.
+
+A side is a build, optionally run by a given Python:
+    BUILD                 run as a command (its shebang, or a native binary)
+    PYTHON:BUILD          run as `PYTHON BUILD`
+Default: A is bin/rex-crew as a command; B is `/usr/bin/python3 bin/rex-crew`,
+so the runner checks something before the native build exists.
+
+    python3 tests/parity.py                       # every scenario, mixed runs, contention
+    python3 tests/parity.py --b target/release/rex-crew-native
+    python3 tests/parity.py -k mail --no-mixed    # scenarios whose name has "mail"
+    python3 tests/parity.py --list
+
+Exit status: 0 when everything matched, 1 when anything differed.
+"""
+
+import argparse
+import difflib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+from cli import harness  # noqa: E402
+from cli.harness import CliCase  # noqa: E402
+
+DEFAULT_A = harness.DEFAULT_BIN
+DEFAULT_B = "/usr/bin/python3:" + harness.DEFAULT_BIN
+
+
+class Side(object):
+    def __init__(self, spec, name):
+        self.name, self.spec = name, spec
+        python, sep, build = spec.rpartition(":")
+        if sep and python and os.path.basename(python).startswith("python"):
+            self.python, self.build = python, os.path.abspath(build)
+        else:
+            self.python, self.build = None, os.path.abspath(spec)
+        if not os.path.exists(self.build):
+            raise SystemExit("parity: no build at %s" % self.build)
+
+    def __repr__(self):
+        return "%s (%s)" % (self.name, self.spec)
+
+    def own_paths(self):
+        """Strings that name this side itself, to be written as {bin} and
+        {python} before comparing."""
+        found = [(os.path.realpath(self.build), "{bin}"), (self.build, "{bin}")]
+        pythons = {sys.executable, os.path.realpath(sys.executable),
+                   os.path.join(harness.session_dir(), "bin", "python3")}
+        if self.python:
+            pythons |= {self.python, os.path.realpath(self.python)}
+        found += [(p, "{python}") for p in pythons]
+        return sorted(found, key=lambda pair: -len(pair[0]))
+
+
+# ---------------------------------------------------------------------------
+# A run: one scenario, one sequence of sides
+
+
+class ParityCase(CliCase):
+    """CliCase, in a folder chosen by the runner, switching builds as the
+    run's sides say: command k runs on sides[k % len(sides)]."""
+
+    sides = ()
+    folder = None
+
+    def make_base(self):
+        os.makedirs(self.folder)
+        return os.path.realpath(self.folder)
+
+    def setUp(self):
+        CliCase.setUp(self)
+        self.steps = []
+        self.virtual_clock()
+        self.seeded_ids("parity")
+
+    def side(self):
+        return self.sides[len(self.steps) % len(self.sides)]
+
+    def use(self, side):
+        os.environ["REX_CREW_TEST_BIN"] = side.build
+        self.mode = "python" if side.python else "command"
+        self.interpreter = side.python
+
+    def run_cli(self, *args, **kw):
+        side = self.side()
+        self.use(side)
+        r = CliCase.run_cli(self, *args, **kw)
+        self.steps.append({"side": side, "args": list(args), "code": r.code,
+                           "out": r.out, "err": r.err})
+        return r
+
+    def run_detached(self, entry, *extra, **kw):
+        return CliCase.run_detached(self, entry, *extra, **kw)
+
+    def detached_cut(self):
+        """detached() for every side: argv cut after whichever build ran."""
+        path = self.env.get("REX_CREW_TEST_NO_DETACH")
+        if not path or not os.path.exists(path):
+            return []
+        builds = {os.path.realpath(s.build) for s in self.sides}
+        out = []
+        with open(path) as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                d = json.loads(line)
+                cut = [i for i, a in enumerate(d["argv"]) if os.path.realpath(a) in builds]
+                d["argv"] = d["argv"][cut[0] + 1:] if cut else ["<no build in argv>"] + d["argv"]
+                out.append(d)
+        return out
+
+
+SKIP_FILES = (".lock",)
+SKIP_TOP = ("home/Library", "detached.jsonl", "rex-calls.jsonl", "fakes.json", "clock.json",
+            "ids.json")
+
+
+def tree(base):
+    found = {}
+    for d, dirs, names in os.walk(base):
+        rel_d = os.path.relpath(d, base)
+        dirs[:] = [x for x in dirs if os.path.normpath(os.path.join(rel_d, x)) not in SKIP_TOP]
+        for n in names:
+            rel = os.path.normpath(os.path.join(rel_d, n))
+            if rel in SKIP_TOP or n.endswith(SKIP_FILES):
+                continue
+            path = os.path.join(d, n)
+            if os.path.islink(path):
+                found[rel] = b"-> " + os.readlink(path).encode()
+                continue
+            with open(path, "rb") as f:
+                found[rel] = f.read()
+    return found
+
+
+def calls(path):
+    if not os.path.exists(path):
+        return []
+    with open(path) as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def run(scenario, sides, folder):
+    """Run scenario with these sides; what it left, sides' own paths written
+    as {bin}/{python}."""
+    case = ParityCase("run")
+    case.sides, case.folder = sides, folder
+    case.run = lambda: None
+    saved = os.environ.get("REX_CREW_TEST_BIN")
+    result = unittest.TestResult()
+    try:
+        case.setUp()
+        try:
+            scenario(case)
+            if case._fake is not None:
+                case._fake.save()
+            got = {"steps": case.steps, "tree": tree(case.base),
+                   "rex": calls(case.rex_log), "detached": case.detached_cut(),
+                   "error": None}
+        except Exception as e:  # a scenario's own assertion, or a crash
+            got = {"steps": case.steps, "tree": {}, "rex": [], "detached": [],
+                   "error": "%s: %s" % (type(e).__name__, e)}
+    finally:
+        case.doCleanups()
+        shutil.rmtree(folder, True)
+        if saved is None:
+            os.environ.pop("REX_CREW_TEST_BIN", None)
+        else:
+            os.environ["REX_CREW_TEST_BIN"] = saved
+    del result
+    return normalize(got, sides)
+
+
+def normalize(got, sides):
+    pairs = []
+    for s in sides:
+        pairs += s.own_paths()
+    pairs.sort(key=lambda pair: -len(pair[0]))
+
+    def text(t):
+        for old, new in pairs:
+            t = t.replace(old, new)
+        return t
+
+    def value(v):
+        if isinstance(v, str):
+            return text(v)
+        if isinstance(v, list):
+            return [value(x) for x in v]
+        if isinstance(v, dict):
+            return {k: value(x) for k, x in v.items()}
+        return v
+
+    def data(b):
+        for old, new in pairs:
+            b = b.replace(old.encode(), new.encode())
+        return b
+
+    return {"steps": [dict(s, side=s["side"].name, out=text(s["out"]), err=text(s["err"]),
+                           args=value(s["args"])) for s in got["steps"]],
+            "tree": {k: data(v) for k, v in got["tree"].items()},
+            "rex": value(got["rex"]), "detached": value(got["detached"]),
+            "error": got["error"]}
+
+
+# ---------------------------------------------------------------------------
+# Comparing two runs
+
+
+def parsed(name, data):
+    if name.endswith(".json"):
+        try:
+            return json.loads(data.decode("utf-8"))
+        except ValueError:
+            return None
+    if name.endswith(".jsonl"):
+        try:
+            return [json.loads(line) for line in data.decode("utf-8").splitlines() if line]
+        except ValueError:
+            return None
+    return None
+
+
+def text_diff(a, b, label):
+    a = a.decode("utf-8", "replace") if isinstance(a, bytes) else a
+    b = b.decode("utf-8", "replace") if isinstance(b, bytes) else b
+    lines = difflib.unified_diff(a.splitlines(True), b.splitlines(True), "A " + label,
+                                 "B " + label, n=1)
+    return "".join(list(lines)[:40])
+
+
+def compare(a, b):
+    """What differs between two normalized runs, as readable lines."""
+    out = []
+    if a["error"] or b["error"]:
+        if a["error"] != b["error"]:
+            out.append("scenario error: A %r, B %r" % (a["error"], b["error"]))
+    for i in range(max(len(a["steps"]), len(b["steps"]))):
+        if i >= len(a["steps"]) or i >= len(b["steps"]):
+            out.append("step %d: only one side ran it" % (i + 1))
+            break
+        sa, sb = a["steps"][i], b["steps"][i]
+        what = "step %d (%s)" % (i + 1, " ".join(sa["args"]))
+        if sa["code"] != sb["code"]:
+            out.append("%s: exit %d vs %d" % (what, sa["code"], sb["code"]))
+        for k in ("out", "err"):
+            if sa[k] != sb[k]:
+                out.append("%s: std%s differs\n%s" % (what, k, text_diff(sa[k], sb[k], k)))
+    ta, tb = a["tree"], b["tree"]
+    for name in sorted(set(ta) - set(tb)):
+        out.append("file only after A: %s" % name)
+    for name in sorted(set(tb) - set(ta)):
+        out.append("file only after B: %s" % name)
+    for name in sorted(set(ta) & set(tb)):
+        if ta[name] == tb[name]:
+            continue
+        pa, pb = parsed(name, ta[name]), parsed(name, tb[name])
+        kind = ("same values, different bytes" if pa is not None and pa == pb
+                else "different contents")
+        out.append("file %s: %s\n%s" % (name, kind, text_diff(ta[name], tb[name], name)))
+    if a["rex"] != b["rex"]:
+        out.append("rex calls differ\n" + text_diff(
+            "\n".join(json.dumps(c, sort_keys=True) for c in a["rex"]) + "\n",
+            "\n".join(json.dumps(c, sort_keys=True) for c in b["rex"]) + "\n", "rex calls"))
+    if a["detached"] != b["detached"]:
+        out.append("background starts differ: A %r, B %r" % (a["detached"], b["detached"]))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Scenarios: functions of a ParityCase. Each command they run is a step.
+
+SCENARIOS = []
+
+
+def scenario(fn):
+    SCENARIOS.append(fn)
+    return fn
+
+
+@scenario
+def init_and_config(t):
+    root = t.init_crew()
+    t.run_cli("config", cwd=root)
+    t.run_cli("config", "--path", cwd=root)
+    t.run_cli("projects")
+    t.run_cli("projects", "--json")
+    t.run_cli("init", "--name", "demo", "--crew", "x:claude", cwd=root)  # already there
+
+
+@scenario
+def repo_crew_and_move(t):
+    root = t.project_dir("repo")
+    t.run_cli("init", "--name", "repo", "--crew", "dev:claude", "rev:codex", "--in-repo",
+              cwd=root)
+    t.run_cli("config", cwd=root)
+    t.run_cli("move", "--to-home", cwd=root)
+    t.run_cli("config", "--path", cwd=root)
+    t.run_cli("move", "--to-repo", cwd=root)
+
+
+@scenario
+def settings(t):
+    root = t.init_crew()
+    t.run_cli("set", "effort", "high", cwd=root)
+    t.run_cli("set", "model", "opus", "--for", "dev", cwd=root)
+    t.run_cli("set", "effort", "loud", cwd=root)  # refused
+    t.run_cli("add", "qa", "--agent", "codex", "--role", "tests things", cwd=root)
+    t.run_cli("add", "qa", "--effort", "low", cwd=root)
+    t.run_cli("remove", "rev", cwd=root)
+    t.run_cli("remove", "nobody", cwd=root)
+    t.run_cli("config", cwd=root)
+
+
+@scenario
+def brief_and_whoami(t):
+    root = t.init_crew()
+    b = t.crew_tab()
+    t.run_cli("brief", "dev", cwd=root)
+    t.run_cli("brief", cwd=root, env={"REX_BLOCK": b["rev"]})
+    t.run_cli("whoami", env={"REX_BLOCK": b["dev"]})
+    t.run_cli("whoami", "--json", env={"REX_BLOCK": b["leader"]})
+    t.run_cli("whoami")
+
+
+@scenario
+def mail_report_and_log(t):
+    root = t.init_crew()
+    t.run_cli("report", "--from", "dev", "first: done", cwd=root)
+    t.run_cli("report", "--from", "rev", "second\nwith two lines", cwd=root)
+    t.run_cli("report", "--from", "nobody", "refused", cwd=root)
+    t.run_cli("mail", cwd=root)
+    t.run_cli("mail", "next", cwd=root)
+    t.run_cli("mail", "--json", cwd=root)
+    t.run_cli("mail", "read", "2", cwd=root)
+    t.run_cli("mail", "all", cwd=root)
+    t.run_cli("log", cwd=root)
+    t.run_cli("log", "--json", cwd=root)
+
+
+@scenario
+def send_through_the_fake(t):
+    root = t.init_crew()
+    b = t.crew_tab()
+    t.run_cli("send", "--from", "leader", "dev", "please look at the tests", cwd=root,
+              env={"REX_BLOCK": b["leader"]})
+    t.run_cli("send", "--from", "leader", "all", "stand-up in five", cwd=root,
+              env={"REX_BLOCK": b["leader"]})
+    t.run_cli("send", "--from", "dev", "rev", "a note", cwd=root, env={"REX_BLOCK": b["dev"]})
+    t.run_cli("log", cwd=root)
+
+
+@scenario
+def status_and_statusline(t):
+    root = t.init_crew()
+    b = t.crew_tab()
+    t.fake_rex().blocks[b["dev"]]["status"] = [{"state": "working", "updated_at": "1"}]
+    t.run_cli("status", cwd=root)
+    t.run_cli("status", "--json", cwd=root)
+    t.run_cli("-p", root, "statusline", "leader")
+    info = json.dumps({"model": {"display_name": "Opus 5.5"}, "effort": {"level": "high"},
+                       "context_window": {"used_percentage": 36.4}, "cwd": root})
+    for columns in ("120", "40", "16"):
+        t.run_cli("-p", root, "statusline", "--claude", "leader", stdin=info,
+                  env={"COLUMNS": columns})
+    t.run_cli("overview")
+    t.run_cli("overview", "--json")
+
+
+@scenario
+def up_from_a_shell(t):
+    root = t.init_crew()
+    rex = t.fake_rex()
+    rex.block(rex.window(rex.session("main"), "work"), "term", block_id="block:me")
+    t.run_cli("up", cwd=root, env={"REX_BLOCK": "block:me"})
+    t.run_cli("up", cwd=root, env={"REX_BLOCK": "block:me"})
+    t.run_cli("status", cwd=root)
+    t.run_cli("statusline", "--remove", cwd=root)
+
+
+@scenario
+def peek_and_restart(t):
+    root = t.init_crew()
+    b = t.crew_tab()
+    t.fake_rex().blocks[b["dev"]]["screen"] = "line one\nline two\n"
+    t.run_cli("peek", "dev", cwd=root)
+    t.run_cli("restart", "rev", cwd=root, env={"REX_BLOCK": b["leader"]})
+    t.run_cli("status", cwd=root)
+
+
+@scenario
+def errors(t):
+    t.run_cli("status")  # no project here
+    t.run_cli("-p", "nope", "status")
+    t.run_cli("nosuchcommand")
+    t.run_cli("send")
+    t.run_cli("set", "effort")
+    t.run_cli("version")
+
+
+SCENARIO_NAMES = [f.__name__ for f in SCENARIOS]
+
+
+# ---------------------------------------------------------------------------
+# Contention
+
+
+def contention(a, b, n, folder):
+    """n processes of each side file a report at once. Problems, as lines."""
+    case = ParityCase("run")
+    case.sides, case.folder = (a,), folder
+    case.run = lambda: None
+    problems = []
+    saved = os.environ.get("REX_CREW_TEST_BIN")
+    try:
+        case.setUp()
+        root = case.init_crew()
+        procs = []
+        for i in range(n):
+            for side in (a, b):
+                case.use(side)
+                env = dict(case.env)
+                procs.append(subprocess.Popen(
+                    case.argv(["report", "--from", "dev", "%s %d" % (side.name, i)]),
+                    cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE))
+        for p in procs:
+            out, err = p.communicate(timeout=120)
+            if p.returncode != 0:
+                problems.append("a report failed (%d): %s" % (p.returncode, err.decode()[:200]))
+        path = os.path.join(case.state_home, "projects", "demo.mail.jsonl")
+        with open(path, "rb") as f:
+            data = f.read()
+        if not data.endswith(b"\n"):
+            problems.append("the mailbox doesn't end in a newline")
+        msgs = []
+        for line in data.split(b"\n"):
+            if not line:
+                continue
+            try:
+                msgs.append(json.loads(line.decode("utf-8")))
+            except ValueError:
+                problems.append("a torn line: %r" % line[:80])
+        seqs = [m.get("seq") for m in msgs]
+        if seqs != list(range(1, 2 * n + 1)):
+            problems.append("numbers aren't 1..%d in order: %r" % (2 * n, seqs))
+        texts = sorted(m.get("text") for m in msgs)
+        want = sorted("%s %d" % (s.name, i) for i in range(n) for s in (a, b))
+        if texts != want:
+            problems.append("messages lost or doubled: %r" % texts)
+    finally:
+        case.doCleanups()
+        shutil.rmtree(folder, True)
+        if saved is None:
+            os.environ.pop("REX_CREW_TEST_BIN", None)
+        else:
+            os.environ["REX_CREW_TEST_BIN"] = saved
+    return problems
+
+
+# ---------------------------------------------------------------------------
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--a", default=os.environ.get("REX_CREW_PARITY_A", DEFAULT_A),
+                    help="side A: BUILD or PYTHON:BUILD (default: %(default)s)")
+    ap.add_argument("--b", default=os.environ.get("REX_CREW_PARITY_B", DEFAULT_B),
+                    help="side B (default: %(default)s)")
+    ap.add_argument("-k", action="append", default=[],
+                    help="only scenarios whose name contains this (repeatable)")
+    ap.add_argument("--no-mixed", action="store_true", help="skip the mixed runs")
+    ap.add_argument("--contention", type=int, default=8, metavar="N",
+                    help="processes of each side filing mail at once (0: skip)")
+    ap.add_argument("--list", action="store_true", help="list the scenarios")
+    args = ap.parse_args(argv)
+    if args.list:
+        print("\n".join(SCENARIO_NAMES))
+        return 0
+    a, b = Side(args.a, "A"), Side(args.b, "B")
+    chosen = [f for f in SCENARIOS if not args.k or any(k in f.__name__ for k in args.k)]
+    if not chosen:
+        print("parity: no scenario matches %s" % " ".join(args.k), file=sys.stderr)
+        return 1
+    folder = os.path.join(os.path.realpath(tempfile.mkdtemp(prefix="rex-crew-parity-")), "t")
+    failed = 0
+    print("A: %s\nB: %s" % (a.spec, b.spec))
+    try:
+        for fn in chosen:
+            ref = run(fn, (a,), folder)
+            runs = [("B", (b,))]
+            if not args.no_mixed:
+                runs += [("A,B", (a, b)), ("B,A", (b, a))]
+            problems = []
+            if ref["error"]:
+                problems.append("A: %s" % ref["error"])
+            for label, sides in runs:
+                got = run(fn, sides, folder)
+                problems += ["[%s] %s" % (label, p) for p in compare(ref, got)]
+            steps = len(ref["steps"])
+            if problems:
+                failed += 1
+                print("DIFF %s (%d steps)" % (fn.__name__, steps))
+                for p in problems:
+                    print("  " + p.replace("\n", "\n    "))
+            else:
+                print("ok   %s (%d steps, %d runs)" % (fn.__name__, steps, 1 + len(runs)))
+        if args.contention:
+            problems = contention(a, b, args.contention, folder)
+            if problems:
+                failed += 1
+                print("DIFF contention (%d of each side)" % args.contention)
+                for p in problems:
+                    print("  " + p)
+            else:
+                print("ok   contention (%d of each side filing mail at once)" % args.contention)
+    finally:
+        shutil.rmtree(os.path.dirname(folder), True)
+    print("parity: %s" % ("%d differ" % failed if failed else "everything matched"))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
