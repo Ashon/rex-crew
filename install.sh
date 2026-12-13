@@ -14,6 +14,24 @@
 set -eu
 
 ROOT=$(cd "$(dirname "$0")" && pwd -P)
+# Homebrew's copy lives in PREFIX/Cellar/rex-crew/VERSION/share/rex-crew, gone
+# after the next upgrade: write down PREFIX/opt/rex-crew/share/rex-crew instead,
+# and its command is in PREFIX/opt/rex-crew/bin.
+BREW=""
+case $ROOT in
+    */Cellar/rex-crew/*/share/rex-crew)
+        prefix=${ROOT%%/Cellar/rex-crew/*}
+        if [ -d "$prefix/opt/rex-crew/share/rex-crew" ]; then
+            ROOT=$prefix/opt/rex-crew/share/rex-crew
+        fi
+        BREW=${ROOT%/share/rex-crew}
+        ;;
+esac
+if [ -n "$BREW" ]; then
+    CLI=$BREW/bin/rex-crew
+else
+    CLI=$ROOT/bin/rex-crew
+fi
 BIN_DIR=${REX_CREW_BIN_DIR:-$HOME/.local/bin}
 AGENTS_SKILLS=$HOME/.agents/skills
 SKILLS="crew-setup crew-lead crew-recrew"
@@ -24,7 +42,30 @@ say() { printf '%s\n' "$*"; }
 fail() { printf '%s\n' "$*" >&2; FAILED=1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
+# Homebrew's rex-crew, when one is installed: PREFIX/opt/rex-crew/bin/rex-crew.
+brew_cli() {
+    if [ -n "$BREW" ]; then
+        printf '%s\n' "$CLI"
+        return
+    fi
+    have brew || return 0
+    p=$(brew --prefix 2>/dev/null) || return 0
+    [ -x "$p/opt/rex-crew/bin/rex-crew" ] && printf '%s\n' "$p/opt/rex-crew/bin/rex-crew"
+    return 0
+}
+
 install_bin() {
+    if [ -n "$BREW" ]; then
+        say "bin: Homebrew puts rex-crew on PATH ($BREW/bin); nothing to link"
+        if [ -e "$BIN_DIR/rex-crew" ] || [ -L "$BIN_DIR/rex-crew" ]; then
+            say "  note: $BIN_DIR/rex-crew ($(readlink "$BIN_DIR/rex-crew" 2>/dev/null || echo a file)) comes before Homebrew's on PATH; remove it to use Homebrew's: rm $BIN_DIR/rex-crew"
+        fi
+        return
+    fi
+    brewed=$(brew_cli)
+    if [ -n "$brewed" ]; then
+        say "  note: Homebrew's rex-crew is installed too; the link below comes first on PATH and shadows it. To use Homebrew's instead: ./install.sh --uninstall, then rex-crew install-rex"
+    fi
     if ! { mkdir -p "$BIN_DIR" && ln -sfn "$ROOT/bin/rex-crew" "$BIN_DIR/rex-crew"; }; then
         fail "bin: could not link $BIN_DIR/rex-crew; continuing"
         return
@@ -70,7 +111,7 @@ for m in items if isinstance(items, list) else []:
 
 # here DIR: DIR is this checkout.
 here() {
-    [ -d "$1" ] && [ "$(cd "$1" && pwd -P)" = "$ROOT" ]
+    [ -d "$1" ] && [ "$(cd "$1" && pwd -P)" = "$(cd "$ROOT" && pwd -P)" ]
 }
 
 install_claude() {
@@ -110,7 +151,7 @@ install_claude() {
 
 install_rex() {
     # rex-crew finds Rex in its app bundle too, so rex needn't be on PATH.
-    "$ROOT/bin/rex-crew" install-rex --skip-without-rex ||
+    "$CLI" install-rex --skip-without-rex ||
         fail "rex: \`rex-crew install-rex\` failed (see above); continuing"
 }
 
@@ -145,7 +186,7 @@ uninstall() {
             say "kept the Claude plugin: its marketplace is $old_mp, not this checkout"
         fi
     fi
-    "$ROOT/bin/rex-crew" install-rex --uninstall || fail "rex: removing the init.lua lines failed"
+    "$CLI" install-rex --uninstall || fail "rex: removing the init.lua lines failed"
     say "kept: project .rex-crew/ folders and ~/.local/state/rex-crew"
 }
 

@@ -5798,6 +5798,49 @@ class InstallShTest(unittest.TestCase):
         self.assertEqual(self.lines("rex-calls.log").count("config reload --autostart=false"), 1)
         self.assertNotIn("plugin marketplace remove rex-crew", self.lines("claude-calls.log"))
 
+    def test_from_homebrews_pkgshare(self):
+        prefix = os.path.join(self.home, "brew")
+        make_keg(prefix, "1.0.0")
+        share = os.path.join(prefix, "opt", "rex-crew", "share", "rex-crew")
+        p = subprocess.run(["sh", os.path.join(share, "install.sh")], env=self.env,
+                           cwd=self.home, capture_output=True, text=True, timeout=120)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("Homebrew puts rex-crew on PATH", p.stdout)
+        self.assertFalse(os.path.lexists(os.path.join(self.home, ".local/bin/rex-crew")))
+        for skill in ("crew-setup", "crew-lead"):
+            self.assertEqual(self.link(".agents/skills/" + skill),
+                             os.path.join(share, "skills", skill))
+        self.assertEqual(self.claude_state()["marketplaces"], {"rex-crew": share})
+        text = self.read(self.init)
+        self.assertIn(rc.lua_quote(os.path.join(share, "rex") + "/?.lua;"), text)
+        self.assertNotIn("Cellar", text + p.stdout)
+        # Run again (the same opt path): nothing moves.
+        p = subprocess.run(["sh", os.path.join(share, "install.sh")], env=self.env,
+                           cwd=self.home, capture_output=True, text=True, timeout=120)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertNotIn("marketplace remove rex-crew", self.lines("claude-calls.log"))
+        # A link left from a checkout install shadows Homebrew's: said, not removed.
+        os.makedirs(os.path.join(self.home, ".local/bin"))
+        os.symlink(os.path.join(self.root, "bin", "rex-crew"),
+                   os.path.join(self.home, ".local/bin/rex-crew"))
+        p = subprocess.run(["sh", os.path.join(share, "install.sh"), "--bin"], env=self.env,
+                           cwd=self.home, capture_output=True, text=True, timeout=120)
+        self.assertIn("comes before Homebrew's on PATH; remove it to use Homebrew's: rm ", p.stdout)
+        self.assertTrue(os.path.islink(os.path.join(self.home, ".local/bin/rex-crew")))
+
+    def test_checkout_install_says_homebrews_is_installed(self):
+        prefix = os.path.join(self.home, "brew")
+        make_keg(prefix, "1.0.0")
+        stub = os.path.join(self.home, "stubs", "brew")
+        with open(stub, "w") as f:
+            f.write("#!/bin/sh\n[ \"$1\" = --prefix ] && echo %s\n" % prefix)
+        os.chmod(stub, 0o755)
+        p = self.run_sh("--bin")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("Homebrew's rex-crew is installed too", p.stdout)
+        self.assertEqual(self.link(".local/bin/rex-crew"),
+                         os.path.join(self.root, "bin", "rex-crew"))
+
     def test_failed_step_keeps_going(self):
         p = self.run_sh(STUB_CLAUDE_INSTALL_FAIL="1")
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
@@ -6283,6 +6326,277 @@ class RecrewTest(TempHomeCase):
                                               "model")[:2], (None, "agent default"))
         summary = "\n".join(rc.settings_summary(self.project))
         self.assertRegex(summary, r"dev\s+claude\s+effort xhigh \(from .*settings\.json\)")
+
+
+# ---------------------------------------------------------------------------
+# Homebrew installs
+
+
+PKGSHARE = ("rex", "skills", ".claude-plugin", ".codex-plugin", ".agents", "rex-plugin.toml",
+            "install.sh", "README.md")
+
+
+def make_keg(prefix, version, root=ROOT, opt=True):
+    """A Homebrew keg of this checkout as the formula installs it, in
+    prefix/Cellar/rex-crew/VERSION; opt/rex-crew points at it if opt.
+    Returns the keg's bin/rex-crew."""
+    keg = os.path.join(prefix, "Cellar", "rex-crew", version)
+    share = os.path.join(keg, "share", "rex-crew")
+    os.makedirs(os.path.join(keg, "bin"))
+    os.makedirs(share)
+    shutil.copy2(os.path.join(root, "bin", "rex-crew"), os.path.join(keg, "bin", "rex-crew"))
+    for part in PKGSHARE:
+        src = os.path.join(root, part)
+        if os.path.isdir(src):
+            shutil.copytree(src, os.path.join(share, part))
+        elif os.path.exists(src):
+            shutil.copy2(src, os.path.join(share, part))
+    os.makedirs(os.path.join(prefix, "opt"), exist_ok=True)
+    os.makedirs(os.path.join(prefix, "bin"), exist_ok=True)
+    if opt:
+        link = os.path.join(prefix, "opt", "rex-crew")
+        if os.path.lexists(link):
+            os.remove(link)
+        os.symlink(os.path.join("..", "Cellar", "rex-crew", version), link)
+        bin_link = os.path.join(prefix, "bin", "rex-crew")
+        if os.path.lexists(bin_link):
+            os.remove(bin_link)
+        os.symlink(os.path.join("..", "Cellar", "rex-crew", version, "bin", "rex-crew"), bin_link)
+    return os.path.join(keg, "bin", "rex-crew")
+
+
+def load_script(path, name):
+    """bin/rex-crew loaded from another place (a keg), as its own module."""
+    loader = importlib.machinery.SourceFileLoader(name, path)
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    mod.rex_hosts = _unmocked("rex_hosts")
+    mod.refresh_in_background = _unmocked("refresh_in_background")
+    return mod
+
+
+STUB_BREW = r"""#!/bin/sh
+# Stand-in brew: logs its arguments; `outdated` prints $STUB_BREW_OUTDATED;
+# `upgrade` points opt/rex-crew at $STUB_BREW_NEW (a keg made beforehand).
+printf '%s\n' "$*" >> "$STUB_BREW_LOG"
+case $1 in
+    update) exit ${STUB_BREW_UPDATE_EXIT:-0} ;;
+    outdated)
+        if [ -n "${STUB_BREW_OUTDATED:-}" ]; then
+            printf '%s\n' "$STUB_BREW_OUTDATED"
+        else
+            printf '%s\n' '{"formulae":[],"casks":[]}'
+        fi ;;
+    upgrade)
+        [ -n "$STUB_BREW_FAIL" ] && { echo "Error: no bottle" >&2; exit 1; }
+        prefix=$(cd "$(dirname "$0")/.." && pwd -P)
+        rm -f "$prefix/opt/rex-crew"
+        ln -s "../Cellar/rex-crew/$STUB_BREW_NEW" "$prefix/opt/rex-crew" ;;
+esac
+"""
+
+
+class BrewTest(TempHomeCase):
+    def setUp(self):
+        TempHomeCase.setUp(self)
+        self.prefix = os.path.realpath(tempfile.mkdtemp(prefix="rex-crew-brew-"))
+        self.addCleanup(shutil.rmtree, self.prefix, True)
+        self.script = make_keg(self.prefix, "1.0.0")
+        self.opt = os.path.join(self.prefix, "opt", "rex-crew")
+        self.share = os.path.join(self.opt, "share", "rex-crew")
+        self.log = os.path.join(self.prefix, "brew.log")
+        with open(os.path.join(self.prefix, "bin", "brew"), "w") as f:
+            f.write(STUB_BREW)
+        os.chmod(os.path.join(self.prefix, "bin", "brew"), 0o755)
+        self.saved_env = {k: os.environ.get(k) for k in (
+            "STUB_BREW_LOG", "STUB_BREW_OUTDATED", "STUB_BREW_NEW", "STUB_BREW_FAIL", "PATH")}
+        self.addCleanup(self.restore_env)
+        os.environ["STUB_BREW_LOG"] = self.log
+
+    def restore_env(self):
+        for k, v in self.saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def keg_module(self):
+        return load_script(self.script, "rex_crew_keg_%d" % id(self))
+
+    def brew_calls(self):
+        try:
+            with open(self.log) as f:
+                return f.read().splitlines()
+        except OSError:
+            return []
+
+    def test_finds_the_keg_and_writes_only_opt_paths(self):
+        info = rc.brew_keg(self.script)
+        self.assertEqual((info["prefix"], info["version"]), (self.prefix, "1.0.0"))
+        self.assertEqual(info["share"], self.share)
+        self.assertEqual(info["bin"], os.path.join(self.opt, "bin", "rex-crew"))
+        self.assertIsNone(rc.brew_keg(os.path.join(ROOT, "bin", "rex-crew")))  # a checkout
+        mod = self.keg_module()
+        self.assertEqual(mod.package_root(), self.share)
+        self.assertEqual(mod.rex_lua_dir(), os.path.join(self.share, "rex"))
+        self.assertEqual(mod.stable_script(), info["bin"])
+        self.assertEqual(mod.CodeWatch().path, info["bin"])
+        self.assertNotIn("Cellar", mod.opencode_cli_config())
+        self.assertIn(os.path.join(self.share, "rex", "opencode"), mod.opencode_cli_config())
+        lines = "\n".join(mod.rex_loader_lines(mod.rex_lua_dir(), None, "rex"))
+        self.assertIn(os.path.join(self.share, "rex") + "/?.lua;", lines)
+        self.assertNotIn("Cellar", lines)
+        with mock_env({"PATH": "/nowhere"}):
+            self.assertEqual(mod.cli_name(), shlex.quote(info["bin"]))
+
+    def test_without_opt_the_keg_itself(self):
+        os.remove(self.opt)
+        info = rc.brew_keg(self.script)
+        self.assertEqual(info["share"], os.path.join(info["keg"], "share", "rex-crew"))
+
+    def test_relay_notices_a_brew_upgrade(self):
+        make_keg(self.prefix, "1.1.0", opt=False)
+        with open(os.path.join(self.prefix, "Cellar", "rex-crew", "1.1.0", "bin",
+                               "rex-crew"), "a") as f:
+            f.write("\n# 1.1.0\n")
+        mod = self.keg_module()
+        watch = mod.CodeWatch()
+        said = []
+        self.assertFalse(watch.changed(said.append))
+        os.remove(self.opt)
+        os.symlink(os.path.join("..", "Cellar", "rex-crew", "1.1.0"), self.opt)
+        self.assertFalse(watch.changed(said.append))  # settling
+        self.assertTrue(watch.changed(said.append), said)
+        # and it comes back by the opt path, never the versioned one
+        calls = []
+        with mock_attr(mod.os, "execv", lambda exe, argv: calls.append(argv)), \
+                mock_attr(mod.sys, "argv", [self.script, "-p", "x", "relay"]):
+            mod.restart_relay(io.StringIO(), lambda text: None)
+        self.assertEqual(calls[0][1:], [os.path.join(self.opt, "bin", "rex-crew"),
+                                        "-p", "x", "relay"])
+
+    def update(self, mod, **kw):
+        after = []
+        with mock_attr(mod, "find_rex", lambda: (_ for _ in ()).throw(mod.CrewError("no rex"))), \
+                mock_attr(mod, "after_update", lambda *a, **k: after.append(a)):
+            res = mod.update_here(**kw)
+        return res, after
+
+    def test_update_up_to_date(self):
+        res, after = self.update(self.keg_module())
+        self.assertEqual((res["status"], res["install"], res["old_version"]),
+                         ("up to date", "homebrew", "1.0.0"))
+        self.assertEqual(self.brew_calls(), ["update --quiet", "outdated --json=v2 rex-crew"])
+        self.assertEqual(after, [])
+        self.assertEqual(rc.update_summary(res)[0], "rex-crew 1.0.0 (Homebrew) is up to date")
+
+    def outdated(self, new):
+        os.environ["STUB_BREW_OUTDATED"] = json.dumps({"formulae": [
+            {"name": "rex-crew", "installed_versions": ["1.0.0"], "current_version": new}],
+            "casks": []})
+
+    def test_update_check_runs_brew_outdated_only(self):
+        self.outdated("1.1.0")
+        res, after = self.update(self.keg_module(), check=True)
+        self.assertEqual((res["status"], res["old_version"], res["new_version"]),
+                         ("would update", "1.0.0", "1.1.0"))
+        self.assertNotIn("upgrade rex-crew", self.brew_calls())
+        self.assertEqual(rc.update_summary(res)[0], "rex-crew would update (Homebrew): "
+                                                    "1.0.0 -> 1.1.0")
+
+    def test_update_upgrades_then_does_the_rest(self):
+        make_keg(self.prefix, "1.1.0", opt=False)
+        skill = os.path.join(self.prefix, "Cellar", "rex-crew", "1.1.0", "share", "rex-crew",
+                             "skills", "crew-lead", "SKILL.md")
+        with open(skill, "a") as f:
+            f.write("\nnew\n")
+        self.outdated("1.1.0")
+        os.environ["STUB_BREW_NEW"] = "1.1.0"
+        res, after = self.update(self.keg_module())
+        self.assertEqual(self.brew_calls(), ["update --quiet", "outdated --json=v2 rex-crew",
+                                             "upgrade rex-crew"])
+        self.assertEqual((res["status"], res["old_version"], res["new_version"]),
+                         ("updated", "1.0.0", "1.1.0"))
+        (args,) = after
+        self.assertEqual(args[1:4][:3], (self.share, True, True))  # root, new bin, new skills
+        self.assertEqual(rc.update_summary(dict(res, reload={}))[0],
+                         "rex-crew updated by Homebrew: 1.0.0 -> 1.1.0")
+
+    def test_in_an_action_brew_steps_share_one_deadline(self):
+        self.outdated("1.1.0")
+        mod = self.keg_module()
+        clock = [0.0]
+        timeouts = []
+        real = mod.run_brew
+
+        def timed(brew_bin, argv, timeout):
+            timeouts.append((argv[0], timeout))
+            clock[0] += {"update": 30, "outdated": 25}.get(argv[0], 1)  # slow brew
+            return real(brew_bin, argv, timeout)
+
+        with mock_attr(mod, "run_brew", timed), mock_attr(mod.time, "monotonic", lambda: clock[0]):
+            res, after = self.update(mod, reload_later=True)
+        limits = mod.UPDATE_ACTION_LIMITS
+        self.assertEqual(timeouts[0], ("update", limits["brew_update"]))
+        self.assertEqual(timeouts[1], ("outdated", limits["brew"] - 30))
+        self.assertEqual(timeouts[2], ("upgrade", limits["brew"] - 55))
+        self.assertLessEqual(30 + 25 + timeouts[2][1], limits["brew"])
+        # With brew past the deadline before upgrading: no upgrade started.
+        clock[0], timeouts[:] = 0.0, []
+        with mock_attr(mod, "run_brew", lambda b, argv, t: (
+                timeouts.append(argv[0]), clock.__setitem__(0, clock[0] + 45),
+                real(b, argv, t))[2]), \
+                mock_attr(mod.time, "monotonic", lambda: clock[0]):
+            res, after = self.update(mod, reload_later=True)
+        self.assertEqual(timeouts, ["update", "outdated"])
+        self.assertEqual(res["status"], "failed")
+        self.assertIn("run `rex-crew update` there", res["reason"])
+
+    def test_action_limits_fit_crew_update(self):
+        a = rc.UPDATE_ACTION_LIMITS
+        after = a["plugin_list"] + 2 * a["plugin"] + a["relays"]
+        self.assertLess(a["brew"] + after, 220)
+        self.assertLess(a["fetch"] + after, 220)
+        with open(os.path.join(ROOT, "rex", "rex_crew.lua")) as f:
+            self.assertIn("crew(argv, 220, true)", f.read())
+
+    def test_update_failure(self):
+        self.outdated("1.1.0")
+        os.environ["STUB_BREW_FAIL"] = "1"
+        res, after = self.update(self.keg_module())
+        self.assertEqual(res["status"], "failed")
+        self.assertIn("Error: no bottle", res["reason"])
+        self.assertEqual(after, [])
+
+    def test_a_link_before_homebrews_on_path(self):
+        local = os.path.join(self.home, "local-bin")
+        os.makedirs(local)
+        os.symlink(os.path.join(ROOT, "bin", "rex-crew"), os.path.join(local, "rex-crew"))
+        os.environ["PATH"] = "%s:%s/bin:/usr/bin:/bin" % (local, self.prefix)
+        note = self.keg_module().shadow_note()
+        self.assertIn("comes before Homebrew's rex-crew on PATH", note)
+        self.assertIn("rm %s" % shlex.quote(os.path.join(local, "rex-crew")), note)
+        res, _ = self.update(self.keg_module())
+        self.assertIn(note, res["notes"])
+        os.environ["PATH"] = "%s/bin:%s:/usr/bin" % (self.prefix, local)
+        self.assertIsNone(self.keg_module().shadow_note())
+
+    def test_a_checkout_says_homebrews_is_installed_too(self):
+        brewed = os.path.join(self.opt, "bin", "rex-crew")
+        note = rc.moving_to_brew_note(brewed)
+        self.assertIn("Homebrew's rex-crew is installed too", note)
+        self.assertIn("rex-crew install-rex", note)
+        self.assertIn("claude plugin marketplace add %s" % rc.home_short(self.share), note)
+        self.assertNotIn("Cellar", note)
+        with mock_attr(rc, "brew_install_elsewhere", lambda: brewed), \
+                mock_attr(rc, "checkout_root", lambda: self.prefix), \
+                mock_attr(rc, "plan_update", lambda *a, **k: (_ for _ in ()).throw(
+                    rc.UpdateRefused("stop here"))), \
+                mock_attr(rc, "find_rex", lambda: (_ for _ in ()).throw(rc.CrewError("x"))):
+            res = rc.update_here()
+        self.assertEqual(res["status"], "refused")
+        self.assertIn(note, res["notes"])
 
 
 if __name__ == "__main__":

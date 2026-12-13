@@ -32,6 +32,33 @@ Requirements: macOS only, Rex 1.0.1 or later, `python3` 3.8 or later (the one
 that ships with the Xcode command line tools is fine), and the agents you want
 to use.
 
+### With Homebrew
+
+```sh
+brew install ashon/tap/rex-crew
+rex-crew install-rex && rex config reload    # the Crew: actions and keys in Rex
+claude plugin marketplace add "$(brew --prefix)/opt/rex-crew/share/rex-crew"
+claude plugin install rex-crew@rex-crew      # the skills, in Claude Code
+```
+
+The formula puts `rex-crew` on PATH and the rest (`rex/`, the skills, the
+plugin manifests) in `$(brew --prefix)/opt/rex-crew/share/rex-crew`, a path
+that stays the same across upgrades; Rex's `init.lua` and the plugin point
+there. `install.sh` in that folder does the same steps (and links the skills
+for Codex and OpenCode) without linking a command. Update with `rex-crew
+update` or `brew upgrade rex-crew` (see [Updating](#updating)).
+
+**Moving from a git checkout.** In the checkout, run `./install.sh
+--uninstall` (it removes the `~/.local/bin/rex-crew` link, the skill links,
+the Claude Code plugin and its marketplace, and the `init.lua` lines), then
+install with Homebrew as above. A leftover `~/.local/bin/rex-crew` comes
+before Homebrew's on PATH and hides it: `rex-crew update` and `install.sh`
+point it out, and `rm ~/.local/bin/rex-crew` removes it. Until then, a
+checkout's `rex-crew update` keeps the checkout current and says Homebrew's is
+installed too.
+
+### From a git checkout
+
 ```sh
 git clone https://github.com/Ashon/rex-crew.git ~/git/rex-crew && ~/git/rex-crew/install.sh
 ```
@@ -60,6 +87,14 @@ rex-crew update --check          # say what would change; change nothing
 rex-crew update --restart-idle   # also restart this project's idle crew members
 rex-crew update --all-hosts      # this machine and every other host
 ```
+
+Installed with Homebrew, `rex-crew update` runs `brew update` and `brew
+upgrade rex-crew` (`--check` only asks `brew outdated`), then does the same as
+after a pull: reloads Rex, brings the plugin in step, checks the relays and,
+with `--restart-idle`, restarts idle members when the skills changed. After a
+plain `brew upgrade rex-crew`, run `rex-crew update` once to apply it (or
+`rex config reload`). The rest of this section is about git checkouts; the
+Rex reload and server rules apply to both.
 
 `rex-crew update` pulls the checkout rex-crew runs from (fast-forward only),
 reloads Rex's config, brings the Claude Code plugin's recorded version in step,

@@ -664,7 +664,7 @@ def cli_name():
             if os.path.realpath(cand) == me:
                 return "rex-crew"
             break
-    return shlex.quote(me)
+    return shlex.quote(stable_script(me))
 
 
 class Project:
@@ -1378,12 +1378,11 @@ def pane_env(project, name):
 
 def opencode_cli_config():
     """OpenCode TUI config that loads rex-crew's status line plugin, or "" without it."""
-    plugin = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
-                          "rex", "opencode")
+    plugin = os.path.join(package_root(), "rex", "opencode")
     if not os.path.isfile(os.path.join(plugin, "tui.tsx")):
         return ""
     return json.dumps({"plugins": [{"package": plugin,
-                                    "options": {"cli": os.path.realpath(__file__)}}]},
+                                    "options": {"cli": stable_script()}}]},
                       separators=(",", ":"))
 
 
@@ -2417,7 +2416,7 @@ def ensure_relay(project, rex_bin=None):
         return False
     log_path = os.path.join(state_home(), "projects", project.name + ".relay.log")
     with open(log_path, "a") as log:
-        subprocess.Popen([sys.executable, os.path.realpath(__file__), "-p", project.selector(),
+        subprocess.Popen([sys.executable, stable_script(), "-p", project.selector(),
                           "relay"], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                          cwd=project.root, env=env, close_fds=True, start_new_session=True)
     return True
@@ -2445,7 +2444,9 @@ class CodeWatch:
     takes the relay down: the running code carries on and logs why."""
 
     def __init__(self, path=None):
-        self.path = path or os.path.realpath(__file__)
+        # Under Homebrew, opt/rex-crew/bin/rex-crew: after `brew upgrade` it
+        # leads to the new version's file, so the change shows.
+        self.path = path or stable_script()
         self.running = script_signature(self.path)
         self.seen = self.running
         self.rejected = None
@@ -2500,7 +2501,10 @@ def restart_relay(lock, say):
     sys.stdout.flush()
     sys.stderr.flush()
     lock.close()
-    os.execv(sys.executable, [sys.executable] + sys.argv)
+    argv = list(sys.argv)
+    if argv and brew_keg(os.path.realpath(argv[0])):
+        argv[0] = stable_script(os.path.realpath(argv[0]))  # not a versioned keg
+    os.execv(sys.executable, [sys.executable] + argv)
 
 
 def cmd_relay(args):
@@ -3037,7 +3041,7 @@ def start_base_refresh(cache, key, command, data):
     with open(tmp, "w") as f:
         f.write(data)
     os.replace(tmp, cache + ".in")
-    subprocess.Popen([sys.executable, os.path.realpath(__file__), "statusline",
+    subprocess.Popen([sys.executable, stable_script(), "statusline",
                       "--claude-refresh", cache, "--key", key, "--base-command", command],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True,
@@ -5391,7 +5395,7 @@ def refresh_cycle_cache(rex_bin, timeout=HOST_TIMEOUT, hosts=None):
 def refresh_in_background():
     """Start `rex-crew cycle --refresh` detached, so this keypress doesn't wait."""
     try:
-        subprocess.Popen([sys.executable, os.path.realpath(__file__), "cycle", "--refresh"],
+        subprocess.Popen([sys.executable, stable_script(), "cycle", "--refresh"],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True,
                          env=outliving_env())
@@ -5660,9 +5664,15 @@ def cmd_cycle(args):
 
 UPDATE_RELAY_WAIT = 25      # seconds to wait for the relays to log their restart
 # Inside crew_update (another host asked; rex_crew.lua gives the command 220s)
-# every step gets less: fetch 60 + plugin 30 + 2 x 40 + relays 10 < 220.
-UPDATE_ACTION_LIMITS = {"fetch": 60, "plugin": 40, "plugin_list": 30, "relays": 10}
-UPDATE_LIMITS = {"fetch": 120, "plugin": 120, "plugin_list": 60, "relays": UPDATE_RELAY_WAIT}
+# every step gets less. A checkout: fetch 60, then plugin_list 30 + 2 x plugin
+# 40 + relays 10 = 180 < 220. A Homebrew install: brew update, outdated and
+# upgrade share one "brew" deadline of 90 (brew update at most 30 of it), then
+# the same 120 = 210 < 220.
+UPDATE_ACTION_LIMITS = {"fetch": 60, "plugin": 40, "plugin_list": 30, "relays": 10,
+                        "brew": 90, "brew_update": 30}
+UPDATE_LIMITS = {"fetch": 120, "plugin": 120, "plugin_list": 60, "relays": UPDATE_RELAY_WAIT,
+                 "brew": 900, "brew_update": 300}
+BREW_UPGRADE_MIN = 10       # seconds left that are worth starting `brew upgrade` with
 UPDATE_HOST_TIMEOUT = 240   # seconds for a whole update on another host
 UPDATE_RELOAD_DELAY = 2     # seconds a deferred reload waits for its action to end
 VERSION_RE = re.compile(r'^VERSION = "([^"]+)"', re.M)
@@ -5676,6 +5686,46 @@ class UpdateRefused(CrewError):
 def checkout_root():
     """The folder rex-crew runs from (bin/rex-crew's parent's parent)."""
     return os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+
+
+BREW_KEG_RE = re.compile(r"^(?P<prefix>.+)/Cellar/rex-crew/(?P<version>[^/]+)/bin/rex-crew$")
+
+
+def brew_keg(script=None):
+    """This script's Homebrew install, or None for a git checkout (or a copy).
+    Homebrew keeps each version in Cellar/rex-crew/VERSION and points
+    opt/rex-crew at the current one: paths written anywhere (init.lua, plugin
+    records, relays) use opt/, which survives `brew upgrade`; the versioned
+    folder goes away with the next cleanup. {prefix, version, keg, opt, bin,
+    share}: share is opt/rex-crew/share/rex-crew (the formula's pkgshare),
+    or the keg's own when opt is missing."""
+    me = script or os.path.realpath(__file__)
+    m = BREW_KEG_RE.match(me)
+    if not m:
+        return None
+    prefix = m.group("prefix")
+    keg = os.path.dirname(os.path.dirname(me))
+    opt = os.path.join(prefix, "opt", "rex-crew")
+    base = opt if os.path.isdir(os.path.join(opt, "share", "rex-crew")) else keg
+    return {"prefix": prefix, "version": m.group("version"), "keg": keg, "opt": opt,
+            "bin": os.path.join(base, "bin", "rex-crew"),
+            "share": os.path.join(base, "share", "rex-crew")}
+
+
+def package_root(script=None):
+    """Where rex-crew's other files are (rex/, skills/, the plugin manifests):
+    the checkout, or under Homebrew the stable share/rex-crew."""
+    me = script or os.path.realpath(__file__)
+    brew = brew_keg(me)
+    # Not checkout_root(): that one is for updating, this only finds files.
+    return brew["share"] if brew else os.path.dirname(os.path.dirname(me))
+
+
+def stable_script(script=None):
+    """This script by a path that outlives an upgrade: Homebrew's opt/ path, or
+    the checkout's own. Used for what runs later or is written down."""
+    brew = brew_keg(script)
+    return brew["bin"] if brew else (script or os.path.realpath(__file__))
 
 
 def git(root, *argv, timeout=60):
@@ -5991,7 +6041,7 @@ def schedule_reload():
     meanwhile it must not reload whichever server answers now."""
     os.makedirs(state_home(), exist_ok=True)
     write_json(reload_state_path(), {"scheduled_at": time.time(), "done": False})
-    subprocess.Popen([sys.executable, os.path.realpath(__file__), "update", "--reload-now"],
+    subprocess.Popen([sys.executable, stable_script(), "update", "--reload-now"],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
 
@@ -5999,7 +6049,7 @@ def schedule_reload():
 def deferred_reload():
     time.sleep(UPDATE_RELOAD_DELAY)
     try:
-        result = reload_rex(find_rex(), checkout_root())
+        result = reload_rex(find_rex(), package_root())
     except CrewError as e:
         result = {"ok": False, "error": str(e), "diagnostics": []}
     state = read_json(reload_state_path(), {}) or {}
@@ -6158,10 +6208,14 @@ def restart_idle_members(projects, me=None):
 def update_here(check=False, restart_idle=False, all_projects=False, project_arg=None,
                 reload_later=False, fetch=True, root=None):
     """Update this machine's checkout and apply it. Returns the result dict."""
+    brew = None if root else brew_keg()
+    if brew:
+        return update_brew(brew, check, restart_idle, all_projects, project_arg, reload_later)
+    elsewhere = None if root else brew_install_elsewhere()
     root = root or checkout_root()
     limits = UPDATE_ACTION_LIMITS if reload_later else UPDATE_LIMITS
     res = {"host": None, "root": root, "status": None, "reason": None, "needs": [],
-           "notes": []}
+           "notes": [moving_to_brew_note(elsewhere)] if elsewhere else []}
     try:
         plan = plan_update(root, fetch=fetch, fetch_timeout=limits["fetch"])
     except UpdateRefused as e:
@@ -6197,7 +6251,17 @@ def update_here(check=False, restart_idle=False, all_projects=False, project_arg
         return res
     res["status"] = "updated"
     files = plan["files"]
-    # Rex's config.
+    after_update(res, root, "bin/rex-crew" in files,
+                 bool([f for f in files if f.startswith(SKILL_DIRS)]), since, limits,
+                 restart_idle, all_projects, project_arg, reload_later)
+    return res
+
+
+def after_update(res, root, new_bin, new_skills, since, limits, restart_idle=False,
+                 all_projects=False, project_arg=None, reload_later=False):
+    """What follows new files, from git or Homebrew: reload Rex, bring the
+    Claude Code plugin record in step, let relays re-exec, and say which agents
+    need a restart for new skills."""
     try:
         rex_bin = find_rex()
     except CrewError as e:
@@ -6209,11 +6273,10 @@ def update_here(check=False, restart_idle=False, all_projects=False, project_arg
     res["claude_plugin"] = claude_plugin_step(root, limits=limits)
     # Relays: they watch bin/rex-crew.
     projects = known_projects()
-    if "bin/rex-crew" in files:
+    if new_bin:
         res["relays"] = relay_restarts(projects, since, wait=limits["relays"])
     # Agents keep what they loaded.
-    skills = [f for f in files if f.startswith(SKILL_DIRS)]
-    if skills:
+    if new_skills:
         if restart_idle:
             try:
                 mine = projects if all_projects else [resolve_project(project_arg)]
@@ -6232,6 +6295,194 @@ def update_here(check=False, restart_idle=False, all_projects=False, project_arg
         # after everything else, once the action has returned.
         schedule_reload()
         res["reload"] = {"scheduled": True}
+
+
+# -- Homebrew installs --------------------------------------------------------
+
+
+def brew_command(brew=None):
+    brew = brew or brew_keg()
+    own = os.path.join(brew["prefix"], "bin", "brew") if brew else None
+    return own if own and os.access(own, os.X_OK) else shutil.which("brew")
+
+
+def run_brew(brew_bin, argv, timeout):
+    """(exit code or None, stdout, stderr) of a brew command that can't prompt."""
+    env = dict(os.environ, HOMEBREW_NO_AUTO_UPDATE="1", HOMEBREW_NO_ENV_HINTS="1",
+               NONINTERACTIVE="1")
+    try:
+        p = subprocess.run([brew_bin] + argv, capture_output=True, text=True, timeout=timeout,
+                           stdin=subprocess.DEVNULL, env=env)
+    except subprocess.TimeoutExpired:
+        return None, "", "no answer within %ds" % timeout
+    except OSError as e:
+        return None, "", str(e)
+    return p.returncode, p.stdout, p.stderr
+
+
+def brew_outdated(brew_bin, timeout):
+    """(installed, newest) when Homebrew has a newer rex-crew, else None.
+    Raises UpdateRefused when brew can't tell."""
+    code, out, err = run_brew(brew_bin, ["outdated", "--json=v2", "rex-crew"], timeout)
+    try:
+        data = json.loads(out) if out.strip() else None
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        raise UpdateRefused("`brew outdated rex-crew` failed: %s" % (
+            first_line(err) or "exit status %s" % code))
+    for f in data.get("formulae") or []:
+        if f.get("name") in ("rex-crew",) or str(f.get("name", "")).endswith("/rex-crew"):
+            installed = (f.get("installed_versions") or ["?"])[-1]
+            return installed, f.get("current_version") or "?"
+    return None
+
+
+def tree_digest(root, parts=SKILL_DIRS):
+    """A digest of the files under root/parts (skills, plugin manifests), to
+    tell whether an upgrade changed them."""
+    h = hashlib.sha1()
+    for part in parts:
+        base = os.path.join(root, part.rstrip("/"))
+        for dirpath, dirnames, filenames in os.walk(base):
+            dirnames.sort()
+            for name in sorted(filenames):
+                path = os.path.join(dirpath, name)
+                h.update(os.path.relpath(path, root).encode() + b"\0")
+                try:
+                    with open(path, "rb") as f:
+                        h.update(f.read())
+                except OSError:
+                    pass
+    return h.hexdigest()
+
+
+def shadowing_link(brew=None):
+    """A rex-crew earlier on PATH than Homebrew's (install.sh's ~/.local/bin
+    link to a checkout, say), as (path, what it points at), or None."""
+    brew = brew or brew_keg()
+    if not brew:
+        return None
+    brew_bin = os.path.join(brew["prefix"], "bin")
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        if not d or "/.claude/plugins/" in d + "/":
+            continue
+        cand = os.path.join(d, "rex-crew")
+        if not (os.path.isfile(cand) and os.access(cand, os.X_OK)):
+            continue
+        if os.path.realpath(d) == os.path.realpath(brew_bin) or brew_keg(os.path.realpath(cand)):
+            return None  # Homebrew's comes first
+        return cand, os.path.realpath(cand)
+    return None
+
+
+def home_short(path):
+    home = os.path.expanduser("~")
+    return "~" + path[len(home):] if path == home or path.startswith(home + os.sep) else path
+
+
+def shadow_note(brew=None):
+    found = shadowing_link(brew)
+    if not found:
+        return None
+    path, target = found
+    return ("%s (%s) comes before Homebrew's rex-crew on PATH, so shells and agents run that "
+            "one; remove it to use Homebrew's: `rm %s`%s" % (
+                home_short(path), home_short(target), shlex.quote(path),
+                " (or `install.sh --uninstall` in that checkout, which also removes its "
+                "skill links and plugin)" if os.path.islink(path) else ""))
+
+
+BREW_PREFIXES = ("/opt/homebrew", "/usr/local", "/home/linuxbrew/.linuxbrew")
+
+
+def brew_install_elsewhere():
+    """Homebrew's rex-crew command when one is installed but this script isn't
+    it (a checkout that PATH finds first), else None."""
+    me = os.path.realpath(__file__)
+    for prefix in [os.environ.get("HOMEBREW_PREFIX")] + list(BREW_PREFIXES):
+        if not prefix:
+            continue
+        cand = os.path.join(prefix, "opt", "rex-crew", "bin", "rex-crew")
+        if os.path.isfile(cand) and os.path.realpath(cand) != me:
+            return cand
+    return None
+
+
+def moving_to_brew_note(brew_cli):
+    """What to do when Homebrew's rex-crew is installed but a checkout runs."""
+    share = os.path.join(os.path.dirname(os.path.dirname(brew_cli)), "share", "rex-crew")
+    link = os.path.join(os.environ.get("REX_CREW_BIN_DIR") or os.path.expanduser(
+        "~/.local/bin"), "rex-crew")
+    first = ("`rm %s` (install.sh's link to this checkout; `install.sh --uninstall` here "
+             "also removes its skill links and Claude plugin)" % shlex.quote(link)
+             if os.path.islink(link) and os.path.realpath(link) == os.path.realpath(__file__)
+             else "take this checkout's bin/ off PATH")
+    return ("Homebrew's rex-crew is installed too (%s), but this checkout runs, which this "
+            "update keeps current. To use Homebrew's: %s, then `rex-crew install-rex` and "
+            "`claude plugin marketplace add %s`" % (home_short(brew_cli), first,
+                                                    home_short(share)))
+
+
+def update_brew(brew, check=False, restart_idle=False, all_projects=False, project_arg=None,
+                reload_later=False):
+    """`rex-crew update` for a Homebrew install: brew update, brew upgrade
+    rex-crew, then the same steps as after a git update."""
+    limits = UPDATE_ACTION_LIMITS if reload_later else UPDATE_LIMITS
+    root = brew["share"]
+    res = {"host": None, "root": root, "install": "homebrew", "status": None,
+           "reason": None, "needs": [], "notes": [], "old_version": brew["version"],
+           "new_version": brew["version"]}
+    note = shadow_note(brew)
+    if note:
+        res["notes"].append(note)
+    brew_bin = brew_command(brew)
+    if not brew_bin:
+        res.update(status="refused", reason="rex-crew came from Homebrew, but `brew` isn't "
+                   "found")
+        return res
+    # One deadline for every brew step (see UPDATE_ACTION_LIMITS).
+    deadline = time.monotonic() + limits["brew"]
+    left = lambda: max(1, int(deadline - time.monotonic()))
+    code, _, err = run_brew(brew_bin, ["update", "--quiet"], min(limits["brew_update"], left()))
+    if code != 0:
+        res["notes"].append("`brew update` failed (%s); checked against what Homebrew "
+                            "already knew" % (first_line(err) or "exit status %s" % code))
+    try:
+        newer = brew_outdated(brew_bin, left())
+    except UpdateRefused as e:
+        res.update(status="refused", reason=str(e))
+        return res
+    if newer is None:
+        res["status"] = "up to date"
+        try:
+            rex_bin = find_rex()
+        except CrewError:
+            rex_bin = None
+        if rex_bin:
+            apply_stale_lua(res, rex_bin, root, check=check, reload_later=reload_later)
+        return res
+    res["old_version"], res["new_version"] = newer
+    if check:
+        res["status"] = "would update"
+        return res
+    if deadline - time.monotonic() < BREW_UPGRADE_MIN:
+        res.update(status="failed", reason="brew took the time there was (%ds) before `brew "
+                   "upgrade rex-crew`; run `rex-crew update` there" % limits["brew"])
+        return res
+    since = now_iso()
+    skills_before = tree_digest(root)
+    code, out, err = run_brew(brew_bin, ["upgrade", "rex-crew"], left())
+    if code != 0:
+        res.update(status="failed", reason="`brew upgrade rex-crew` failed: %s" % (
+            first_line(err) or first_line(out) or "exit status %s" % code))
+        return res
+    res["status"] = "updated"
+    now = brew_keg(os.path.realpath(brew["bin"]))
+    if now:
+        res["new_version"] = now["version"]
+    after_update(res, root, True, tree_digest(root) != skills_before, since, limits,
+                 restart_idle, all_projects, project_arg, reload_later)
     return res
 
 
@@ -6261,6 +6512,20 @@ def update_summary(res):
         return (["%srex-crew not updated: %s" % (where, res.get("reason"))]
                 + ["  note: %s" % n for n in res.get("notes") or []])
     ver = lambda a, b: a if a == b else "%s -> %s" % (a, b)
+    if res.get("install") == "homebrew":
+        if status == "up to date":
+            lines = ["%srex-crew %s (Homebrew) is up to date" % (where, res.get("old_version"))]
+            if res.get("reload"):
+                lines.append("  %s, so:" % res["reload"].get("why", "Rex's config was stale"))
+                lines += reload_lines(res["reload"])
+            return lines + ["  note: %s" % n for n in res.get("notes") or []]
+        if status == "would update":
+            return (["%srex-crew would update (Homebrew): %s -> %s" % (
+                where, res.get("old_version"), res.get("new_version"))]
+                + ["  note: %s" % n for n in res.get("notes") or []])
+        lines = ["%srex-crew updated by Homebrew: %s -> %s" % (
+            where, res.get("old_version"), res.get("new_version"))]
+        return lines + update_detail_lines(res)
     if status == "up to date":
         lines = ["%srex-crew is up to date (%s, %s)" % (where, short_sha(res.get("old")),
                                                         res.get("old_version"))]
@@ -6276,7 +6541,12 @@ def update_summary(res):
     if status == "would update":
         lines += ["  " + c for c in (res.get("commits") or [])[:10]]
         return lines
-    lines += reload_lines(res.get("reload") or {})
+    return lines + update_detail_lines(res)
+
+
+def update_detail_lines(res):
+    """The lines after an update's first: Rex, the plugin, relays, restarts."""
+    lines = reload_lines(res.get("reload") or {})
     cp = res.get("claude_plugin") or {}
     if cp.get("installed"):
         folder = cp.get("folder")
@@ -6525,8 +6795,9 @@ def rex_config_path():
 
 
 def rex_lua_dir():
-    """This checkout's rex/ folder, which holds rex_crew.lua."""
-    return os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "rex")
+    """The rex/ folder that holds rex_crew.lua: the checkout's, or Homebrew's
+    opt/rex-crew/share/rex-crew/rex (never a versioned Cellar folder)."""
+    return os.path.join(package_root(), "rex")
 
 
 def lua_quote(text):

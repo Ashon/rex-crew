@@ -20,7 +20,8 @@
 --   require("rex_crew").setup{ python = "/usr/bin/python3" }
 --
 -- Options, all optional:
---   cli      the rex-crew command (default: bin/rex-crew beside this folder)
+--   cli      the rex-crew command (default: bin/rex-crew beside this folder, or
+--            Homebrew's opt/rex-crew/bin/rex-crew)
 --   python   the Python that runs it (default: the command's own #! line)
 --   rex_bin  the rex command rex-crew uses (default: rex-crew looks for it)
 --   key      the shortcut for "Crew: Open Project…" (default: "alt+cmd+o");
@@ -86,7 +87,19 @@ local LOADED = "rex_crew.setup"
 local function default_cli()
   if DIR == nil then return nil end
   local root = DIR:match("^(.*)/[^/]*$") or "."
-  return root .. "/bin/rex-crew"
+  local cli = root .. "/bin/rex-crew"
+  -- Homebrew keeps this folder in PREFIX/opt/rex-crew/share/rex-crew and the
+  -- command in PREFIX/opt/rex-crew/bin.
+  local keg = root:match("^(.*)/share/rex%-crew$")
+  local exists = function(path)
+    local f = io and io.open and io.open(path, "r")
+    if f then f:close() end
+    return f ~= nil and f ~= false
+  end
+  if keg and not exists(cli) and exists(keg .. "/bin/rex-crew") then
+    return keg .. "/bin/rex-crew"
+  end
+  return cli
 end
 
 -- Each action's key option and default shortcut, in the order they're bound.
