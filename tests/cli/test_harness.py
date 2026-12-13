@@ -2,6 +2,7 @@
 
 import json
 import os
+import subprocess
 import unittest
 
 from cli.harness import CliCase, GUARD_EXIT, both_paths, target
@@ -52,6 +53,17 @@ class IsolationTest(CliCase):
         if os.path.exists(real_registry):
             with open(real_registry) as f:
                 self.assertNotIn("zz-harness-guard", json.load(f))
+
+    def test_git_sees_no_real_config_and_no_network(self):
+        root = self.project_dir("repo")
+        git = lambda *a: subprocess.run(("git",) + a, cwd=root, env=self.env,
+                                        capture_output=True, text=True)
+        self.assertEqual(git("config", "--list", "--show-origin").stdout, "")
+        self.assertNotEqual(git("rev-parse", "--git-dir").returncode, 0)  # no repo above
+        r = git("ls-remote", "ssh://example.invalid/x.git")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.ssh_calls()[0]["guard"], True)
+        self.assertEqual(self.rex_calls(), [])
 
     def test_the_build_under_test(self):
         r = self.ok("version")

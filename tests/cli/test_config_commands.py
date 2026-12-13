@@ -46,8 +46,7 @@ class InitTest(CliCase):
                          os.path.join(root, ".rex-crew", "crew.json"))
 
 
-@both_paths
-class MembersTest(CliCase):
+class MembersTest(CliCase):  # command path only: InitTest covers python3 FILE
 
     def setUp(self):
         super().setUp()

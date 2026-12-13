@@ -232,8 +232,96 @@ class CrewError(Exception):
 # Small helpers
 
 
+# ---------------------------------------------------------------------------
+# Clock, sleep and random ids
+#
+# Every read of the time, every sleep and every random id goes through these,
+# so the black-box tests can make them deterministic. Unless the test
+# variables are set they are the plain calls.
+#   REX_CREW_TEST_CLOCK=FILE  a virtual clock shared by every process of a test:
+#                             {"wall": ..., "mono": ..., "step": ...}. Reads
+#                             return it (each read adds "step"); a sleep adds its
+#                             seconds instead of waiting (plus a real 1 ms, so
+#                             loops don't spin). Scenarios run a relay with
+#                             `relay --once`, never as a loop.
+#   REX_CREW_TEST_SEED=FILE   ids from {"seed": ..., "count": ...}: the next id
+#                             is sha256("SEED:COUNT"), and the count goes up.
+
+TEST_CLOCK = os.environ.get("REX_CREW_TEST_CLOCK")
+TEST_SEED = os.environ.get("REX_CREW_TEST_SEED")
+
+
+def _test_file(path, update):
+    """Read and update a test hook's JSON file under its lock. Its errors are
+    RuntimeErrors, so the code's own `except OSError` paths can't take them
+    for a real failure."""
+    try:
+        with open(path + ".lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                with open(path) as f:
+                    data = json.load(f)
+                result = update(data)
+                tmp = "%s.tmp.%d" % (path, os.getpid())
+                with open(tmp, "w") as f:
+                    json.dump(data, f)
+                os.replace(tmp, path)
+                return result
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+    except (OSError, ValueError, TypeError) as e:
+        raise RuntimeError("test clock: %s: %s" % (path, e))
+
+
+def _clock_read(key):
+    def read(data):
+        data["wall"] = float(data.get("wall", 0)) + float(data.get("step", 0))
+        data["mono"] = float(data.get("mono", 0)) + float(data.get("step", 0))
+        return data[key]
+    return _test_file(TEST_CLOCK, read)
+
+
+def wall():
+    """time.time()."""
+    return _clock_read("wall") if TEST_CLOCK else time.time()
+
+
+def mono():
+    """time.monotonic()."""
+    return _clock_read("mono") if TEST_CLOCK else time.monotonic()
+
+
+def nap(seconds):
+    """time.sleep()."""
+    if not TEST_CLOCK:
+        return time.sleep(seconds)
+
+    def advance(data):
+        data["wall"] = float(data.get("wall", 0)) + max(0.0, seconds)
+        data["mono"] = float(data.get("mono", 0)) + max(0.0, seconds)
+    _test_file(TEST_CLOCK, advance)
+    # A real millisecond, so wait loops and relays don't spin a core.
+    time.sleep(0.001)
+
+
+def utc_now():
+    """datetime.datetime.now(datetime.timezone.utc)."""
+    return datetime.datetime.fromtimestamp(wall(), datetime.timezone.utc)
+
+
+def token(nbytes):
+    """secrets.token_hex(nbytes)."""
+    if not TEST_SEED:
+        return secrets.token_hex(nbytes)
+
+    def take(data):
+        data["count"] = int(data.get("count", 0)) + 1
+        return "%s:%d" % (data.get("seed", ""), data["count"])
+    return hashlib.sha256(_test_file(TEST_SEED, take).encode()).hexdigest()[:2 * nbytes]
+
+
 def now_iso():
-    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return utc_now().strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def parse_iso(text):
@@ -1328,7 +1416,7 @@ def resume_argv(project, member, session):
 
 
 def new_assigned_session(preset):
-    return (preset.get("session_prefix") or "rc") + secrets.token_hex(12)
+    return (preset.get("session_prefix") or "rc") + token(12)
 
 
 def session_from_command(command, flag):
@@ -1351,8 +1439,8 @@ def find_codex_session(cwd, since, taken):
     if not since_dt:
         return None
     base = codex_sessions_dir()
-    days = {since_dt.date(), datetime.datetime.now(datetime.timezone.utc).date(),
-            datetime.datetime.now().date()}
+    days = {since_dt.date(), utc_now().date(),
+            datetime.datetime.fromtimestamp(wall()).date()}
     files = []
     for day in days:
         pattern = os.path.join(base, "%04d" % day.year, "%02d" % day.month,
@@ -1730,7 +1818,7 @@ def try_deliver(rex, project, world, target, text, force=False, allow_shell=True
         if not st and project.preset(agent).get("status_required"):
             return False, "agent isn't ready yet (it may be asking you something in its pane)"
     rex.paste(block, text)
-    time.sleep(float(project.preset(agent).get("submit_delay", 0.5)))
+    nap(float(project.preset(agent).get("submit_delay", 0.5)))
     rex.key(block, "enter")
     return True, None
 
@@ -1739,7 +1827,7 @@ def queue_control(project, target, text):
     """Queue a command for an agent's own prompt, typed in once the agent is idle."""
     entries = [e for e in read_log(project)
                if not (e.get("control") and e["to"] == target and e.get("status") == "pending")]
-    entries.append({"id": secrets.token_hex(4), "at": now_iso(), "from": "rex-crew",
+    entries.append({"id": token(4), "at": now_iso(), "from": "rex-crew",
                     "to": target, "text": text, "status": "pending", "control": True})
     rewrite_log(project, entries)
 
@@ -1756,7 +1844,7 @@ def deliver_control(rex, project, world, target, text):
     if not st or st.get("state") not in ("idle", "done"):
         return False, "waiting for the agent to finish its turn"
     rex.type_text(block, text)  # typed, not pasted: a pasted slash command is plain text
-    time.sleep(0.3)
+    nap(0.3)
     rex.key(block, "enter")
     return True, None
 
@@ -1799,9 +1887,9 @@ def write_outbox(project, sender, targets, text):
     os.makedirs(box, exist_ok=True)
     ignore_outbox(box)
     for target in targets:
-        entry = {"id": secrets.token_hex(4), "at": now_iso(), "from": sender, "to": target,
+        entry = {"id": token(4), "at": now_iso(), "from": sender, "to": target,
                  "text": text.strip()}
-        name = "%020d-%s.json" % (time.time() * 1e6, entry["id"])
+        name = "%020d-%s.json" % (wall() * 1e6, entry["id"])
         tmp = os.path.join(box, ".%s.tmp" % name)
         with open(tmp, "w") as f:
             json.dump(entry, f, ensure_ascii=False)
@@ -1850,7 +1938,7 @@ def process_outbox(rex, project, world):
         except CrewError:
             msg = {}
         sender, target, text = msg.get("from"), msg.get("to"), (msg.get("text") or "").strip()
-        entry = {"id": msg.get("id") or secrets.token_hex(4), "at": msg.get("at") or now_iso(),
+        entry = {"id": msg.get("id") or token(4), "at": msg.get("at") or now_iso(),
                  "from": sender, "to": target, "via": "outbox"}
         problem = None
         removed = project.state.get("recrew_removed") or {}
@@ -1914,7 +2002,7 @@ def send_message(project, sender, targets, text, force=False):
             # reports an older rex-crew left pending go in first, as they came first.
             with project.lock():
                 migrate_log_to_mail(project)
-                msg = mail_message(project, sender, text, src="send:" + secrets.token_hex(16))
+                msg = mail_message(project, sender, text, src="send:" + token(16))
             results["leader"] = ("leader", "mailed", "#%d" % msg["seq"])
         except OSError:
             # Nothing was filed (mail_message raises only then): the state
@@ -1955,7 +2043,7 @@ def send_message(project, sender, targets, text, force=False):
                 continue
             body = format_message(project, sender, target, text)
             ok, reason = try_deliver(rex, project, world, target, body, force=force)
-            entry = {"id": secrets.token_hex(4), "at": now_iso(), "from": sender,
+            entry = {"id": token(4), "at": now_iso(), "from": sender,
                      "to": target, "text": body,
                      "status": "delivered" if ok else "pending"}
             if reason:
@@ -2106,7 +2194,7 @@ def mail_message(project, sender, text, sent_at=None, via=None, src=None):
             done = mail_with_src(project, src, sender, text)
             if done:
                 return done
-        msg = {"seq": last_mail_seq(project) + 1, "id": secrets.token_hex(4), "at": now_iso(),
+        msg = {"seq": last_mail_seq(project) + 1, "id": token(4), "at": now_iso(),
                "from": sender, "text": text.strip()}
         if src:
             msg["src"] = src
@@ -2428,7 +2516,7 @@ def notify_leader(rex, project, world):
             new_since = int(unread[-1]["seq"]) > int(notice.get("seq") or 0)
             if read_since or (new_since and notice.get("seen")):
                 pass
-            elif time.time() - float(notice.get("time") or 0) >= notice_backoff(
+            elif wall() - float(notice.get("time") or 0) >= notice_backoff(
                     int(notice.get("repeats") or 0)):
                 # Seen but not acted on, or swallowed (no turn followed it), and
                 # nothing read since: say it again, less and less often.
@@ -2440,9 +2528,9 @@ def notify_leader(rex, project, world):
         # The user is writing to the leader: a notice would land in their
         # text. Nothing is recorded, so the relay asks again next tick.
         return False
-    started = time.time()
+    started = wall()
     rex.paste(block, mail_notice(project, unread))
-    time.sleep(float(project.preset(agent).get("submit_delay", 0.5)))
+    nap(float(project.preset(agent).get("submit_delay", 0.5)))
     rex.key(block, "enter")
     with mail_lock(project):
         ms = mail_state(project)
@@ -2687,7 +2775,7 @@ def cmd_relay(args):
     wait = 1.0
     code = CodeWatch()
     while True:
-        now = time.time()
+        now = wall()
         if not args.once and now - last_code >= RELAY_CODE_CHECK:
             last_code = now
             if code.changed(say):
@@ -2738,7 +2826,7 @@ def cmd_relay(args):
                 return
         if args.once:
             return
-        time.sleep(wait)
+        nap(wait)
 
 
 # ---------------------------------------------------------------------------
@@ -2784,7 +2872,7 @@ def snapshot_path(project):
 
 def write_snapshot(project, rows, window_id):
     write_json(snapshot_path(project), {
-        "at": now_iso(), "time": time.time(), "window_id": window_id,
+        "at": now_iso(), "time": wall(), "window_id": window_id,
         "outbox": len(outbox_files(project)),
         "mail": unread_mail_count(project),
         "members": [{"name": r["name"], "agent": r["agent"], "state": row_state(r),
@@ -2796,7 +2884,7 @@ def read_snapshot(project):
     """The latest status snapshot, or None when it is missing or out of date."""
     try:
         snap = read_json(snapshot_path(project), None)
-        age = time.time() - float(snap.get("time") or 0)
+        age = wall() - float(snap.get("time") or 0)
     except (CrewError, AttributeError, TypeError, ValueError):
         return None
     return snap if 0 <= age <= SNAPSHOT_FRESH else None
@@ -3183,7 +3271,7 @@ def claude_base_lines(data):
     lines = cached.get("lines") if isinstance(cached.get("lines"), list) else []
     try:
         fresh = cached.get("key") == key and \
-            time.time() - float(cached.get("time") or 0) < BASE_CACHE_TTL
+            wall() - float(cached.get("time") or 0) < BASE_CACHE_TTL
     except (TypeError, ValueError):
         fresh = False
     if not fresh:
@@ -3231,8 +3319,8 @@ def claude_base_refresh(args):
     except (OSError, subprocess.TimeoutExpired):
         out = ""
     lines = out.rstrip("\n").split("\n") if out.strip() else []
-    write_json(cache, {"key": args.key, "time": time.time(), "lines": lines})
-    week = time.time() - 7 * 86400
+    write_json(cache, {"key": args.key, "time": wall(), "lines": lines})
+    week = wall() - 7 * 86400
     for path in glob.glob(os.path.join(os.path.dirname(cache), "*")):
         try:
             if os.path.getmtime(path) < week:
@@ -4086,8 +4174,8 @@ def show_tab(rex_bin, app, host, session_id, window_id, timeout=10.0):
     with "Go to Session could not be completed"."""
     select = ["do", "session.select", "--args",
               json.dumps({"session_id": session_id, "window_id": window_id})]
-    deadline = time.monotonic() + timeout
-    left = lambda: max(0.5, deadline - time.monotonic())
+    deadline = mono() + timeout
+    left = lambda: max(0.5, deadline - mono())
     if host is None:
         code, _, err1 = run_rex(rex_bin, ["-C", app["client_id"]] + select, timeout)
         if code == 0:
@@ -4119,12 +4207,12 @@ def switch_app(rex_bin, host, session_id, window_id, client=None, timeout=10.0,
     actions need Remote Control on in the app. session names the session the
     caller looks at, to pick the app when several are connected. timeout is
     for the whole of it."""
-    deadline = time.monotonic() + timeout
+    deadline = mono() + timeout
     app, why = local_app(rex_bin, client, session, min(2.0, timeout))
     if app is None:
         return why
     return show_tab(rex_bin, app, host, session_id, window_id,
-                    max(0.5, deadline - time.monotonic()))[0]
+                    max(0.5, deadline - mono()))[0]
 
 
 def check_not_this_machine(rex_bin, host, timeout):
@@ -4177,10 +4265,10 @@ def cmd_open_remote(args):
                         "on that host instead")
     rex_bin = find_rex()
     timeout = OPEN_TIMEOUT if args.timeout is None else args.timeout
-    deadline = time.monotonic() + timeout  # for the host's part; the switch adds 5 s at most
+    deadline = mono() + timeout  # for the host's part; the switch adds 5 s at most
     check_not_this_machine(rex_bin, args.host, min(timeout, HOST_TIMEOUT * 2))
     result = host_action(rex_bin, args.host, "crew_open", {"project": name},
-                         timeout=max(1.0, deadline - time.monotonic()))
+                         timeout=max(1.0, deadline - mono()))
     if not isinstance(result, dict) or not result.get("session_id"):
         raise CrewError("%s: crew_open returned no tab" % args.host)
     result = normalize_lua_lists(result)
@@ -4469,7 +4557,7 @@ def stop_agent(rex, block, proc):
     """Bring a pane back to its shell prompt."""
     for _ in range(3):
         rex.key(block, "ctrl+c")
-        time.sleep(0.5)
+        nap(0.5)
         proc = rex.process(block)
         if proc is None or is_shell_process(proc):
             return True
@@ -4481,7 +4569,7 @@ def stop_agent(rex, block, proc):
                 os.kill(int(pid), sig)
             except (ProcessLookupError, PermissionError):
                 pass
-            time.sleep(1.0)
+            nap(1.0)
             proc = rex.process(block)
             if proc is None or is_shell_process(proc):
                 return True
@@ -4838,7 +4926,7 @@ def apply_recrew(rex, project, world, cfg, diff, close=False):
         gone[name] = now_iso()
     for a in diff["added"]:
         gone.pop(a["name"], None)
-    cutoff = time.time() - RECREW_REMOVED_KEEP
+    cutoff = wall() - RECREW_REMOVED_KEEP
     for name, at in list(gone.items()):
         if (iso_time(at) or 0) < cutoff:
             gone.pop(name)
@@ -4966,7 +5054,7 @@ def open_new_members(rex, project, world, names):
     add_crew_panes(rex, project, world, where[0], where[1], missing)
     label_panes(rex, project, world)
     started, waiting = [], list(missing)
-    deadline = time.time() + 10
+    deadline = wall() + 10
     while waiting:
         for m in list(waiting):
             slot = project.slot(m["name"])
@@ -4977,9 +5065,9 @@ def open_new_members(rex, project, world, names):
                     started.append(m["name"])
                 world.forget(slot["block_id"])
                 waiting.remove(m)
-        if not waiting or time.time() >= deadline:
+        if not waiting or wall() >= deadline:
             break
-        time.sleep(0.5)
+        nap(0.5)
     if any(project.member(n)["agent"] == "claude" for n in started):
         install_project_statusline(project)
     return [m["name"] for m in missing], started, [m["name"] for m in waiting]
@@ -5669,9 +5757,9 @@ def all_host_rows(rex_bin, hosts=None, timeout=HOST_TIMEOUT, fetch=None, include
                                  daemon=True)
     for t in threads + [me_thread]:
         t.start()
-    deadline = time.monotonic() + timeout + 3
+    deadline = mono() + timeout + 3
     for t in threads + [me_thread]:
-        t.join(max(0.0, deadline - time.monotonic()))
+        t.join(max(0.0, deadline - mono()))
     skipped = []
     for h in hosts:
         kind, value = answers.get(h, ("error", "%s: no answer within %gs" % (h, timeout)))
@@ -5803,13 +5891,13 @@ def plain_overview_rows(rows):
 def host_overview(rex_bin, host, timeout):
     """(host_id, rows) from another host's crew_overview, or from its
     crew_projects when its rex-crew is older (plain rows). Raises CrewError."""
-    started = time.monotonic()
+    started = mono()
     try:
         result = host_action(rex_bin, host, "crew_overview", None, timeout=timeout)
     except CrewError as e:
         if "no crew_overview action" not in str(e):
             raise
-        left = max(0.3, timeout - (time.monotonic() - started))
+        left = max(0.3, timeout - (mono() - started))
         host_id, rows = host_projects(rex_bin, host, left, tabs=True)
         return host_id, plain_overview_rows(rows)
     if not isinstance(result, dict):
@@ -5832,7 +5920,7 @@ def overview_rows(rex_bin=None, hosts=None, budget=None, fetch=None, now=None):
     one row saying the host isn't answering. Sorted: attention first, then
     working, idle, not open; this machine before the hosts."""
     budget = OVERVIEW_BUDGET if budget is None else budget
-    now = time.time() if now is None else now
+    now = wall() if now is None else now
     hosts = [h for h in (hosts or []) if not is_local_host(h)]
     fetch = fetch or (lambda h: host_overview(rex_bin, h, budget))
     answers = {}
@@ -5850,12 +5938,12 @@ def overview_rows(rex_bin=None, hosts=None, budget=None, fetch=None, now=None):
     if hosts and rex_bin:
         threads.append(threading.Thread(
             target=lambda: me.__setitem__(0, local_host_id(rex_bin, budget)), daemon=True))
-    deadline = time.monotonic() + budget
+    deadline = mono() + budget
     for t in threads:
         t.start()
     rows = local_overview_rows()  # meanwhile
     for t in threads:
-        t.join(max(0.0, deadline - time.monotonic()))
+        t.join(max(0.0, deadline - mono()))
     cache = read_json(overview_cache_path(), {}) if hosts else {}
     cache = cache if isinstance(cache, dict) else {}
     changed = False
@@ -5942,7 +6030,7 @@ def refresh_cycle_cache(rex_bin, timeout=HOST_TIMEOUT, hosts=None):
         by_host = {}
         for r in rows:
             by_host.setdefault(r["host"], []).append(r)
-        cache = {"at": time.time(), "hosts": [h for h in hosts if not is_local_host(h)],
+        cache = {"at": wall(), "hosts": [h for h in hosts if not is_local_host(h)],
                  "rows": by_host, "skipped": skipped}
         write_json(cycle_cache_path(), cache)
         return cache
@@ -5971,16 +6059,16 @@ def read_cycle_cache():
 def remote_tab_rows(rex_bin, now=None):
     """(rows of other hosts, labeled, in `rex hosts` order; age of the list in
     seconds, or None when there is none)."""
-    now = time.time() if now is None else now
+    now = wall() if now is None else now
     cache = read_cycle_cache()
     age = None if cache is None else now - cache["at"]
     if age is None or age < 0 or age >= CYCLE_KEEP:
         # Nothing recent: refresh in the background and wait a little for it.
         # A host that hangs then delays only the next keypress's list.
         refresh_in_background()
-        deadline = time.monotonic() + CYCLE_WAIT
-        while time.monotonic() < deadline:
-            time.sleep(0.05)
+        deadline = mono() + CYCLE_WAIT
+        while mono() < deadline:
+            nap(0.05)
             fresh = read_cycle_cache()
             if fresh is not None and (cache is None or fresh["at"] > cache["at"]):
                 cache = fresh
@@ -6041,7 +6129,7 @@ def cycle_slow_path():
 def cycle_slow(host, now=None):
     """Why host was skipped lately for not answering (only slow failures are
     kept: a refusal takes a fraction of a second and may be lifted any time)."""
-    now = time.time() if now is None else now
+    now = wall() if now is None else now
     try:
         entry = (read_json(cycle_slow_path(), {}) or {}).get(host) or {}
     except CrewError:
@@ -6062,7 +6150,7 @@ def mark_slow(host, why=None, now=None):
             return
         data.pop(host)
     else:
-        data[host] = {"at": time.time() if now is None else now, "why": why}
+        data[host] = {"at": wall() if now is None else now, "why": why}
     try:
         os.makedirs(state_home(), exist_ok=True)
         write_json(cycle_slow_path(), data)
@@ -6085,7 +6173,7 @@ def app_cycle(rex_bin, tabs, direction, cur, client=None, session=None, budget=N
     refused = {}
     app, app_why = None, None
     budget = CYCLE_BUDGET if budget is None else budget
-    deadline = time.monotonic() + budget
+    deadline = mono() + budget
     for k in range(n):
         j = (start + k * step) % n
         if j == cur:
@@ -6102,7 +6190,7 @@ def app_cycle(rex_bin, tabs, direction, cur, client=None, session=None, budget=N
         if why is None and app is None:
             why = app_why
         if why is None:
-            left = deadline - time.monotonic()
+            left = deadline - mono()
             if left < 0.5:
                 why = "no time left to ask (%ds per key press)" % round(budget)
             else:
@@ -6598,20 +6686,20 @@ def schedule_reload():
     pinned instance id on purpose: it lives two seconds, and if Rex restarted
     meanwhile it must not reload whichever server answers now."""
     os.makedirs(state_home(), exist_ok=True)
-    write_json(reload_state_path(), {"scheduled_at": time.time(), "done": False})
+    write_json(reload_state_path(), {"scheduled_at": wall(), "done": False})
     subprocess.Popen([self_python(), stable_script(), "update", "--reload-now"],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
 
 
 def deferred_reload():
-    time.sleep(UPDATE_RELOAD_DELAY)
+    nap(UPDATE_RELOAD_DELAY)
     try:
         result = reload_rex(find_rex(), package_root())
     except CrewError as e:
         result = {"ok": False, "error": str(e), "diagnostics": []}
     state = read_json(reload_state_path(), {}) or {}
-    state.update(result, done=True, done_at=time.time())
+    state.update(result, done=True, done_at=wall())
     write_json(reload_state_path(), state)
 
 
@@ -6678,7 +6766,7 @@ def known_projects():
     return out
 
 
-def relay_restarts(projects, since, wait=UPDATE_RELAY_WAIT, sleep=time.sleep):
+def relay_restarts(projects, since, wait=UPDATE_RELAY_WAIT, sleep=nap):
     """Read the relays' logs for their restart on the new code. since is an
     ISO time; returns [{project, status, line}] with status "restarted",
     "rejected" (the new code didn't load; the old relay runs on), "unconfirmed"
@@ -6694,7 +6782,7 @@ def relay_restarts(projects, since, wait=UPDATE_RELAY_WAIT, sleep=time.sleep):
             continue
         waiting[project.name] = os.path.join(state_home(), "projects",
                                              project.name + ".relay.log")
-    deadline = time.monotonic() + wait
+    deadline = mono() + wait
     while True:
         for name, path in list(waiting.items()):
             try:
@@ -6713,7 +6801,7 @@ def relay_restarts(projects, since, wait=UPDATE_RELAY_WAIT, sleep=time.sleep):
                     continue
                 del waiting[name]
                 break
-        if not waiting or time.monotonic() >= deadline:
+        if not waiting or mono() >= deadline:
             break
         sleep(1)
     out += [{"project": n, "status": "unconfirmed", "line": None} for n in waiting]
@@ -7000,8 +7088,8 @@ def update_brew(brew, check=False, restart_idle=False, all_projects=False, proje
                    "found")
         return res
     # One deadline for every brew step (see UPDATE_ACTION_LIMITS).
-    deadline = time.monotonic() + limits["brew"]
-    left = lambda: max(1, int(deadline - time.monotonic()))
+    deadline = mono() + limits["brew"]
+    left = lambda: max(1, int(deadline - mono()))
     code, _, err = run_brew(brew_bin, ["update", "--quiet"], min(limits["brew_update"], left()))
     if code != 0:
         res["notes"].append("`brew update` failed (%s); checked against what Homebrew "
@@ -7024,7 +7112,7 @@ def update_brew(brew, check=False, restart_idle=False, all_projects=False, proje
     if check:
         res["status"] = "would update"
         return res
-    if deadline - time.monotonic() < BREW_UPGRADE_MIN:
+    if deadline - mono() < BREW_UPGRADE_MIN:
         res.update(status="failed", reason="brew took the time there was (%ds) before `brew "
                    "upgrade rex-crew`; run `rex-crew update` there" % limits["brew"])
         return res
@@ -7139,7 +7227,7 @@ def update_detail_lines(res):
 
 
 def update_on_host(rex_bin, host, check, restart_idle, all_projects,
-                   timeout=UPDATE_HOST_TIMEOUT, sleep=time.sleep):
+                   timeout=UPDATE_HOST_TIMEOUT, sleep=nap):
     """Run `rex-crew update` on another host through its crew_update action.
     There is no current project there, so --restart-idle covers them all."""
     args = {"check": bool(check), "restart_idle": bool(restart_idle),
@@ -7155,8 +7243,8 @@ def update_on_host(rex_bin, host, check, restart_idle, all_projects,
         return {"host": host, "status": "error", "reason": "crew_update's answer isn't JSON"}
     res["host"] = host
     if (res.get("reload") or {}).get("scheduled"):
-        deadline = time.monotonic() + UPDATE_RELOAD_DELAY + 20
-        while time.monotonic() < deadline:
+        deadline = mono() + UPDATE_RELOAD_DELAY + 20
+        while mono() < deadline:
             sleep(1)
             try:
                 raw = host_action(rex_bin, host, "crew_update", {"reload_report": True},

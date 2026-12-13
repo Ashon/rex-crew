@@ -17,7 +17,7 @@ Run: `python3 -m unittest discover -s tests` (everything), or from tests/,
 Writing a test:
     from cli.harness import CliCase, both_paths
 
-    @both_paths                      # also runs it through `python3 FILE`
+    @both_paths    # also through `python3 FILE`: only for a few representative classes
     class ThingTest(CliCase):
         def test_it(self):
             root = self.init_crew()                  # home crew "demo": dev, rev
@@ -31,8 +31,10 @@ files) and rex_calls(); never import bin/rex-crew here.
 """
 
 import atexit
+import hashlib
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -60,20 +62,26 @@ def session_dir():
         os.makedirs(os.path.join(_SESSION, "caches"))
         # The command path's sh prelude runs `python3`: this Python.
         os.symlink(sys.executable, os.path.join(bindir, "python3"))
-        guard = os.path.join(bindir, "rex")
-        with open(guard, "w") as f:
-            f.write(GUARD_REX % {"python": sys.executable, "exit": GUARD_EXIT})
-        os.chmod(guard, 0o755)
+        # Guards: rex and ssh log the call and fail. A #!/bin/sh shebang that
+        # execs this Python, so paths with spaces work.
+        for name, what in (("rex", "Rex"), ("ssh", "ssh")):
+            script = os.path.join(_SESSION, "guard_%s.py" % name)
+            with open(script, "w") as f:
+                f.write(GUARD_PY % {"name": name, "what": what, "exit": GUARD_EXIT})
+            wrapper = os.path.join(bindir, name)
+            with open(wrapper, "w") as f:
+                f.write("#!/bin/sh\nexec %s %s \"$@\"\n"
+                        % (shlex.quote(sys.executable), shlex.quote(script)))
+            os.chmod(wrapper, 0o755)
     return _SESSION
 
 
-GUARD_REX = '''#!%(python)s
-import json, os, sys
+GUARD_PY = '''import json, os, sys
 log = os.environ.get("REX_CREW_TEST_REX_LOG")
 if log:
     with open(log, "a") as f:
-        f.write(json.dumps({"argv": sys.argv[1:], "guard": True}) + "\\n")
-sys.stderr.write("fake rex: no Rex is set up for this test\\n")
+        f.write(json.dumps({"argv": sys.argv[1:], "guard": True, "cmd": "%(name)s"}) + "\\n")
+sys.stderr.write("fake %(name)s: no %(what)s is set up for this test\\n")
 sys.exit(%(exit)d)
 '''
 
@@ -139,6 +147,7 @@ class CliCase(unittest.TestCase):
             "PATH": os.pathsep.join([os.path.join(session_dir(), "bin"), "/usr/bin", "/bin"]),
             "HOME": self.home,
             "LANG": "en_US.UTF-8",
+            "TZ": "UTC",  # local dates (e.g. Codex session folders) match UTC ones
             "TMPDIR": tempfile.gettempdir(),
             "REX_CREW_HOME": self.state_home,
             "REX_CREW_CONFIG_HOME": self.config_home,
@@ -150,6 +159,13 @@ class CliCase(unittest.TestCase):
             "CODEX_HOME": self.path("codex"),
             "XDG_CONFIG_HOME": self.path("xdg-config"),
             "XDG_CACHE_HOME": os.path.join(session_dir(), "caches"),
+            # git sees no system or user config, never climbs out of the test
+            # folder, and reaches no remote but file:// ones.
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CEILING_DIRECTORIES": self.base,
+            "GIT_SSH_COMMAND": os.path.join(session_dir(), "bin", "ssh"),
+            "GIT_TERMINAL_PROMPT": "0",
         }
         return env
 
@@ -195,11 +211,24 @@ class CliCase(unittest.TestCase):
                 found.append(os.path.relpath(os.path.join(d, n), root))
         return sorted(found)
 
-    def rex_calls(self):
+    def calls(self, cmd):
+        """Calls to the guard (or, later, fake) command cmd, oldest first."""
         if not os.path.exists(self.rex_log):
             return []
+        found = []
         with open(self.rex_log) as f:
-            return [json.loads(line) for line in f if line.strip()]
+            for line in f:
+                if line.strip():
+                    call = json.loads(line)
+                    if call.pop("cmd", "rex") == cmd:
+                        found.append(call)
+        return found
+
+    def rex_calls(self):
+        return self.calls("rex")
+
+    def ssh_calls(self):
+        return self.calls("ssh")
 
     # -- running -------------------------------------------------------------
 
@@ -226,9 +255,34 @@ class CliCase(unittest.TestCase):
         self.assertEqual(r.code, code, r)
         return r
 
+    # -- determinism hooks (bin/rex-crew reads them only when set) -------------
+
+    def virtual_clock(self, wall=1767323045.0, mono=1000.0, step=0.0):
+        """From now on every run of this test shares one virtual clock: reads
+        return it (plus step each), sleeps advance it without waiting. The
+        default wall time is 2026-01-02T03:04:05Z."""
+        path = self.path("clock.json")
+        self.write_json(path, {"wall": wall, "mono": mono, "step": step})
+        self.env["REX_CREW_TEST_CLOCK"] = path
+        return path
+
+    def clock(self):
+        return self.read_json(self.env["REX_CREW_TEST_CLOCK"])
+
+    def seeded_ids(self, seed="test"):
+        """From now on ids are sha256("SEED:N")[:2*nbytes], N = 1, 2, ..."""
+        path = self.path("ids.json")
+        self.write_json(path, {"seed": seed, "count": 0})
+        self.env["REX_CREW_TEST_SEED"] = path
+        return path
+
+    @staticmethod
+    def seeded_id(seed, n, nbytes):
+        return hashlib.sha256(("%s:%d" % (seed, n)).encode()).hexdigest()[:2 * nbytes]
+
     # -- common setups -------------------------------------------------------
 
-    def init_crew(self, name="demo", crew=("dev:claude", "rev:codex"), *extra):
+    def init_crew(self, name="demo", crew=("dev:claude", "rev:codex"), *, extra=()):
         """A home crew for a project folder named after it. Returns the folder."""
         root = self.project_dir(name)
         self.ok("init", "--name", name, "--crew", *crew, *extra, cwd=root)
