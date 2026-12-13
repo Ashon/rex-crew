@@ -5,6 +5,8 @@ another path must not be."""
 import os
 import shutil
 import stat
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -51,18 +53,63 @@ class ParityRunnerTest(unittest.TestCase):
     def folder(self):
         return os.path.join(self.tmp, "run")
 
-    def diff(self, fn, *sides):
-        ref = parity.run(fn, (self.a,), self.folder())
+    def stage(self):
+        return os.path.join(self.tmp, "build", "bin", "rex-crew")
+
+    def diff(self, fn, *sides, stage=True):
+        stage = self.stage() if stage else None
+        ref = parity.run(fn, (self.a,), self.folder(), stage)
         self.assertIsNone(ref["error"])
-        return parity.compare(ref, parity.run(fn, sides, self.folder()))
+        return parity.compare(ref, parity.run(fn, sides, self.folder(), stage))
 
     def test_an_unchanged_copy_matches(self):
         # Its path differs: normalization turns both into {bin}.
         for fn in (parity.init_and_config, parity.mail_report_and_log,
-                   parity.status_and_statusline):
+                   parity.status_and_statusline, parity.send_through_the_fake):
             with self.subTest(scenario=fn.__name__):
                 self.assertEqual(self.diff(fn, self.copy), [])
                 self.assertEqual(self.diff(fn, self.copy, self.a), [])
+
+    def test_without_the_shared_path_a_cut_path_differs(self):
+        # `log` cuts long lines with "…", in the middle of the build's path,
+        # where {bin} can't be written: hence each side's build at one path.
+        found = self.diff(parity.send_through_the_fake, self.copy, stage=False)
+        self.assertTrue(any("(log): stdout differs" in p for p in found), found)
+
+    def test_place_copies_a_native_binary_beside_the_build(self):
+        native = os.path.join(self.tmp, "native-side", "libexec", "rex-crew-native")
+        side = build_copy(os.path.join(self.tmp, "native-side"), "bin")
+        os.makedirs(os.path.dirname(native))
+        with open(native, "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(native, 0o755)
+        stage = os.path.join(self.tmp, "placed", "bin", "rex-crew")
+        side.place(stage)
+        there = os.path.join(self.tmp, "placed", "libexec", "rex-crew-native")
+        self.assertTrue(os.access(stage, os.X_OK) and os.access(there, os.X_OK))
+        self.copy.place(stage)  # a side without one: none is left behind
+        self.assertFalse(os.path.exists(there))
+
+    def test_place_copies_the_rex_folder(self):
+        # package_root() is the build's ../.. outside Homebrew: rex_crew.lua
+        # and the OpenCode plugin must be found at the stage as beside the build.
+        stage = os.path.join(self.tmp, "placed-rex", "bin", "rex-crew")
+        self.a.place(stage)
+        lua = os.path.join(self.tmp, "placed-rex", "rex", "rex_crew.lua")
+        with open(lua) as f, open(os.path.join(harness.ROOT, "rex", "rex_crew.lua")) as g:
+            self.assertEqual(f.read(), g.read())
+        self.assertFalse(os.path.islink(os.path.dirname(lua)))
+        # The staged build itself finds it: rex_lua_dir() is the stage's rex/.
+        probe = ("import importlib.machinery as m, importlib.util as u, sys\n"
+                 "l = m.SourceFileLoader('rc', sys.argv[1])\n"
+                 "rc = u.module_from_spec(u.spec_from_loader('rc', l)); l.exec_module(rc)\n"
+                 "print(rc.rex_lua_dir())\n")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("REX_")}
+        found = subprocess.run([sys.executable, "-c", probe, stage], capture_output=True,
+                               text=True, env=env, check=True).stdout.strip()
+        self.assertEqual(os.path.realpath(found), os.path.dirname(lua))
+        self.copy.place(stage)  # a copy without rex/: none is left behind
+        self.assertFalse(os.path.exists(os.path.dirname(lua)))
 
     def test_formatting_is_told_from_data(self):
         found = self.diff(parity.init_and_config, self.indent)

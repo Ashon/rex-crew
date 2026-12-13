@@ -565,6 +565,12 @@ implementation**. Today 137 test lines go through `cli()` or `main()`; the rest 
    optional `nargs="*"` argument required, 3.12 doesn't), so the native build can match only
    one wording. Help output (`-h`, exit 0) is compared by its usage line and command list
    only, or not at all: Python 3.10 renamed "optional arguments:" to "options:".
+7. Before each command, its side's build is copied to one path both sides share
+   (`build/bin/rex-crew` in the run's temp folder, with the build's `../rex` and
+   `../libexec/rex-crew-native` copied along, since `package_root()` looks there). Every path a build prints is then the same bytes on both sides,
+   also where output cuts it short (`log` ends long lines in "…" mid-path), which no
+   rewriting after the fact can repair. The contention check runs both sides at once, so it
+   keeps their own paths.
 
 CI runs the CLI suite against both implementations and the parity runner on macOS (section 7).
 `tests/run.py` runs the suite in parallel (one process per test class).

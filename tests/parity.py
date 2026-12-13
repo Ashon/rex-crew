@@ -2,9 +2,13 @@
 """The parity runner: the same scenarios against two builds of rex-crew,
 compared byte for byte (docs/design/rust-port.md, section 5.3).
 
-Each scenario runs once per build, in turn, in the same temp folder (so no
-paths need rewriting but the builds' own), under the virtual clock and the
-seeded ids. Compared per run:
+Each scenario runs once per build, in turn, in the same temp folder, under
+the virtual clock and the seeded ids. Before each command its side's build is
+copied to one path shared by both sides (STAGE: build/bin/rex-crew, with the
+build's ../rex and ../libexec/rex-crew-native copied along), so every path a
+build prints is the same bytes on both sides, also where output cuts it
+short; what remains of a side's own paths is written {bin}/{python}.
+Compared per run:
   - every command's exit code, stdout and stderr (a usage error, exit 2, by
     its usage lines and its first words only: argparse words the rest
     differently in each Python; see harness.usage_error_key());
@@ -69,6 +73,31 @@ class Side(object):
     def __repr__(self):
         return "%s (%s)" % (self.name, self.spec)
 
+    def place(self, path):
+        """Copy this build to path, with what its package has beside it:
+        ../libexec/rex-crew-native and the ../rex folder (package_root() finds
+        rex_crew.lua and the OpenCode plugin there). Each goes by rename,
+        files keep their mode, and one this side lacks is removed."""
+        here, there = os.path.dirname(self.build), os.path.dirname(path)
+        rex_src = os.path.join(here, os.pardir, "rex")
+        rex_dst = os.path.normpath(os.path.join(there, os.pardir, "rex"))
+        if os.path.isdir(rex_dst):
+            shutil.rmtree(rex_dst)
+        if os.path.isdir(rex_src):
+            shutil.copytree(rex_src, rex_dst + ".tmp")
+            os.replace(rex_dst + ".tmp", rex_dst)
+        native = os.path.join(here, os.pardir, "libexec", "rex-crew-native")
+        native_dst = os.path.join(there, os.pardir, "libexec", "rex-crew-native")
+        for src, dst in ((self.build, path), (native, native_dst)):
+            if not os.path.exists(src):
+                if os.path.exists(dst):
+                    os.remove(dst)
+                continue
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            tmp = dst + ".tmp"
+            shutil.copy2(src, tmp)
+            os.replace(tmp, dst)
+
     def own_paths(self):
         """Strings that name this side itself, to be written as {bin} and
         {python} before comparing."""
@@ -91,6 +120,8 @@ class ParityCase(CliCase):
 
     sides = ()
     folder = None
+    stage = None    # the shared path each command's build is copied to (Side.place)
+    placed = None   # the side whose build is there now
 
     def make_base(self):
         os.makedirs(self.folder)
@@ -106,7 +137,13 @@ class ParityCase(CliCase):
         return self.sides[len(self.steps) % len(self.sides)]
 
     def use(self, side):
-        os.environ["REX_CREW_TEST_BIN"] = side.build
+        build = side.build
+        if self.stage:
+            if self.placed is not side:
+                side.place(self.stage)
+                self.placed = side
+            build = self.stage
+        os.environ["REX_CREW_TEST_BIN"] = build
         self.mode = "python" if side.python else "command"
         self.interpreter = side.python
 
@@ -127,6 +164,8 @@ class ParityCase(CliCase):
         if not path or not os.path.exists(path):
             return []
         builds = {os.path.realpath(s.build) for s in self.sides}
+        if self.stage:
+            builds.add(os.path.realpath(self.stage))
         out = []
         with open(path) as f:
             for line in f:
@@ -173,11 +212,11 @@ def calls(path):
         return [json.loads(line) for line in f if line.strip()]
 
 
-def run(scenario, sides, folder):
-    """Run scenario with these sides; what it left, sides' own paths written
-    as {bin}/{python}."""
+def run(scenario, sides, folder, stage=None):
+    """Run scenario with these sides (each command's build copied to stage,
+    when given); what it left, sides' own paths written as {bin}/{python}."""
     case = ParityCase("run")
-    case.sides, case.folder = sides, folder
+    case.sides, case.folder, case.stage = sides, folder, stage
     case.run = lambda: None
     saved = os.environ.get("REX_CREW_TEST_BIN")
     result = unittest.TestResult()
@@ -201,13 +240,15 @@ def run(scenario, sides, folder):
         else:
             os.environ["REX_CREW_TEST_BIN"] = saved
     del result
-    return normalize(got, sides)
+    return normalize(got, sides, stage)
 
 
-def normalize(got, sides):
+def normalize(got, sides, stage=None):
     pairs = []
     for s in sides:
         pairs += s.own_paths()
+    if stage:
+        pairs += [(os.path.realpath(stage), "{bin}"), (stage, "{bin}")]
     pairs.sort(key=lambda pair: -len(pair[0]))
 
     def text(t):
@@ -518,11 +559,12 @@ def main(argv=None):
         print("parity: no scenario matches %s" % " ".join(args.k), file=sys.stderr)
         return 1
     folder = os.path.join(os.path.realpath(tempfile.mkdtemp(prefix="rex-crew-parity-")), "t")
+    stage = os.path.join(os.path.dirname(folder), "build", "bin", "rex-crew")
     failed = 0
     print("A: %s\nB: %s" % (a.spec, b.spec))
     try:
         for fn in chosen:
-            ref = run(fn, (a,), folder)
+            ref = run(fn, (a,), folder, stage)
             runs = [("B", (b,))]
             if not args.no_mixed:
                 runs += [("A,B", (a, b)), ("B,A", (b, a))]
@@ -530,7 +572,7 @@ def main(argv=None):
             if ref["error"]:
                 problems.append("A: %s" % ref["error"])
             for label, sides in runs:
-                got = run(fn, sides, folder)
+                got = run(fn, sides, folder, stage)
                 problems += ["[%s] %s" % (label, p) for p in compare(ref, got)]
             steps = len(ref["steps"])
             if problems:
