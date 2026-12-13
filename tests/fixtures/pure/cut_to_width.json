@@ -97,6 +97,62 @@
     3
    ],
    "want": "éé…"
+  },
+  {
+   "name": "emoji with VS16 doesn't fit at 2",
+   "args": [
+    "a⚠️b",
+    2
+   ],
+   "want": "a…"
+  },
+  {
+   "name": "emoji with VS16 doesn't fit at 3",
+   "args": [
+    "a⚠️b",
+    3
+   ],
+   "want": "a…"
+  },
+  {
+   "name": "emoji with VS16 fits at 4",
+   "args": [
+    "a⚠️bc",
+    4
+   ],
+   "want": "a⚠️…"
+  },
+  {
+   "name": "uncut with VS16",
+   "args": [
+    "a⚠️b",
+    4
+   ],
+   "want": "a⚠️b"
+  },
+  {
+   "name": "Hangul jamo stay together",
+   "args": [
+    "가가가",
+    5
+   ],
+   "want": "가가…"
+  },
+  {
+   "name": "a mark stays with its letter at the edge",
+   "args": [
+    "aébc",
+    3
+   ],
+   "want": "aé…"
+  },
+  {
+   "name": "ZWJ joins the cluster before it",
+   "args": [
+    "👨‍👩x",
+    3
+   ],
+   "want": "👨‍…"
   }
  ]
 }

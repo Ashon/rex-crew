@@ -284,7 +284,16 @@ These are where a port can go wrong quietly. Each gets golden tests before it is
    - It checks the result with `rex config check`, then reloads and verifies the keymap.
 8. **Text width:**
    - Status line fitting counts East Asian Wide/Fullwidth as 2 columns
-     (`unicodedata.east_asian_width`).
+     (`unicodedata.east_asian_width`), and as 0 combining marks (Mn, Me), format characters
+     (Cf, except the soft hyphen U+00AD) and Hangul medial vowels and final consonants
+     (U+1160–11FF, U+D7B0–D7FF). U+FE0F after any 1-column character makes it 2 (⚠️); terminals
+     draw 2 only for characters with an emoji presentation, so "a" + U+FE0F is an over-count,
+     which only shortens the line. A cut never separates a character from the zero-width ones
+     after it. (Phase 0c, `char_width`/`width_clusters`.)
+   - The native side implements these rules by hand rather than taking the `unicode-width`
+     crate's answers, which differ on ZWJ emoji sequences: Python counts each emoji of 👨‍👩‍👧
+     (6 columns), the crate's 0.2 says 2 and terminals disagree. The pure fixtures
+     `text_width.json` and `cut_to_width.json` pin the rules, ZWJ sequences included.
    - Python 3.9 (Unicode 13) and 3.15 (Unicode 16) already disagree on newer characters.
 9. **Formats owned by others that rex-crew reads:**
    - Codex rollout files (`CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl`), to find a member's

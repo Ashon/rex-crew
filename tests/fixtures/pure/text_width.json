@@ -1,6 +1,6 @@
 {
  "function": "text_width",
- "about": "Terminal columns: East Asian Wide (W) and Fullwidth (F) characters take two, combining marks (Mn, Me) none, everything else one (ambiguous ones included).",
+ "about": "Terminal columns: East Asian Wide (W) and Fullwidth (F) characters take two; combining marks (Mn, Me), format characters (Cf, except the soft hyphen) and Hangul medial vowels/final consonants (U+1160-11FF, U+D7B0-D7FF) none; U+FE0F after a one-column character makes it two; everything else one (ambiguous ones included). A ZWJ emoji sequence counts each emoji: a documented difference from the unicode-width crate (rust-port.md).",
  "cases": [
   {
    "name": "ascii",
@@ -113,6 +113,111 @@
     "́"
    ],
    "want": 0
+  },
+  {
+   "name": "ZWJ alone",
+   "args": [
+    "‍"
+   ],
+   "want": 0
+  },
+  {
+   "name": "ZWSP alone",
+   "args": [
+    "​"
+   ],
+   "want": 0
+  },
+  {
+   "name": "ZWSP between letters",
+   "args": [
+    "a​b"
+   ],
+   "want": 2
+  },
+  {
+   "name": "soft hyphen alone",
+   "args": [
+    "­"
+   ],
+   "want": 1
+  },
+  {
+   "name": "Hangul jamo L+V",
+   "args": [
+    "가"
+   ],
+   "want": 2
+  },
+  {
+   "name": "Hangul jamo L+V+T",
+   "args": [
+    "각"
+   ],
+   "want": 2
+  },
+  {
+   "name": "extended jamo V",
+   "args": [
+    "ᄀힰ"
+   ],
+   "want": 2
+  },
+  {
+   "name": "warning sign with VS16",
+   "args": [
+    "⚠️"
+   ],
+   "want": 2
+  },
+  {
+   "name": "heart with VS16",
+   "args": [
+    "❤️"
+   ],
+   "want": 2
+  },
+  {
+   "name": "warning sign alone",
+   "args": [
+    "⚠"
+   ],
+   "want": 1
+  },
+  {
+   "name": "VS16 after a wide emoji",
+   "args": [
+    "✅️"
+   ],
+   "want": 2
+  },
+  {
+   "name": "VS16 alone",
+   "args": [
+    "️"
+   ],
+   "want": 0
+  },
+  {
+   "name": "VS15 after a wide emoji",
+   "args": [
+    "✅︎"
+   ],
+   "want": 2
+  },
+  {
+   "name": "ZWJ family (a documented difference)",
+   "args": [
+    "👨‍👩‍👧"
+   ],
+   "want": 6
+  },
+  {
+   "name": "status message with emoji",
+   "args": [
+    "⚠️ blocked ✅"
+   ],
+   "want": 13
   }
  ]
 }

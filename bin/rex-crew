@@ -3042,28 +3042,53 @@ def statusline_variants(project, name, snap):
 
 
 def char_width(ch):
-    """Terminal columns one character takes: none for a combining mark, two
-    for an East Asian wide or fullwidth character, else one."""
-    if unicodedata.combining(ch) or unicodedata.category(ch) in ("Mn", "Me"):
+    """Terminal columns one character takes on its own: none for a combining
+    mark (Mn, Me), a format character (Cf: ZWJ, ZWSP, U+FE0F; the soft
+    hyphen excepted) or a Hangul medial vowel or final consonant (it joins
+    the syllable before it); two for an East Asian wide or fullwidth
+    character; else one. width_clusters() adds what depends on neighbours."""
+    if ch == "\u00ad":
+        return 1
+    if unicodedata.category(ch) in ("Mn", "Me", "Cf") or unicodedata.combining(ch):
+        return 0
+    if "\u1160" <= ch <= "\u11ff" or "\ud7b0" <= ch <= "\ud7ff":
         return 0
     return 2 if unicodedata.east_asian_width(ch) in "WF" else 1
 
 
+def width_clusters(text):
+    """text as [cluster, columns] pairs: each character that takes a column,
+    with the zero-width ones after it, which a cut never separates from it.
+    U+FE0F (emoji presentation) after a narrow character makes it two
+    columns, as terminals draw it: ⚠️ is 2. A ZWJ emoji sequence counts each
+    emoji (👨‍👩‍👧 is 6); terminals differ there (rust-port.md 5.1, item 8)."""
+    out = []
+    for ch in text:
+        w = char_width(ch)
+        if w or not out:
+            out.append([ch, w])
+            continue
+        out[-1][0] += ch
+        if ch == "\ufe0f" and out[-1][1] == 1:
+            out[-1][1] = 2
+    return out
+
+
 def text_width(text):
-    """Terminal columns text takes (see char_width)."""
-    return sum(char_width(ch) for ch in text)
+    """Terminal columns text takes (see width_clusters)."""
+    return sum(w for _, w in width_clusters(text))
 
 
 def cut_to_width(text, limit):
-    """text cut to at most limit columns, ending in … when it was cut."""
+    """text cut to at most limit columns, ending in … when it was cut. A
+    character keeps its marks and variation selector."""
     if text_width(text) <= limit:
         return text
     out, used = [], 1  # room for the …
-    for ch in text:
-        w = text_width(ch)
+    for cluster, w in width_clusters(text):
         if used + w > limit:
             break
-        out.append(ch)
+        out.append(cluster)
         used += w
     return "".join(out) + "…"
 
