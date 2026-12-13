@@ -16,7 +16,7 @@ set -eu
 ROOT=$(cd "$(dirname "$0")" && pwd -P)
 BIN_DIR=${REX_CREW_BIN_DIR:-$HOME/.local/bin}
 AGENTS_SKILLS=$HOME/.agents/skills
-SKILLS="crew-setup crew-lead"
+SKILLS="crew-setup crew-lead crew-recrew"
 
 FAILED=""
 
@@ -102,7 +102,7 @@ install_claude() {
         say "claude: marketplace rex-crew moved from $old_mp to $ROOT"
     fi
     if claude plugin install rex-crew@rex-crew; then
-        say "claude: plugin rex-crew@rex-crew (skills /rex-crew:crew-setup, /rex-crew:crew-lead)"
+        say "claude: plugin rex-crew@rex-crew (skills /rex-crew:crew-setup, /rex-crew:crew-lead, /rex-crew:crew-recrew)"
     else
         fail "claude: \`claude plugin install rex-crew@rex-crew\` failed (see above); continuing"
     fi

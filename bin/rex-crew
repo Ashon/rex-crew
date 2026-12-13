@@ -13,6 +13,7 @@ Only the Python standard library is used, and Python 3.8+ is enough.
 
 import argparse
 import contextlib
+import copy
 import datetime
 import fcntl
 import glob
@@ -1065,8 +1066,110 @@ def setting_args(project, member, preset):
     return out
 
 
+def tilde(path):
+    home = os.path.expanduser("~")
+    return "~" + path[len(home):] if path == home or path.startswith(home + os.sep) else path
+
+
+def agent_family(project, member):
+    """Which agent program a member runs (claude, codex, opencode), for reading
+    its own settings; None for anything else."""
+    preset = known_preset(project, member["agent"]) or {}
+    start = preset.get("start") or []
+    for name in [member["agent"], os.path.basename(start[0]) if start else ""]:
+        for family in ("claude", "codex", "opencode"):
+            if name == family or name.startswith(family + "-"):
+                return family
+    return None
+
+
+def read_settings_file(path):
+    try:
+        data = read_json(path, None)
+    except (CrewError, ValueError):  # not JSON, or not UTF-8: no setting from it
+        return None
+    return data if isinstance(data, dict) else None
+
+
+CODEX_TOP_KEY_RE = r'^\s*%s\s*=\s*"([^"]*)"\s*(?:#.*)?$'
+
+
+def codex_top_setting(path, key):
+    """A top-level string key of Codex's config.toml (before any [table])."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except (OSError, ValueError):
+        return None
+    for line in text.splitlines():
+        if line.strip().startswith("["):
+            break
+        m = re.match(CODEX_TOP_KEY_RE % re.escape(key), line)
+        if m and m.group(1):
+            return m.group(1)
+    return None
+
+
+def agent_own_default(project, member, key):
+    """(value, where) the agent itself falls back to when rex-crew passes no
+    effort or model: Claude Code's settings files (the member's folder's
+    .claude/settings.local.json, then .claude/settings.json, then the user's),
+    Codex's config.toml, OpenCode's config. (None, None) when none sets it."""
+    family = agent_family(project, member)
+    if family == "claude":
+        field = {"effort": "effortLevel", "model": "model"}[key]
+        cwd = project.member_cwd(member)
+        user_dir = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+        for path in (os.path.join(cwd, ".claude", "settings.local.json"),
+                     os.path.join(cwd, ".claude", "settings.json"),
+                     os.path.join(user_dir, "settings.json")):
+            value = (read_settings_file(path) or {}).get(field)
+            if isinstance(value, str) and value:
+                return value, tilde(path)
+    elif family == "codex":
+        field = {"effort": "model_reasoning_effort", "model": "model"}[key]
+        path = os.path.join(os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex"),
+                            "config.toml")
+        value = codex_top_setting(path, field)
+        if value:
+            return value, tilde(path)
+    elif family == "opencode" and key == "model":
+        xdg = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+        for name in ("opencode.json", "config.json"):
+            path = os.path.join(xdg, "opencode", name)
+            value = (read_settings_file(path) or {}).get("model")
+            if isinstance(value, str) and value:
+                return value, tilde(path)
+    return None, None
+
+
+def effective_setting(project, member, key):
+    """(value, source, where) of what a member's agent runs with: source is
+    "member" (or "leader"), "defaults", "user default" (where = the agent's
+    own settings file) or "agent default" (value None: the agent's built-in)."""
+    value, source = member_setting(project, member, key)
+    if value:
+        if source == "own":
+            return value, "leader" if member["name"] == "leader" else "member", None
+        return value, "defaults", None
+    value, where = agent_own_default(project, member, key)
+    if value:
+        return value, "user default", where
+    return None, "agent default", None
+
+
+def setting_text(value, source, where):
+    if not value:
+        return "-"
+    if source == "user default":
+        return "%s (from %s)" % (value, where)
+    return "%s (%s)" % (value, source)
+
+
 def settings_summary(project):
-    """Lines with each pane's effective effort and model."""
+    """Lines with each pane's effective effort and model, and where each comes
+    from, the agent's own settings included (an effort nobody set in the crew
+    may be xhigh from ~/.claude/settings.json)."""
     lines = []
     for member in [project.leader_cfg()] + project.members():
         # An agent nobody defined must not stop `config` or `set` from showing
@@ -1076,7 +1179,8 @@ def settings_summary(project):
         for key in SETTINGS:
             value, source = member_setting(project, member, key)
             if not value:
-                parts.append("%s -" % key)
+                own, where = agent_own_default(project, member, key)
+                parts.append("%s %s (from %s)" % (key, own, where) if own else "%s -" % key)
                 continue
             text = "%s %s" % (key, value)
             if source == "crew default":
@@ -1351,6 +1455,8 @@ def agent_argv(project, member, slot, fresh=False):
     argv = None
     # "Resume the latest session" is only for a member that ran before and whose
     # session ID wasn't learned; a new member starts a new session.
+    if slot.get("agent") and slot["agent"] != member["agent"]:
+        fresh = True  # the session there is another agent's (a re-crew changed it)
     if not fresh and (slot.get("session") or
                       (preset.get("resume_last") and slot.get("started_at"))):
         argv = resume_argv(project, member, slot.get("session"))
@@ -1669,15 +1775,27 @@ def process_outbox(rex, project, world):
         entry = {"id": msg.get("id") or secrets.token_hex(4), "at": msg.get("at") or now_iso(),
                  "from": sender, "to": target, "via": "outbox"}
         problem = None
+        removed = project.state.get("recrew_removed") or {}
+        known = sender == "leader" or project.member(sender or "") is not None
         if not text:
             problem = "empty or unreadable message"
-        elif sender != "leader" and not project.member(sender or ""):
-            problem = "unknown sender %r" % sender
+        elif not known and not (sender in removed and target == "leader"):
+            problem = ("%s left the crew (re-crew); only its reports to the leader are taken"
+                       % sender if sender in removed else "unknown sender %r" % sender)
         elif target == "leader":
-            mail_message(project, sender, text, sent_at=msg.get("at"), via="outbox",
+            # A member a re-crew removed may still be finishing: its report is
+            # signed as such.
+            mail_message(project, sender if known else "%s (removed)" % sender, text,
+                         sent_at=msg.get("at"), via="outbox",
                          src="outbox:%s" % (msg.get("id") or os.path.basename(path)))
             os.remove(path)
             delivered += 1
+            continue
+        elif target_agent(project, target or "") is None and target in removed:
+            entry.update({"text": text, "status": "orphaned",
+                          "reason": "%s left the crew (re-crew); not delivered" % target})
+            log_message(project, entry)
+            os.remove(path)
             continue
         elif target_agent(project, target or "") is None:
             problem = "unknown recipient %r" % target
@@ -2415,16 +2533,26 @@ def cmd_relay(args):
             last_tick = now
             try:
                 project = reload_project(project)
+                tell = []
                 with project.lock():
                     world = World(rex)
                     migrate_log_to_mail(project)  # older reports first, then the outbox
                     process_outbox(rex, project, world)
                     flush_pending(rex, project, world)
                     notify_leader(rex, project, world)
+                    if project.state.get("recrew_pending"):
+                        done, _, tell = apply_recrew_pending(rex, project, world)
+                        for d in done:
+                            say("re-crew: %s %s" % ("restarted" if d["action"] == "restart"
+                                                    else "closed", d["name"]))
+                        if done:
+                            project.save_state()
                     if now - last_sync >= 10:
                         last_sync = now
                         if sync_sessions(rex, project, world):
                             project.save_state()
+                for name, text in tell:  # outside the lock: delivery takes it
+                    send_message(project, "leader", [name], text)
                 where = project_window(project, world)
                 if where:
                     try:
@@ -3940,6 +4068,13 @@ def member_rows(rex, project, world):
                "running": False, "state": None, "msg": None, "session": slot.get("session"),
                "state_reported": None,
                "pending": sum(1 for e in pending if e["to"] == m["name"])}
+        for key in SETTINGS:
+            value, source, where = effective_setting(project, m, key)
+            row[key] = {"value": value, "source": source}
+            if where:
+                row[key]["from"] = where
+        if m["name"] in (project.state.get("recrew_pending") or {}):
+            row["recrew_pending"] = project.state["recrew_pending"][m["name"]].get("action")
         if world.alive(block):
             proc = world.proc(block)
             plain = project.preset(m["agent"]).get("start") is None
@@ -3975,6 +4110,18 @@ def collect_status(rex, project):
             "members": rows}
 
 
+SOURCE_TAGS = {"member": "", "leader": "", "defaults": "defaults", "user default": "user"}
+
+
+def setting_cell(setting):
+    """An effort or model for the status table: the value, and where it comes
+    from unless the member set it itself."""
+    if not setting.get("value"):
+        return "-"
+    tag = SOURCE_TAGS.get(setting.get("source"), "")
+    return "%s (%s)" % (setting["value"], tag) if tag else setting["value"]
+
+
 def cmd_status(args):
     rex = Rex()
     project = resolve_project(args.project)
@@ -3991,7 +4138,8 @@ def cmd_status(args):
         "  outbox %d waiting" % status["outbox"] if status["outbox"] else ""))
     if status.get("mail"):
         print("leader mail: %d unread (`%s mail next`)" % (status["mail"], project.cli()))
-    print("%-12s %-9s %-8s %-9s %s" % ("NAME", "AGENT", "PANE", "STATE", "DETAIL"))
+    print("%-12s %-9s %-8s %-9s %-16s %-14s %s" % ("NAME", "AGENT", "PANE", "STATE", "EFFORT",
+                                                  "MODEL", "DETAIL"))
     for r in status["members"]:
         state = row_state(r)
         detail = r["msg"] or r["role"] or ""
@@ -3999,8 +4147,17 @@ def cmd_status(args):
             detail = "[agent reports no state] %s" % detail
         if r["pending"]:
             detail = "[%d pending] %s" % (r["pending"], detail)
-        print("%-12s %-9s %-8s %-9s %s" % (r["name"], r["agent"], r["pane"], state,
-                                          short(detail, 70)))
+        if r.get("recrew_pending"):
+            detail = "[%s pending: re-crew] %s" % (r["recrew_pending"], detail)
+        print("%-12s %-9s %-8s %-9s %-16s %-14s %s" % (
+            r["name"], r["agent"], r["pane"], state, setting_cell(r["effort"]),
+            setting_cell(r["model"]), short(detail, 60)))
+    sources = {r[k].get("from") for r in status["members"] for k in SETTINGS
+               if r[k]["source"] == "user default"}
+    if sources:
+        print("(user) = the agent's own default, from %s; set one with `%s set effort LEVEL "
+              "[--for NAME]` or `%s recrew`" % (", ".join(sorted(sources)), project.cli(),
+                                                project.cli()))
     if problem:
         print("warning: " + problem)
 
@@ -4113,6 +4270,618 @@ def restart_member(rex, project, world, member, fresh=False):
     return launch(rex, project, member, slot, fresh=fresh)
 
 
+# ---------------------------------------------------------------------------
+# Re-crew: re-plan the crew from a declarative plan
+#
+# `rex-crew recrew --plan FILE` takes the crew as it should be: every member
+# with its agent, role, effort, model and cwd, plus the crew defaults and the
+# leader's effort and model. Members the plan leaves out are removed; a key the
+# plan leaves out of a member keeps its value, and null clears it. crew.json is
+# written in one step, unknown keys kept. Then the running crew is brought in
+# line, never interrupting anyone: a member whose start command changed (agent,
+# effort, model, cwd, args) restarts only when idle or done, and otherwise is
+# left as "restart pending" until `recrew --apply-pending` or the relay finds
+# it idle. A new session when the agent or folder changed, else the old one
+# resumed. A member whose role alone changed is told in one message (its brief
+# reads the role from crew.json). New members open as `up` opens them. A
+# removed member's pane closes only with --close, and only when idle; messages
+# still queued for it are kept in the log as "orphaned" and reported.
+
+PLAN_MEMBER_KEYS = ("agent", "role", "effort", "model", "cwd", "args")
+PLAN_SECTION_KEYS = {"defaults": SETTINGS, "leader": SETTINGS}
+READY_STATES = ("idle", "done", "shell", "missing")
+RECREW_REMOVED_KEEP = 7 * 86400  # seconds a removed member's reports are still taken
+COSTLY_EFFORTS = ("xhigh", "max", "ultra")
+
+
+def read_plan(path):
+    try:
+        text = sys.stdin.read() if path == "-" else open(path).read()
+    except OSError as e:
+        raise CrewError("can't read the plan %s: %s" % (path, e))
+    try:
+        plan = json.loads(text)
+    except ValueError as e:
+        raise CrewError("the plan is not valid JSON: %s" % e)
+    if not isinstance(plan, dict) or not isinstance(plan.get("crew"), list):
+        raise CrewError("the plan is a JSON object with \"crew\": a list of members "
+                        "({\"name\", \"agent\", \"role\", \"effort\", \"model\", \"cwd\"})")
+    return plan
+
+
+def plan_config(project, plan):
+    """(the crew.json the plan asks for, notes). A copy of the current one with
+    the plan's changes; keys the plan doesn't know are kept. Raises CrewError
+    for a bad plan, before anything changes."""
+    cfg = copy.deepcopy(project.config)
+    old = {m["name"]: m for m in cfg.get("crew") or []}
+    crew, seen = [], set()
+    for spec in plan["crew"]:
+        name = spec.get("name") if isinstance(spec, dict) else None
+        if not name or not NAME_RE.match(name) or name in RESERVED_NAMES:
+            raise CrewError("plan: bad member name %r (a-z, 0-9, - and _; not %s)"
+                            % (name, ", ".join(sorted(RESERVED_NAMES))))
+        if name in seen:
+            raise CrewError("plan: %s appears twice" % name)
+        seen.add(name)
+        unknown = sorted(set(spec) - set(PLAN_MEMBER_KEYS) - {"name"})
+        if unknown:
+            raise CrewError("plan: %s has unknown key(s) %s (it takes %s)"
+                            % (name, ", ".join(unknown), ", ".join(PLAN_MEMBER_KEYS)))
+        member = copy.deepcopy(old.get(name) or {"name": name, "agent": "claude", "role": ""})
+        for key in PLAN_MEMBER_KEYS:
+            if key not in spec:
+                continue
+            value = spec[key]
+            if key == "role":
+                member["role"] = value or ""
+            elif value is None or value == "" or value == []:
+                member.pop(key, None)
+            elif key == "args" and not (isinstance(value, list)
+                                        and all(isinstance(a, str) for a in value)):
+                raise CrewError("plan: %s's args must be a list of strings" % name)
+            elif key != "args" and not isinstance(value, str):
+                raise CrewError("plan: %s's %s must be a string" % (name, key))
+            else:
+                member[key] = value
+        member.setdefault("agent", "claude")
+        crew.append(member)
+    cfg["crew"] = crew
+    for section, keys in PLAN_SECTION_KEYS.items():
+        if section not in plan:
+            continue
+        given = plan[section]
+        if not isinstance(given, dict):
+            raise CrewError("plan: %r must be an object" % section)
+        unknown = sorted(set(given) - set(keys))
+        if unknown:
+            raise CrewError("plan: %s takes %s, not %s" % (section, ", ".join(keys),
+                                                            ", ".join(unknown)))
+        target = cfg.setdefault(section, {})
+        for key, value in given.items():
+            if value is None or value == "" or value == {}:
+                target.pop(key, None)
+            else:
+                target[key] = value
+        if section == "defaults" and not target:
+            cfg.pop("defaults", None)
+    validate_config(cfg, project.config_path)
+    new = project_with_config(project, cfg)
+    notes = []
+    for m in [new.leader_cfg()] + new.members():
+        new.preset(m["agent"])  # an agent nobody defined
+        for key in SETTINGS:
+            if m.get(key):
+                note = check_setting(new, m["agent"], key, m[key])  # raises for a bad level
+                if note:
+                    notes.append("%s: %s" % (m["name"], note))
+        effort = member_setting(new, m, "effort")[0]
+        if effort in COSTLY_EFFORTS:
+            notes.append("%s runs at effort %s, the costliest; keep it only if asked"
+                         % (m["name"], effort))
+    effort = (cfg.get("defaults") or {}).get("effort")
+    for m in new.members():
+        if not m.get("effort") and effort:
+            levels = (known_preset(new, m["agent"]) or {}).get("efforts")
+            if levels and effort not in levels:
+                notes.append("%s: %s doesn't take the default effort %r; it starts without it"
+                             % (m["name"], m["agent"], effort))
+    return cfg, notes
+
+
+def project_with_config(project, cfg):
+    other = copy.copy(project)
+    other.config = cfg
+    return other
+
+
+def launch_view(project, member):
+    """What a member's start command depends on, with the crew's defaults
+    applied: a change in any of it needs a restart."""
+    if project.preset(member["agent"]).get("start") is None:
+        # A plain shell pane: no agent to pass an effort, model or args to.
+        return {"agent": member["agent"], "effort": None, "model": None,
+                "cwd": project.member_cwd(member), "args": []}
+    return {"agent": member["agent"],
+            "effort": member_setting(project, member, "effort")[0],
+            "model": member_setting(project, member, "model")[0],
+            "cwd": project.member_cwd(member),
+            "args": list(member.get("args") or [])}
+
+
+def shown_setting(project, member, key, value):
+    """A setting for the diff: the value, or what the agent runs with instead
+    when the crew sets none ("xhigh (from ~/.claude/settings.json)")."""
+    if value or key not in SETTINGS:
+        return value
+    found = effective_setting(project, member, key)
+    return setting_text(*found) if found[0] else None
+
+
+def recrew_diff(project, cfg):
+    """How the plan's crew.json (cfg) differs from the current one."""
+    new = project_with_config(project, cfg)
+    old_members = {m["name"]: m for m in project.members()}
+    new_members = {m["name"]: m for m in new.members()}
+    diff = {"added": [], "removed": [], "changed": [], "role": [], "same": [], "leader": {}}
+    for name, m in new_members.items():
+        if name not in old_members:
+            diff["added"].append({"name": name, "agent": m["agent"], "role": m.get("role", ""),
+                                  "effort": effective_setting(new, m, "effort")[:2],
+                                  "model": effective_setting(new, m, "model")[:2]})
+            continue
+        before, after = launch_view(project, old_members[name]), launch_view(new, m)
+        fields = {k: [shown_setting(project, old_members[name], k, before[k]),
+                      shown_setting(new, m, k, after[k])]
+                  for k in before if before[k] != after[k]}
+        old_role, new_role = old_members[name].get("role") or "", m.get("role") or ""
+        entry = {"name": name}
+        if old_role != new_role:
+            entry["role"] = [old_role, new_role]
+        if fields:
+            entry["fields"] = fields
+            # Another agent's session can't be resumed, nor a session begun in
+            # another folder (Claude Code keeps them per folder).
+            entry["fresh"] = "agent" in fields or "cwd" in fields
+            entry["cd"] = after["cwd"] if "cwd" in fields else None
+            diff["changed"].append(entry)
+        elif "role" in entry:
+            diff["role"].append(entry)
+        else:
+            diff["same"].append(name)
+    diff["removed"] = [n for n in old_members if n not in new_members]
+    before, after = launch_view(project, project.leader_cfg()), launch_view(new, new.leader_cfg())
+    diff["leader"] = {k: [shown_setting(project, project.leader_cfg(), k, before[k]),
+                          shown_setting(new, new.leader_cfg(), k, after[k])]
+                      for k in ("effort", "model") if before[k] != after[k]}
+    return diff
+
+
+def recrew_state(rex, world, project, name):
+    """Whether a member can be restarted or closed now: idle, done, shell (no
+    agent runs), missing (no pane), or what it's doing (working, blocked,
+    unknown when it reports nothing)."""
+    if rex is None:
+        return "unknown"
+    slot = project.slot(name)
+    block = slot.get("block_id")
+    if not world.alive(block):
+        return "missing"
+    proc = world.proc(block)
+    if proc is None:
+        return "unknown"
+    if is_shell_process(proc):
+        return "shell"
+    member = project.member(name)
+    if member and is_plain_shell(project, name):
+        return "working"  # a plain shell pane running a command: never type into it
+    return (rex.program_state(block, slot.get("session")) or {}).get("state") or "unknown"
+
+
+def recrew_restart(rex, project, world, member, fresh=False, cd=None):
+    """Restart a member's agent with its new settings (hold project.lock()):
+    stop it, cd to its new folder if it moved, start it (a new session when
+    fresh). Returns the command typed."""
+    slot = project.slot(member["name"])
+    block = slot.get("block_id")
+    proc = world.proc(block)
+    if not fresh:
+        learn_session(rex, project, member, slot, proc)
+    if proc is not None and not is_shell_process(proc):
+        if not stop_agent(rex, block, proc):
+            raise CrewError("could not stop the agent in %s's pane" % member["name"])
+    world.forget(block)
+    if fresh:
+        slot.pop("session", None)
+        slot.pop("started_at", None)
+    if cd:
+        rex.key(block, "ctrl+e")
+        rex.key(block, "ctrl+u")
+        rex.type_text(block, "cd " + shlex.quote(cd))
+        rex.key(block, "enter")
+    return launch(rex, project, member, slot, fresh=fresh)
+
+
+def message_gist(text, width=80):
+    return short(" ".join((text or "").split()), width)
+
+
+def apply_recrew(rex, project, world, cfg, diff, close=False):
+    """Write the plan's crew.json and bring the running crew in line (hold
+    project.lock(); rex None when Rex is out of reach: only the config
+    changes). Returns what happened; "tell" lists (name, text) to send once the
+    lock is released."""
+    res = {"restarted": [], "pending": [], "opened": [], "started": [], "tell": [],
+           "closed": [], "left_open": [], "orphaned": [], "notes": []}
+    project.config = cfg
+    project.save_config()  # written whole and renamed into place
+    pend = project.state.setdefault("recrew_pending", {})
+    # Who left, so their last reports still reach the leader (see process_outbox).
+    gone = project.state.setdefault("recrew_removed", {})
+    for name in diff["removed"]:
+        gone[name] = now_iso()
+    for a in diff["added"]:
+        gone.pop(a["name"], None)
+    cutoff = time.time() - RECREW_REMOVED_KEEP
+    for name, at in list(gone.items()):
+        if (iso_time(at) or 0) < cutoff:
+            gone.pop(name)
+    if not gone:
+        project.state.pop("recrew_removed", None)
+    # Removed members.
+    entries = read_log(project)
+    held = False
+    for name in diff["removed"]:
+        for e in entries:
+            if e.get("to") == name and e.get("status") == "pending":
+                e.update({"status": "orphaned",
+                          "reason": "%s left the crew (re-crew); not delivered" % name})
+                held = True
+                res["orphaned"].append({"to": name, "id": e.get("id"), "from": e.get("from"),
+                                        "text": message_gist(e.get("text"))})
+        state = recrew_state(rex, world, project, name)
+        slot = project.state["crew"].get(name) or {}
+        block = slot.get("block_id")
+        pend.pop(name, None)
+        if state == "missing" or rex is None:
+            project.state["crew"].pop(name, None)
+            continue
+        if not close:
+            project.state["crew"].pop(name, None)
+            res["left_open"].append({"name": name, "block_id": block,
+                                     "why": "without --close the pane stays"})
+            continue
+        if state in READY_STATES:
+            err = rex.close_block(block)
+            if err:
+                res["left_open"].append({"name": name, "block_id": block, "why": err})
+            else:
+                res["closed"].append(name)
+            project.state["crew"].pop(name, None)
+        else:
+            # Kept under its name until it can close; it isn't in crew.json.
+            pend[name] = {"action": "close", "since": now_iso(), "block_id": block}
+            res["pending"].append({"name": name, "action": "close", "state": state})
+    if held:
+        rewrite_log(project, entries)
+    for ch in diff["changed"]:
+        if ch["fresh"]:
+            # Another agent's or another folder's session can't be resumed:
+            # whatever starts this member next (re-crew, `up`) starts a new one.
+            project.slot(ch["name"]).pop("session", None)
+            project.slot(ch["name"]).pop("started_at", None)
+    if rex is None:
+        for ch in diff["changed"]:
+            old = pend.get(ch["name"]) or {}
+            pend[ch["name"]] = {"action": "restart", "since": old.get("since") or now_iso(),
+                                "fresh": bool(old.get("fresh") or ch["fresh"]),
+                                "cd": ch.get("cd") or old.get("cd")}
+        res["notes"].append("Rex is out of reach: crew.json is written; changed members "
+                            "restart with `rex-crew recrew --apply-pending`, new ones open "
+                            "with `rex-crew up` or `open`")
+        res["pending"] += [{"name": ch["name"], "action": "restart", "state": "unknown"}
+                           for ch in diff["changed"]]
+        return res
+    # New members open as `up` opens them, in the project's tab.
+    added = [a["name"] for a in diff["added"]]
+    if added:
+        opened = open_new_members(rex, project, world, added)
+        if opened is None:
+            res["notes"].append("the project's tab isn't open: %s open%s with `%s up` or "
+                                "`rex-crew open %s`" % (", ".join(added),
+                                                        "s" if len(added) == 1 else "",
+                                                        project.cli(), project.name))
+        else:
+            res["opened"], res["started"], slow = opened
+            for name in slow:
+                res["notes"].append("%s's pane opened but its shell wasn't ready; `%s up` "
+                                    "starts it" % (name, project.cli()))
+    # Changed members: now if idle, else later.
+    for ch in diff["changed"]:
+        name = ch["name"]
+        old = pend.pop(name, None) or {}
+        fresh = bool(ch["fresh"] or old.get("fresh"))
+        cd = ch.get("cd") or old.get("cd")
+        if set(ch["fields"]) == {"cwd"} and is_plain_shell(project, name):
+            # Still a plain shell pane, in another folder: typing `cd` could land
+            # in a command running there. The pane opens there next time.
+            res["notes"].append("%s is a plain shell pane: nothing is typed into it; it opens "
+                                "in %s next time" % (name, tilde(cd)))
+            continue
+        state = recrew_state(rex, world, project, name)
+        if state == "missing":
+            res["notes"].append("%s has no pane; it starts with the new settings when it "
+                                "opens" % name)
+            continue
+        if state in READY_STATES:
+            try:
+                argv = recrew_restart(rex, project, world, project.member(name), fresh, cd)
+                res["restarted"].append({"name": name, "fresh": fresh,
+                                         "command": shell_join(argv) if argv else "(shell)"})
+                if "role" in ch and not fresh:
+                    tell_role(project, name, res["tell"], res["notes"])
+                continue
+            except CrewError as e:
+                state = str(e)
+        pend[name] = {"action": "restart", "since": old.get("since") or now_iso(),
+                      "fresh": fresh, "cd": cd, "role": "role" in ch or old.get("role")}
+        res["pending"].append({"name": name, "action": "restart", "state": state})
+    for ch in diff["role"]:
+        tell_role(project, ch["name"], res["tell"], res["notes"])
+    if not pend:
+        project.state.pop("recrew_pending", None)
+    return res
+
+
+def open_new_members(rex, project, world, names):
+    """Open panes for new members in the project's tab and start their agents,
+    leaving every other pane alone (unlike `up`, which starts any idle shell).
+    None when the tab isn't open; else (opened, started, not started)."""
+    where = project_window(project, world)
+    if where is None:
+        return None
+    missing = [project.member(n) for n in names
+               if not world.alive(project.slot(n).get("block_id"))]
+    add_crew_panes(rex, project, world, where[0], where[1], missing)
+    label_panes(rex, project, world)
+    started, waiting = [], list(missing)
+    deadline = time.time() + 10
+    while waiting:
+        for m in list(waiting):
+            slot = project.slot(m["name"])
+            world.forget(slot["block_id"])
+            proc = world.proc(slot["block_id"])
+            if proc is not None and is_shell_process(proc):
+                if launch(rex, project, m, slot):
+                    started.append(m["name"])
+                world.forget(slot["block_id"])
+                waiting.remove(m)
+        if not waiting or time.time() >= deadline:
+            break
+        time.sleep(0.5)
+    if any(project.member(n)["agent"] == "claude" for n in started):
+        install_project_statusline(project)
+    return [m["name"] for m in missing], started, [m["name"] for m in waiting]
+
+
+def tell_role(project, name, tell, notes):
+    """Queue the role message for a member, unless it is a plain shell pane:
+    what is typed there runs as a command."""
+    if is_plain_shell(project, name):
+        notes.append("%s is a plain shell pane: its new role is in crew.json; no message, "
+                     "which the shell would run" % name)
+        return
+    tell.append((name, role_message(project, name)))
+
+
+def role_message(project, name):
+    member = project.member(name) or {}
+    return ("Your role in the crew changed. It is now: %s\nYour brief (`%s brief %s`) has "
+            "it; carry on with it in mind." % (member.get("role") or "(none set)",
+                                               project.cli(), name))
+
+
+def apply_recrew_pending(rex, project, world):
+    """Restart (or close) the members a re-crew left for later, those now idle.
+    Hold project.lock(). Returns (done, still pending, messages to send). The
+    state is saved after each member, and one member's failure stays its own:
+    a member already restarted is never restarted again on the next try."""
+    pend = project.state.get("recrew_pending") or {}
+    done, waiting, tell = [], [], []
+    for name, p in list(pend.items()):
+        try:
+            outcome = recrew_pending_step(rex, project, world, name, p, tell)
+        except Exception as e:  # noqa: one member's trouble must not stop the rest
+            outcome = ("wait", "failed: %s" % e)
+        if outcome is None:
+            pend.pop(name, None)
+        elif outcome[0] == "wait":
+            waiting.append({"name": name, "action": p.get("action"), "state": outcome[1]})
+            continue
+        else:
+            pend.pop(name, None)
+            done.append(outcome[1])
+        if not pend:
+            project.state.pop("recrew_pending", None)
+        project.save_state()
+    if not pend:
+        project.state.pop("recrew_pending", None)
+    return done, waiting, tell
+
+
+def recrew_pending_step(rex, project, world, name, p, tell):
+    """One pending entry: None when it's moot (drop it), ("wait", why), or
+    ("done", record)."""
+    member = project.member(name)
+    if p.get("action") == "close":
+        if member is not None:  # it was added back: nothing to close
+            return None
+        block = p.get("block_id")
+        if not world.alive(block):
+            project.state["crew"].pop(name, None)
+            return None
+        state = recrew_state(rex, world, project, name)
+        if state not in READY_STATES:
+            return ("wait", state)
+        err = rex.close_block(block)
+        if err:
+            return ("wait", err)
+        project.state["crew"].pop(name, None)
+        return ("done", {"name": name, "action": "close"})
+    if member is None:
+        return None
+    state = recrew_state(rex, world, project, name)
+    if state == "missing":
+        return None  # it starts with its settings when its pane opens
+    if state not in READY_STATES:
+        return ("wait", state)
+    try:
+        argv = recrew_restart(rex, project, world, member, bool(p.get("fresh")), p.get("cd"))
+    except CrewError as e:
+        return ("wait", str(e))
+    if p.get("role") and not p.get("fresh"):
+        tell_role(project, name, tell, [])
+    return ("done", {"name": name, "action": "restart", "fresh": bool(p.get("fresh")),
+                     "command": shell_join(argv) if argv else "(shell)"})
+
+
+def recrew_lines(project, diff, states, notes, dry_run):
+    """The plan's effect, as text."""
+    new_crew = {m["name"]: m for m in project.members()}
+    lines = []
+    show = lambda pair: "%s (%s)" % tuple(pair) if pair[0] else "- (%s)" % pair[1]
+    for a in diff["added"]:
+        lines.append("  + %-12s %-9s effort %s, model %s; opens as `up` would. Role: %s"
+                     % (a["name"], a["agent"], show(a["effort"]), show(a["model"]),
+                        short(a["role"] or "(none)", 60)))
+    for name in diff["removed"]:
+        state = states.get(name, "unknown")
+        lines.append("  - %-12s removed; its pane %s" % (name, {
+            "missing": "isn't open"}.get(state, "closes with --close when idle (now %s)" % state)))
+    for ch in diff["changed"]:
+        state = states.get(ch["name"], "unknown")
+        parts = ["%s %s -> %s" % (k, v[0] or "-", v[1] or "-") for k, v in ch["fields"].items()
+                 if k != "cwd"]
+        if "cwd" in ch["fields"]:
+            parts.append("cwd %s -> %s" % tuple(tilde(p) for p in ch["fields"]["cwd"]))
+        if "role" in ch:
+            parts.append("role changed")
+        when = ("restart now" if state in READY_STATES else
+                "restart pending (now %s)" % state)
+        if state == "missing":
+            when = "no pane: starts with these when it opens"
+        if set(ch["fields"]) == {"cwd"} and is_plain_shell(project, ch["name"]):
+            lines.append("  ~ %-12s %s; a plain shell pane: opens there next time, nothing "
+                         "typed" % (ch["name"], "; ".join(parts)))
+            continue
+        lines.append("  ~ %-12s %s; %s%s" % (ch["name"], "; ".join(parts), when,
+                                             ", new session" if ch["fresh"] else
+                                             ", session resumed"))
+    for ch in diff["role"]:
+        lines.append("  r %-12s role: %s -> %s; %s"
+                     % (ch["name"], short(ch["role"][0] or "(none)", 40),
+                        short(ch["role"][1] or "(none)", 40),
+                        "a plain shell pane: no message" if is_plain_shell(project, ch["name"])
+                        else "told in one message, no restart"))
+    for name in diff["same"]:
+        lines.append("  = %-12s unchanged" % name)
+    for key, (a, b) in diff["leader"].items():
+        lines.append("  leader %s %s -> %s: applies when the leader restarts (re-crew doesn't "
+                     "restart it)" % (key, a or "-", b or "-"))
+    if not lines:
+        lines.append("  (no members)")
+    head = "re-crew %s%s:" % (project.name, " (dry run; nothing changed)" if dry_run else "")
+    return [head] + lines + ["  note: %s" % n for n in notes]
+
+
+def cmd_recrew(args):
+    project = resolve_project(args.project)
+    sender = caller_identity(project)
+    try:
+        rex = Rex()
+    except CrewError as e:
+        if args.apply_pending:
+            raise
+        rex, offline = None, str(e)
+    if args.apply_pending:
+        with project.lock():
+            world = World(rex)
+            done, waiting, tell = apply_recrew_pending(rex, project, world)
+            project.save_state()
+        for name, text in tell:
+            send_message(project, sender, [name], text)
+        ensure_relay(project, rex.bin)
+        if args.json:
+            print(json.dumps({"done": done, "pending": waiting}, indent=2, ensure_ascii=False))
+            return
+        for d in done:
+            print("%s %s%s" % ("restarted" if d["action"] == "restart" else "closed", d["name"],
+                               " (new session)" if d.get("fresh") else ""))
+        for w in waiting:
+            print("still pending: %s %s (now %s)" % (w["action"], w["name"], w["state"]))
+        if not done and not waiting:
+            print("nothing pending")
+        return
+    if not args.plan:
+        raise CrewError("give the new crew with --plan FILE (- for stdin), or --apply-pending")
+    plan = read_plan(args.plan)
+    with project.lock():
+        # crew.json as it is now (another `set`, `add` or re-crew may have
+        # written it since this command started): the plan goes on top of that.
+        fresh = reload_project(project)
+        project.config, project.config_path = fresh.config, fresh.config_path
+        cfg, notes = plan_config(project, plan)
+        diff = recrew_diff(project, cfg)
+        world = World(rex) if rex else None
+        states = {n: recrew_state(rex, world, project, n)
+                  for n in diff["removed"] + [c["name"] for c in diff["changed"]]}
+        if args.dry_run:
+            if args.json:
+                print(json.dumps({"diff": diff, "states": states, "notes": notes,
+                                  "dry_run": True}, indent=2, ensure_ascii=False))
+            else:
+                print("\n".join(recrew_lines(project_with_config(project, cfg), diff, states,
+                                             notes, True)))
+            return
+        res = apply_recrew(rex, project, world, cfg, diff, close=args.close)
+        project.save_state()
+    told = []
+    for name, text in res.pop("tell"):
+        try:
+            for target, status, reason in send_message(project, sender, [name], text):
+                told.append({"name": target, "status": status})
+        except CrewError as e:
+            res["notes"].append("couldn't tell %s about its role: %s" % (name, e))
+    res["told"] = told
+    if rex is not None:
+        ensure_relay(project, rex.bin)
+    else:
+        res["notes"].append(offline)
+    if args.json:
+        print(json.dumps(dict(res, diff=diff, notes=notes + res["notes"]), indent=2,
+                         ensure_ascii=False))
+        return
+    for line in recrew_lines(project, diff, states, notes, False)[:1]:
+        print(line)
+    for r in res["restarted"]:
+        print("  restarted %s%s" % (r["name"], " (new session)" if r["fresh"] else ""))
+    for name in res["opened"]:
+        print("  opened %s" % name)
+    for t in told:
+        print("  told %s about its new role (%s)" % (t["name"], t["status"]))
+    for name in res["closed"]:
+        print("  closed %s's pane" % name)
+    for lo in res["left_open"]:
+        print("  %s's pane %s is left open: %s" % (lo["name"], lo["block_id"], lo["why"]))
+    for p in res["pending"]:
+        print("  %s pending: %s (now %s); `%s recrew --apply-pending` or the relay does it "
+              "once idle" % (p["action"], p["name"], p["state"], project.cli()))
+    for o in res["orphaned"]:
+        print("  held for %s (removed), from %s: %s" % (o["to"], o["from"], o["text"]))
+    for n in notes + res["notes"]:
+        print("  note: %s" % n)
+
+
 def cmd_down(args):
     rex = Rex()
     project = resolve_project(args.project)
@@ -4212,6 +4981,10 @@ def cmd_brief(args):
             " or isn't running) is retried by the project's relay; `%s log --pending` lists"
             " them." % cli,
             "- Restart a stuck member: `%s restart NAME` (add --fresh for a new session)." % cli,
+            "- The work has shifted, or the user asks to re-crew: propose the new crew (who"
+            " stays, goes, joins; agent, role, effort and model each) and get the user's"
+            " approval, then `%s recrew --plan FILE --dry-run` and `%s recrew --plan FILE`"
+            " (the crew-recrew skill walks through it)." % (cli, cli),
             "- Avoid giving two members overlapping files at the same time.",
         ]
     else:
@@ -6118,6 +6891,20 @@ def build_parser():
                     help="a crew member or \"leader\" (default: the crew default)")
     sp.add_argument("--agent", help="for a default model: the agent it is for (default: "
                     "the leader's agent); model names differ between agents")
+
+    sp = add("recrew", cmd_recrew, "re-plan the crew from a plan: add, remove and change "
+             "members; restart the changed ones once idle")
+    sp.add_argument("--plan", metavar="FILE", help="the crew as it should be, as JSON "
+                    "(- for stdin): {\"crew\": [{\"name\", \"agent\", \"role\", "
+                    "\"effort\", \"model\", \"cwd\"}], \"defaults\": {...}, "
+                    "\"leader\": {...}}; members it leaves out are removed")
+    sp.add_argument("--dry-run", action="store_true",
+                    help="print what would change, and change nothing")
+    sp.add_argument("--close", action="store_true",
+                    help="close removed members' panes (each once it is idle)")
+    sp.add_argument("--apply-pending", action="store_true",
+                    help="restart (or close) the members a re-crew left busy, those now idle")
+    sp.add_argument("--json", action="store_true")
 
     sp = add("move", cmd_move, "move the crew's crew.json and brief.md between the repo "
              "(.rex-crew/) and home (~/.config/rex-crew/crews/NAME)")

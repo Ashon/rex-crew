@@ -13,6 +13,7 @@
     "developerName": "ashon",
     "category": "Developer Tools",
     "capabilities": ["Interactive", "Write"],
-    "defaultPrompt": ["Set up a crew for this project", "Delegate this task to the crew"]
+    "defaultPrompt": ["Set up a crew for this project", "Delegate this task to the crew",
+                      "Re-crew this project"]
   }
 }

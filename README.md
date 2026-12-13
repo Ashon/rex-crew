@@ -121,8 +121,8 @@ Codex can also install the plugin from this folder: it holds a Codex plugin
 `install.sh`:
 
 - `--bin`: a link `~/.local/bin/rex-crew` to `bin/rex-crew` in the clone.
-- `--skills`: links `~/.agents/skills/crew-setup` and `~/.agents/skills/crew-lead`
-  to `skills/` in the clone.
+- `--skills`: links `~/.agents/skills/crew-setup`, `crew-lead` and
+  `crew-recrew` to `skills/` in the clone.
 - `--claude`: runs `claude plugin marketplace add` (or `marketplace update
   rex-crew`) and `claude plugin install rex-crew@rex-crew`, which add the
   marketplace and the plugin to your Claude Code plugin settings (user scope).
@@ -339,7 +339,7 @@ The commands:
 
 | Command | Does |
 | --- | --- |
-| `rex-crew status` | Each member's pane and agent state (`idle`, `working`, `blocked`, `stopped`…) |
+| `rex-crew status` | Each member's pane, agent state (`idle`, `working`, `blocked`, `stopped`…), effort and model |
 | `rex-crew send NAME "task"` | Types a message into a member's prompt. `a,b` or `all` for several |
 | `rex-crew report "summary"` | A crew member reporting to the leader (into its mailbox) |
 | `rex-crew mail` | The leader's unread mail; `mail next` reads the oldest, see [The leader's mailbox](#the-leaders-mailbox) |
@@ -348,6 +348,7 @@ The commands:
 | `rex-crew restart NAME` | Restarts a member's agent (`--fresh` for a new session) |
 | `rex-crew down` | Closes the crew panes (or just `NAME …`); the leader and the relay keep running |
 | `rex-crew add` / `remove` | Changes the crew; run `up` or `open` afterwards |
+| `rex-crew recrew --plan FILE` | Re-plans the whole crew at once; see [Re-crew](#re-crew) |
 | `rex-crew set effort\|model VALUE` | Sets the crew default (a model per agent: `--agent`), or one member's with `--for NAME` (`--for leader`); see [Effort and model](#effort-and-model) |
 
 A message to a crew member arrives as `[from NAME] …` in its prompt, with a
@@ -530,7 +531,66 @@ an agent without a model option.
 
 A member's change applies on `rex-crew restart NAME`; the leader's applies
 the next time rex-crew starts the leader. `rex-crew config` prints each pane's
-effective effort and model on stderr.
+effective effort and model on stderr, and where each comes from, including
+the agent's own settings file when the crew sets nothing (`effort xhigh (from
+~/.claude/settings.json)`).
+
+`rex-crew status` has EFFORT and MODEL columns. A value the member sets
+itself is shown bare; `(defaults)` means it comes from the crew's
+`"defaults"`, and `(user)` from the agent's own settings file (named under
+the table), which applies to every member of that agent unless the crew sets
+one. `-` means the agent's built-in default.
+
+### Re-crew
+
+When the work shifts, the leader can re-plan the whole crew at once with the
+**crew-recrew** skill: it proposes who stays, changes role, joins or leaves,
+with agent, effort and model each, and applies it only after you approve.
+Underneath, `rex-crew recrew` takes the crew as it should be, as JSON:
+
+```json
+{
+  "crew": [
+    {"name": "dev", "agent": "claude", "role": "Implements features and fixes", "effort": "high"},
+    {"name": "docs", "role": "Docs and examples", "effort": "low"},
+    {"name": "qa", "agent": "codex", "role": "Writes and runs tests"}
+  ],
+  "defaults": {"effort": "medium"},
+  "leader": {"effort": "high"}
+}
+```
+
+- Member keys: `name` (required), `agent`, `role`, `effort`, `model`, `cwd`
+  (relative to the project root), `args`. A key left out keeps its value;
+  `null` clears it. Members the plan leaves out are removed. `defaults` takes
+  `effort` and `model` (per agent); `leader` takes `effort` and `model`, used
+  the next time the leader starts. Keys rex-crew doesn't know are kept.
+
+```sh
+rex-crew recrew --plan plan.json --dry-run   # what would change; nothing is written
+rex-crew recrew --plan plan.json             # apply (--plan - reads stdin)
+rex-crew recrew --plan plan.json --close     # also close removed members' panes
+rex-crew recrew --apply-pending              # restart now the pending members that are idle
+```
+
+- **Dry run.** Each member is marked `+` added, `-` removed, `~` changed
+  (restart now or pending, session resumed or new), `r` role only, or `=`
+  unchanged, with a note for an `xhigh` or `max` effort.
+- **Nobody is interrupted.** A member whose agent, effort, model or folder
+  changes restarts once it is idle; a busy one waits as "restart pending"
+  (`status` shows it), and the relay restarts it when it's free, or
+  `--apply-pending` does for those idle now. It keeps its session unless its
+  agent or folder changes. A member whose role alone changes is told in one
+  message. New members open in the tab. The leader is never restarted.
+- **Plain shell panes are never typed into.** A `shell` member gets no role
+  message, no `cd` and no effort or model; a new folder applies the next time
+  its pane opens.
+- **`--close`** closes removed members' panes, each once it is idle. Without
+  it the pane stays open but is no longer part of the crew.
+- **Orphaned messages.** Messages still waiting for a removed member are kept
+  in the log as "orphaned" and listed, so the work can go to someone else.
+- **Late reports.** A removed member may still be finishing: for 7 days its
+  reports to the leader still reach the mailbox, signed `NAME (removed)`.
 
 ### Home crews and repo crews
 

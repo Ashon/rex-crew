@@ -31,6 +31,10 @@ stop and delegate it instead.
 - Your brief names where the crew is defined (a home crew or the repo's
   `.rex-crew/crew.json`). Change the crew with `rex-crew add` and
   `rex-crew remove`, not by editing that file by hand.
+- The work shifted away from what the crew was set up for, or the user asks
+  to reshape the crew or change members' effort or model: use the
+  **crew-recrew** skill. It proposes a new crew, asks the user, and applies
+  it with `rex-crew recrew` without interrupting anyone mid-task.
 - Every member is busy: send the task to the member who should do it (it is
   held until they are free), or wait. Don't do it yourself.
 

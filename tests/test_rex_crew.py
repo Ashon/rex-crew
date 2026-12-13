@@ -123,6 +123,9 @@ def mock_env(env):
         os.environ.update(saved)
 
 
+AGENT_CONFIG_VARS = ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME")
+
+
 class TempHomeCase(unittest.TestCase):
     """Base case: rex-crew's state directory is a temporary one."""
 
@@ -133,15 +136,23 @@ class TempHomeCase(unittest.TestCase):
         self.config_home = tempfile.mkdtemp(prefix="rex-crew-config-home-")
         os.environ["REX_CREW_HOME"] = self.home
         os.environ["REX_CREW_CONFIG_HOME"] = self.config_home
+        # The agents' own settings (~/.claude, ~/.codex, ~/.config/opencode)
+        # would show as user defaults: point them at an empty place.
+        self.agent_home = tempfile.mkdtemp(prefix="rex-crew-agents-")
+        self._saved_agent_env = {v: os.environ.get(v) for v in AGENT_CONFIG_VARS}
+        for var in AGENT_CONFIG_VARS:
+            os.environ[var] = os.path.join(self.agent_home, var.lower())
         rc._WARNED.clear()
 
     def tearDown(self):
-        for var, saved in (("REX_CREW_HOME", self._saved_home),
-                           ("REX_CREW_CONFIG_HOME", self._saved_config_home)):
+        for var, saved in [("REX_CREW_HOME", self._saved_home),
+                           ("REX_CREW_CONFIG_HOME", self._saved_config_home)] + \
+                sorted(self._saved_agent_env.items()):
             if saved is None:
                 os.environ.pop(var, None)
             else:
                 os.environ[var] = saved
+        shutil.rmtree(self.agent_home, ignore_errors=True)
         shutil.rmtree(self.home, ignore_errors=True)
         shutil.rmtree(self.config_home, ignore_errors=True)
 
@@ -5771,7 +5782,7 @@ class InstallShTest(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(self.link(".local/bin/rex-crew"),
                          os.path.join(self.root, "bin", "rex-crew"))
-        for skill in ("crew-setup", "crew-lead"):
+        for skill in ("crew-setup", "crew-lead", "crew-recrew"):
             self.assertEqual(self.link(".agents/skills/" + skill),
                              os.path.join(self.root, "skills", skill))
         self.assertEqual(self.claude_state(), {"marketplaces": {"rex-crew": self.root},
@@ -5846,6 +5857,432 @@ class InstallShTest(unittest.TestCase):
         calls = self.moved_clone(STUB_CLAUDE_OLD_ADD="1")  # add fails while it exists
         self.assertIn("plugin marketplace remove rex-crew", calls)
         self.assertIn("plugin marketplace add %s" % self.root, calls)
+
+
+
+# ---------------------------------------------------------------------------
+# Re-crew
+
+
+class RecrewRex(FakeRex):
+    """FakeRex with a state per pane."""
+
+    def __init__(self, states):
+        FakeRex.__init__(self)
+        self.states = states
+        self.bin = "rex"
+
+    def program_state(self, block, session=None):
+        st = self.states.get(block)
+        return {"state": st} if st else None
+
+    def close_block(self, block):
+        self.closed.append(block)
+        return None
+
+
+class RecrewWorld(FakeWorld):
+    """FakeWorld whose panes run what `procs` says (default claude)."""
+
+    def __init__(self, blocks, procs=None):
+        FakeWorld.__init__(self, blocks)
+        self.procs = procs or {}
+
+    def proc(self, block):
+        return {"foreground": {"argv0": self.procs.get(block, "claude"), "name": "x"}}
+
+
+class RecrewTest(TempHomeCase):
+    CONFIG = {
+        "project": "demo",
+        "leader": {"agent": "claude"},
+        "notes": "a key rex-crew doesn't know",
+        "crew": [
+            {"name": "dev", "agent": "claude", "role": "builds things", "x-mine": 1},
+            {"name": "rev", "agent": "claude", "role": "reviews"},
+            {"name": "docs", "agent": "claude", "role": "writes docs"},
+            {"name": "old", "agent": "claude", "role": "retiring"},
+        ],
+    }
+
+    def setUp(self):
+        TempHomeCase.setUp(self)
+        self.project = self.make_project(self.CONFIG)
+        self.project.state["leader"] = {"block_id": "L"}
+        for name, block in (("dev", "D"), ("rev", "R"), ("docs", "O"), ("old", "X")):
+            self.project.state["crew"][name] = {"block_id": block, "session": "s-" + name,
+                                                "agent": "claude"}
+        self.project.save_state()
+        self.addCleanup(setattr, rc.time, "sleep", rc.time.sleep)
+        rc.time.sleep = lambda s: None
+
+    def plan(self, **changes):
+        crew = [{"name": "dev", "effort": "high"},          # idle: restarts now
+                {"name": "rev", "model": "opus"},           # busy: restart pending
+                {"name": "docs", "role": "writes and checks docs"},  # role only
+                {"name": "qa", "agent": "codex", "role": "tests", "effort": "medium"}]
+        plan = {"crew": crew}
+        plan.update(changes)
+        return plan
+
+    def test_plan_keeps_what_it_doesnt_name(self):
+        cfg, notes = rc.plan_config(self.project, self.plan())
+        self.assertEqual(cfg["notes"], "a key rex-crew doesn't know")
+        dev = cfg["crew"][0]
+        self.assertEqual((dev["role"], dev["x-mine"], dev["effort"]),
+                         ("builds things", 1, "high"))
+        self.assertEqual([m["name"] for m in cfg["crew"]], ["dev", "rev", "docs", "qa"])
+        self.assertEqual(notes, [])
+        # null clears a key; the leader and defaults sections set or clear.
+        self.project.config["crew"][0]["model"] = "sonnet"
+        cfg, _ = rc.plan_config(self.project, {
+            "crew": [{"name": "dev", "model": None}],
+            "defaults": {"effort": "medium"}, "leader": {"effort": "low"}})
+        self.assertNotIn("model", cfg["crew"][0])
+        self.assertEqual((cfg["defaults"], cfg["leader"]["effort"]), ({"effort": "medium"}, "low"))
+        cfg2, _ = rc.plan_config(rc.project_with_config(self.project, cfg),
+                                 {"crew": [{"name": "dev"}], "defaults": {"effort": None}})
+        self.assertNotIn("defaults", cfg2)
+
+    def test_plan_refuses_mistakes_before_anything_changes(self):
+        bad = [
+            ({"crew": [{"name": "dev", "efort": "high"}]}, "unknown key"),
+            ({"crew": [{"name": "dev"}, {"name": "dev"}]}, "twice"),
+            ({"crew": [{"name": "leader"}]}, "bad member name"),
+            ({"crew": [{"name": "dev", "effort": "huge"}]}, "takes effort"),
+            ({"crew": [{"name": "dev", "args": "--x"}]}, "list of strings"),
+            ({"crew": [{"name": "dev"}], "defaults": {"agent": "x"}}, "defaults takes"),
+            ({"crew": [{"name": "dev", "agent": "nosuch"}]}, "nosuch"),
+        ]
+        for plan, msg in bad:
+            with self.assertRaises(rc.CrewError) as e:
+                rc.plan_config(self.project, plan)
+            self.assertIn(msg, str(e.exception), plan)
+        self.assertEqual(len(json.load(open(self.project.config_path))["crew"]), 4)
+
+    def test_plan_notes_the_costliest_effort(self):
+        _, notes = rc.plan_config(self.project, {"crew": [{"name": "dev", "effort": "max"}]})
+        self.assertEqual(notes, ["dev runs at effort max, the costliest; keep it only if asked"])
+
+    def test_diff(self):
+        plan = self.plan()
+        plan["crew"][0]["cwd"] = "sub"
+        plan["leader"] = {"model": "opus"}
+        cfg, _ = rc.plan_config(self.project, plan)
+        d = rc.recrew_diff(self.project, cfg)
+        self.assertEqual([a["name"] for a in d["added"]], ["qa"])
+        self.assertEqual(d["added"][0]["effort"], ("medium", "member"))
+        self.assertEqual(d["removed"], ["old"])
+        dev, rev = d["changed"]
+        self.assertEqual(dev["fields"]["effort"], [None, "high"])
+        self.assertTrue(dev["fresh"])  # its folder changed: a session begun elsewhere
+        self.assertEqual(dev["cd"], os.path.join(self.project.root, "sub"))
+        self.assertEqual((rev["fields"], rev["fresh"]), ({"model": [None, "opus"]}, False))
+        self.assertEqual(d["role"], [{"name": "docs", "role": ["writes docs",
+                                                                "writes and checks docs"]}])
+        self.assertEqual(d["leader"], {"model": [None, "opus"]})
+        # A crew default reaches every member that doesn't set its own.
+        cfg, _ = rc.plan_config(self.project, {"crew": [{"name": "dev"}, {"name": "rev",
+                                                                          "effort": "low"}],
+                                               "defaults": {"effort": "medium"}})
+        d = rc.recrew_diff(self.project, cfg)
+        self.assertEqual([(c["name"], c["fields"]) for c in d["changed"]],
+                         [("dev", {"effort": [None, "medium"]}),
+                          ("rev", {"effort": [None, "low"]})])
+
+    def apply(self, plan, states, close=False, procs=None):
+        rex = RecrewRex(states)
+        world = RecrewWorld(["L", "D", "R", "O", "X"], procs)
+        with self.project.lock():
+            cfg, _ = rc.plan_config(self.project, plan)
+            d = rc.recrew_diff(self.project, cfg)
+            with mock_attr(rc, "learn_session", lambda *a: False), \
+                    mock_attr(rc, "stop_agent", lambda *a: True), \
+                    mock_attr(rc, "open_new_members", lambda r, p, w, names: (names, names, [])):
+                res = rc.apply_recrew(rex, self.project, world, cfg, d, close=close)
+            self.project.save_state()
+        return rex, res
+
+    def test_apply_restarts_the_idle_and_leaves_the_busy(self):
+        rc.log_message(self.project, {"id": "m1", "from": "dev", "to": "old",
+                                      "text": "please look at x", "status": "pending"})
+        rex, res = self.apply(self.plan(), {"D": "idle", "R": "working", "O": "idle",
+                                            "X": "idle"})
+        saved = json.load(open(self.project.config_path))
+        self.assertEqual(saved["notes"], "a key rex-crew doesn't know")
+        self.assertEqual([m["name"] for m in saved["crew"]], ["dev", "rev", "docs", "qa"])
+        # dev: idle, restarted with its session resumed and the new effort.
+        self.assertEqual([(r["name"], r["fresh"]) for r in res["restarted"]], [("dev", False)])
+        typed = [t for b, t in rex.typed if b == "D"]
+        self.assertEqual(len(typed), 1)
+        self.assertIn("--resume s-dev", typed[0])
+        self.assertIn("--effort high", typed[0])
+        # rev: working, left as pending.
+        self.assertEqual(res["pending"], [{"name": "rev", "action": "restart",
+                                           "state": "working"}])
+        self.assertNotIn("R", [b for b, _ in rex.typed])
+        self.assertEqual(self.project.state["recrew_pending"]["rev"]["action"], "restart")
+        # docs: told, not restarted.
+        self.assertEqual([n for n, _ in res["tell"]], ["docs"])
+        self.assertIn("writes and checks docs", res["tell"][0][1])
+        self.assertNotIn("O", [b for b, _ in rex.typed + rex.keys])
+        # qa: opened.
+        self.assertEqual(res["opened"], ["qa"])
+        # old: removed; without --close the pane stays; its message is kept, reported.
+        self.assertEqual(rex.closed, [])
+        self.assertEqual(res["left_open"][0]["name"], "old")
+        self.assertNotIn("old", self.project.state["crew"])
+        self.assertEqual(res["orphaned"], [{"to": "old", "id": "m1", "from": "dev",
+                                            "text": "please look at x"}])
+        entry = [e for e in rc.read_log(self.project) if e.get("id") == "m1"][0]
+        self.assertEqual(entry["status"], "orphaned")
+
+        # rev goes idle: --apply-pending (or the relay) restarts it.
+        rex.states["R"] = "done"
+        with self.project.lock():
+            with mock_attr(rc, "learn_session", lambda *a: False), \
+                    mock_attr(rc, "stop_agent", lambda *a: True):
+                done, waiting, tell = rc.apply_recrew_pending(
+                    rex, self.project, RecrewWorld(["L", "D", "R", "O"]))
+            self.project.save_state()
+        self.assertEqual([(d["name"], d["action"]) for d in done], [("rev", "restart")])
+        self.assertEqual((waiting, tell), ([], []))
+        typed = [t for b, t in rex.typed if b == "R"]
+        self.assertIn("--resume s-rev", typed[0])
+        self.assertIn("--model opus", typed[0])
+        self.assertNotIn("recrew_pending", self.project.state)
+
+    def test_close_removed_members_only_when_idle(self):
+        rex, res = self.apply({"crew": [{"name": "dev"}, {"name": "rev"}]},
+                              {"D": "idle", "R": "idle", "O": "idle", "X": "working"},
+                              close=True)
+        self.assertEqual((rex.closed, res["closed"]), (["O"], ["docs"]))
+        self.assertEqual(res["pending"], [{"name": "old", "action": "close",
+                                           "state": "working"}])
+        self.assertEqual(self.project.state["crew"]["old"]["block_id"], "X")  # until it closes
+        rex.states["X"] = "idle"
+        with self.project.lock():
+            done, waiting, _ = rc.apply_recrew_pending(rex, self.project,
+                                                       RecrewWorld(["L", "D", "R", "X"]))
+            self.project.save_state()
+        self.assertEqual(done, [{"name": "old", "action": "close"}])
+        self.assertEqual(rex.closed, ["O", "X"])
+        self.assertNotIn("old", self.project.state["crew"])
+
+    def test_an_agent_change_starts_a_new_session(self):
+        rex, res = self.apply({"crew": [{"name": "dev", "agent": "codex"}, {"name": "rev"},
+                                        {"name": "docs"}, {"name": "old"}]},
+                              {"D": "done"})
+        self.assertEqual([(r["name"], r["fresh"]) for r in res["restarted"]], [("dev", True)])
+        typed = [t for b, t in rex.typed if b == "D"][0]
+        self.assertTrue(typed.startswith("codex"), typed)
+        self.assertNotIn("s-dev", typed)
+
+    def test_a_busy_agent_change_forgets_the_old_session_at_once(self):
+        rex, res = self.apply({"crew": [{"name": "dev", "agent": "codex"}, {"name": "rev"},
+                                        {"name": "docs"}, {"name": "old"}]},
+                              {"D": "blocked"})
+        self.assertEqual(res["pending"][0]["state"], "blocked")
+        self.assertNotIn("session", self.project.state["crew"]["dev"])
+        # Even if the old session comes back (the relay learns it from the old
+        # agent) and `up` starts the pane, the other agent's session isn't resumed.
+        slot = {"session": "s-dev", "agent": "claude", "block_id": "D"}
+        argv = rc.agent_argv(self.project, self.project.member("dev"), slot)
+        self.assertNotIn("s-dev", argv)
+        self.assertEqual(slot["agent"], "codex")
+
+    def test_a_shell_pane_starts_with_the_new_settings(self):
+        rex, res = self.apply({"crew": [{"name": "dev", "effort": "low"}, {"name": "rev"},
+                                        {"name": "docs"}, {"name": "old"}]},
+                              {}, procs={"D": "zsh"})
+        self.assertEqual([r["name"] for r in res["restarted"]], ["dev"])
+        self.assertIn("--effort low", [t for b, t in rex.typed if b == "D"][0])
+
+    def test_without_rex_only_the_config_changes(self):
+        with self.project.lock():
+            cfg, _ = rc.plan_config(self.project, self.plan())
+            d = rc.recrew_diff(self.project, cfg)
+            res = rc.apply_recrew(None, self.project, None, cfg, d)
+            self.project.save_state()
+        self.assertEqual(len(json.load(open(self.project.config_path))["crew"]), 4)
+        self.assertEqual(sorted(self.project.state["recrew_pending"]), ["dev", "rev"])
+        self.assertIn("Rex is out of reach", res["notes"][0])
+
+    def cli(self, *argv, stdin=None):
+        out, err = io.StringIO(), io.StringIO()
+
+        def no_rex():
+            raise rc.CrewError("Rex isn't running")
+        with mock_attr(rc, "Rex", no_rex), mock_attr(sys, "stdin", io.StringIO(stdin or "")), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = rc.main(["-p", self.project.root] + list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_dry_run_changes_nothing(self):
+        before = open(self.project.config_path).read()
+        code, out, err = self.cli("recrew", "--plan", "-", "--dry-run",
+                                  stdin=json.dumps(self.plan()))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(open(self.project.config_path).read(), before)
+        self.assertIn("re-crew demo (dry run; nothing changed):", out)
+        self.assertRegex(out, r"\+ qa\s+codex\s+effort medium \(member\)")
+        self.assertRegex(out, r"- old\s+removed")
+        self.assertRegex(out, r"~ dev\s+effort - -> high; restart pending \(now unknown\), "
+                              r"session resumed")
+        self.assertRegex(out, r"r docs\s+role: writes docs -> writes and checks docs; told")
+        code, out, _ = self.cli("recrew", "--plan", "-", "--dry-run", "--json",
+                                stdin=json.dumps(self.plan()))
+        self.assertEqual(json.loads(out)["diff"]["removed"], ["old"])
+
+    def test_cli_without_rex_writes_the_config(self):
+        path = os.path.join(self.project.root, "plan.json")
+        json.dump(self.plan(), open(path, "w"))
+        code, out, err = self.cli("recrew", "--plan", path)
+        self.assertEqual(code, 0, err)
+        self.assertEqual([m["name"] for m in json.load(open(self.project.config_path))["crew"]],
+                         ["dev", "rev", "docs", "qa"])
+        self.assertIn("Rex is out of reach", out)
+        code, out, err = self.cli("recrew", "--plan", "-", stdin="not json")
+        self.assertEqual(code, 1)
+        self.assertIn("not valid JSON", err)
+
+    def shell_project(self):
+        cfg = json.loads(json.dumps(self.CONFIG))
+        cfg["crew"].append({"name": "term", "agent": "shell", "role": "runs `make`"})
+        self.project = self.make_project(cfg)
+        self.project.state["leader"] = {"block_id": "L"}
+        for name, block in (("dev", "D"), ("rev", "R"), ("docs", "O"), ("old", "X"),
+                            ("term", "T")):
+            self.project.state["crew"][name] = {"block_id": block, "agent": "claude"}
+        self.project.save_state()
+
+    def test_a_plain_shell_member_is_never_typed_into(self):
+        self.shell_project()
+        crew = [{"name": n} for n in ("dev", "rev", "docs", "old")]
+        # A role with backticks and $(...): told to an agent it would be text;
+        # typed into a shell it would run. The crew default effort doesn't
+        # concern a shell either.
+        plan = {"crew": crew + [{"name": "term", "role": "`touch /tmp/x` $(id)", "cwd": "sub"}],
+                "defaults": {"effort": "high"}}
+        rex = RecrewRex({"D": "idle", "R": "idle", "O": "idle", "X": "idle"})
+        world = RecrewWorld(["L", "D", "R", "O", "X", "T"], {"T": "zsh"})
+        with self.project.lock():
+            cfg, _ = rc.plan_config(self.project, plan)
+            d = rc.recrew_diff(self.project, cfg)
+            self.assertEqual([c["name"] for c in d["changed"]], ["dev", "rev", "docs", "old",
+                                                                 "term"])
+            self.assertEqual(set(d["changed"][-1]["fields"]), {"cwd"})  # not the effort
+            with mock_attr(rc, "learn_session", lambda *a: False), \
+                    mock_attr(rc, "stop_agent", lambda *a: True):
+                res = rc.apply_recrew(rex, self.project, world, cfg, d)
+        self.assertNotIn("T", [b for b, _ in rex.typed + rex.pastes + rex.keys])
+        self.assertNotIn("term", [n for n, _ in res["tell"]])
+        self.assertTrue(any("term is a plain shell pane" in n for n in res["notes"]))
+        # A shell pane busy with a command isn't ready for anything.
+        world.procs["T"] = "make"
+        self.assertEqual(rc.recrew_state(rex, world, self.project, "term"), "working")
+        world.procs["T"] = "zsh"
+        self.assertEqual(rc.recrew_state(rex, world, self.project, "term"), "shell")
+        # Role only: no message either.
+        with self.project.lock():
+            cfg, _ = rc.plan_config(self.project, {"crew": crew + [{"name": "term",
+                                                                     "role": "$(id)"}]})
+            d = rc.recrew_diff(self.project, cfg)
+            res = rc.apply_recrew(rex, self.project, world, cfg, d)
+        self.assertEqual(res["tell"], [])
+        lines = "\n".join(rc.recrew_lines(self.project, d, {}, [], True))
+        self.assertIn("a plain shell pane: no message", lines)
+
+    def test_settings_files_that_arent_utf8_dont_break_anything(self):
+        claude_dir = os.environ["CLAUDE_CONFIG_DIR"]
+        os.makedirs(claude_dir)
+        with open(os.path.join(claude_dir, "settings.json"), "wb") as f:
+            f.write(b'{"effortLevel": "\xff\xfe"}')
+        codex = os.environ["CODEX_HOME"]
+        os.makedirs(codex)
+        with open(os.path.join(codex, "config.toml"), "wb") as f:
+            f.write(b'model_reasoning_effort = "high"\n# \xff\xfe\n')
+        self.assertEqual(rc.effective_setting(self.project, self.project.member("dev"),
+                                              "effort")[:2], (None, "agent default"))
+        self.assertTrue(rc.settings_summary(self.project))
+        self.project.config["crew"][0]["agent"] = "codex"
+        self.assertEqual(rc.effective_setting(self.project, self.project.member("dev"),
+                                              "effort")[:2], ("high", "user default"))
+
+    def test_a_removed_member_can_still_report(self):
+        self.apply({"crew": [{"name": "dev"}, {"name": "rev"}, {"name": "docs"}]},
+                   {"X": "working"})
+        self.assertIn("old", self.project.state["recrew_removed"])
+        rc.write_outbox(self.project, "old", ["leader"], "finished x before I left")
+        rc.write_outbox(self.project, "old", ["dev"], "over to you")
+        rc.write_outbox(self.project, "dev", ["old"], "thanks")
+        rc.write_outbox(self.project, "stranger", ["leader"], "hi")
+        with self.project.lock():
+            rc.process_outbox(RecrewRex({}), self.project, RecrewWorld(["L", "D"]))
+        mail = rc.read_mail(self.project)
+        self.assertEqual([(m["from"], m["text"]) for m in mail],
+                         [("old (removed)", "finished x before I left")])
+        log = {(e["from"], e["to"]): e for e in rc.read_log(self.project)}
+        self.assertEqual(log[("old", "dev")]["status"], "rejected")
+        self.assertIn("left the crew", log[("old", "dev")]["reason"])
+        self.assertEqual(log[("dev", "old")]["status"], "orphaned")
+        self.assertEqual(log[("stranger", "leader")]["status"], "rejected")
+
+    def test_one_failing_pending_member_doesnt_restart_the_others_again(self):
+        self.project.state["recrew_pending"] = {
+            "dev": {"action": "restart", "fresh": False},
+            "rev": {"action": "restart", "fresh": False}}
+        self.project.save_state()
+        rex = RecrewRex({"D": "idle", "R": "idle"})
+        real = rc.recrew_restart
+
+        def restart(rex_, project, world, member, fresh=False, cd=None):
+            if member["name"] == "rev":
+                raise RuntimeError("boom")
+            return real(rex_, project, world, member, fresh, cd)
+        with self.project.lock():
+            with mock_attr(rc, "recrew_restart", restart), \
+                    mock_attr(rc, "learn_session", lambda *a: False), \
+                    mock_attr(rc, "stop_agent", lambda *a: True):
+                done, waiting, _ = rc.apply_recrew_pending(rex, self.project,
+                                                           RecrewWorld(["L", "D", "R"]))
+        self.assertEqual([d["name"] for d in done], ["dev"])
+        self.assertEqual(waiting, [{"name": "rev", "action": "restart",
+                                    "state": "failed: boom"}])
+        on_disk = json.load(open(self.project.state_path))
+        self.assertEqual(list(on_disk["recrew_pending"]), ["rev"])  # dev is saved as done
+
+    def test_the_plan_goes_onto_the_config_as_it_is_now(self):
+        path = os.path.join(self.project.root, "plan.json")
+        json.dump({"crew": [{"name": "dev"}]}, open(path, "w"))
+        real = rc.read_plan
+
+        def late_write(p):
+            cfg = json.load(open(self.project.config_path))
+            cfg["late"] = "written meanwhile"
+            json.dump(cfg, open(self.project.config_path, "w"))
+            return real(p)
+        with mock_attr(rc, "read_plan", late_write):
+            code, out, err = self.cli("recrew", "--plan", path)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.load(open(self.project.config_path))["late"], "written meanwhile")
+
+    def test_status_and_config_show_where_settings_come_from(self):
+        claude_dir = os.environ["CLAUDE_CONFIG_DIR"]
+        os.makedirs(claude_dir)
+        json.dump({"effortLevel": "xhigh"}, open(os.path.join(claude_dir, "settings.json"), "w"))
+        self.project.config["crew"][1]["effort"] = "low"
+        self.project.config["defaults"] = {"model": {"claude": "sonnet"}}
+        self.assertEqual(rc.effective_setting(self.project, self.project.member("dev"),
+                                              "effort")[:2], ("xhigh", "user default"))
+        self.assertEqual(rc.effective_setting(self.project, self.project.member("rev"),
+                                              "effort")[:2], ("low", "member"))
+        self.assertEqual(rc.effective_setting(self.project, self.project.member("dev"),
+                                              "model")[:2], ("sonnet", "defaults"))
+        self.assertEqual(rc.effective_setting(self.project, self.project.leader_cfg(),
+                                              "model")[:2], (None, "agent default"))
+        summary = "\n".join(rc.settings_summary(self.project))
+        self.assertRegex(summary, r"dev\s+claude\s+effort xhigh \(from .*settings\.json\)")
 
 
 if __name__ == "__main__":

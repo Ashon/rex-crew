@@ -133,6 +133,10 @@ the gaps by doing the work itself.
 
 ## Changing the crew later
 
+To change a running crew's members or settings, prefer the **crew-recrew**
+skill (`rex-crew recrew`): it plans the whole change, asks the user, and
+restarts members only once they are idle. For a single quick change:
+
 - Add or change a member: `rex-crew add NAME ...`, then `rex-crew up`.
 - Remove one: `rex-crew remove NAME --close`.
 - Change effort or model: `rex-crew set effort LEVEL --for NAME` (or `model`),
