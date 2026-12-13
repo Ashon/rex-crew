@@ -2318,6 +2318,11 @@ class FakeRex(object):
         self.closed = []
         self._state = state
 
+    screen = None  # the leader's screen as `format vt` gives it
+
+    def screen_vt(self, block):
+        return self.screen
+
     def program_state(self, block, session=None):
         return self._state
 
@@ -4067,6 +4072,69 @@ class MailNoticeTest(TempHomeCase):
                          % self.project.cli())
         self.assertEqual(self.rex.keys[-1], ("L", "enter"))
         self.assertIsNone(self.notify())  # not again while nothing changed
+
+    # The bottom of a Claude Code screen as Rex's `format vt` gives it, the
+    # cursor last (row;col), as captured from a real one.
+    RULE = "\x1b[38;2;136;136;136m" + "\u2500" * 40 + "\x1b[0m"
+
+    def screen(self, line, col, more=()):
+        rows = ["\x1b[1m\u273b\x1b[0m Worked for 3s", "", self.RULE, line] + list(more) + \
+            [self.RULE, "  \x1b[2mrex-crew \u00b7 leader\x1b[0m"]
+        row = 4 + len(more) if more and col < 0 else 4
+        return "\r\n".join(rows) + "\x1b[%d;%dH" % (row, abs(col))
+
+    def test_reads_the_leaders_input_line(self):
+        empty = "\u276f\u00a0"
+        cases = [
+            (self.screen(empty, 3), "empty"),
+            (self.screen("\u276f\u00a0hello", 8), "text"),
+            (self.screen("\u276f\u00a0hello", 3), "text"),  # caret back at the start
+            # a suggested prompt is dim: not the user's
+            (self.screen("\u276f\u00a0\x1b[2mTry \"fix lint errors\"\x1b[0m", 3), "empty"),
+            (self.screen("\u276f\u00a0line one", -9, ["line two"]), "text"),  # caret on line 2
+            ("no cursor here", None), (None, None), ("", None),
+            # a dialog (dashed lines, no input box around the cursor)
+            ("Do you want to proceed?\r\n \u276f 1. Yes\r\n  2. No\r\n" + "\u254c" * 30
+             + "\x1b[2;2H", None),
+            # a long input scrolled inside the box: the marker is off screen
+            (self.screen("more of a long message", 23).replace(
+                self.RULE, "\u2500" * 10 + " \u2191 4 more " + "\u2500" * 10, 1), "text"),
+            # the session's name in the top rule (`claude -n proj/leader`)
+            (self.screen("\u276f\u00a0", 3).replace(
+                self.RULE, "\u2500" * 30 + " demo/leader \u2500", 1), "empty"),
+            (self.screen("\u276f\u00a0hi", 5).replace(
+                self.RULE, "\u2500" * 30 + " demo/leader \u2500", 1), "text"),
+            (self.screen("! git status", 13), "text"),     # shell mode
+            (self.screen("# remember this", 16), "text"),  # memory mode
+            # colours aren't dim: 38;5;2 and 38;2;r;g;b and the colon form
+            (self.screen("\u276f\u00a0\x1b[38;5;2mgreen words\x1b[0m", 3), "text"),
+            (self.screen("\u276f\u00a0\x1b[38;2;2;2;2mrgb words\x1b[0m", 3), "text"),
+            (self.screen("\u276f\u00a0\x1b[38:2::2:2:2mcolon words\x1b[0m", 3), "text"),
+            # a dim suggestion with a colour too
+            (self.screen("\u276f\u00a0\x1b[2;38;5;245mTry \"x\"\x1b[0m", 3), "empty"),
+            (self.screen("\u276f\u00a0\x1b[38;2;153;153;153;2mTry \"x\"\x1b[0m", 3), "empty"),
+        ]
+        for vt, want in cases:
+            self.assertEqual(rc.prompt_input(vt, "\u276f"), want, repr(vt))
+
+    def test_no_notice_while_the_user_types_to_the_leader(self):
+        self.mail()
+        self.rex.screen = self.screen("\u276f\u00a0please also che", 18)
+        self.assertIsNone(self.notify())
+        self.assertNotIn("notice", rc.mail_state(self.project))  # nothing recorded
+        self.rex.screen = self.screen("\u276f\u00a0", 3)  # sent: the line is empty
+        self.assertTrue(self.notify().startswith("[mail] 1 new"))
+        # A screen it can't read (Rex didn't answer, a dialog) doesn't hold it back.
+        self.mail()
+        self.clock[0] += 3600
+        self.rex.screen = None
+        self.assertIsNotNone(self.notify())
+
+    def test_agents_without_an_input_marker_arent_read(self):
+        self.project.config["leader"] = {"agent": "codex"}
+        self.mail()
+        self.rex.screen = self.screen("\u276f\u00a0typing", 9)
+        self.assertIsNotNone(self.notify())
 
     def test_never_into_a_busy_blocked_or_failed_leader(self):
         self.mail()

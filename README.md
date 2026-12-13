@@ -372,7 +372,9 @@ The leader then reads one message at a time and handles it before the next.
 There is one notice per batch. After the leader reads something, or when new
 mail arrives after it has seen the last notice, the next one comes at once.
 While nothing is read, the notice repeats after 2 minutes, then 5, then
-every 10. None comes while the leader is busy or blocked. Claude Code,
+every 10. None comes while the leader is busy or blocked, nor while its
+input line has text in it (Claude Code), so it never mixes with what you
+type. Claude Code,
 Codex and OpenCode get notices only once they report a state, so a notice's
 Enter never answers a startup dialog. Only a custom agent that reports no
 state (`status` marks it `[agent reports no state]`) gets them anyway.
@@ -581,7 +583,9 @@ such as `--prompt`, or `none`), `session` (`reported`, `assigned`, `codex`,
 `none`), `statusline` (extra argv that shows the crew status line), `env`
 (the pane's environment, filled in like argv), `rename` (a command typed into
 a new session once its first turn is over), `submit_delay` (seconds
-between pasting and pressing Enter), and `effort_args`, `efforts`,
+between pasting and pressing Enter), `input_marker` (what the agent's input
+line starts with, `❯` for Claude Code, so a mail notice waits while you type
+there), and `effort_args`, `efforts`,
 `model_args` (see [Effort and model](#effort-and-model)).
 
 ## How it works

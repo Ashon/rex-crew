@@ -83,6 +83,9 @@ OUTBOX_DIR = "outbox"
 #                 it isn't ready (a startup question, a crash); the leader gets no
 #                 mail notice then. Agents without it (custom ones) still get notices
 #   submit_delay  seconds between pasting a message and pressing Enter
+#   input_marker  what the agent's input line starts with (Claude Code's "❯"),
+#                 so rex-crew sees whether the user is typing there before it
+#                 types a mail notice
 #   effort_args   argv that sets the reasoning effort ({effort}); absent when the
 #                 agent has no such option
 #   efforts       the effort levels the agent accepts (checked when set)
@@ -102,6 +105,7 @@ AGENT_PRESETS = {
         "session": "reported",
         "session_flag": "--resume",
         "reports_state": True,
+        "input_marker": "\u276f",
         "submit_delay": 0.6,
         "effort_args": ["--effort", "{effort}"],
         "efforts": ["low", "medium", "high", "xhigh", "max"],
@@ -335,8 +339,9 @@ class Rex:
         out = p.stdout.strip()
         return json.loads(out) if out else {}
 
-    def block_call(self, block, method):
-        p = self.run(["block", "call"] + block_target(block) + [method], check=False)
+    def block_call(self, block, method, payload=None):
+        p = self.run(["block", "call"] + block_target(block) + [method] +
+                     ([json.dumps(payload)] if payload is not None else []), check=False)
         if p.returncode != 0:
             return None
         try:
@@ -373,6 +378,12 @@ class Rex:
 
     def process(self, block):
         return self.block_call(block, "process")
+
+    def screen_vt(self, block):
+        """The pane's screen as escape sequences, ending with the cursor's
+        position (ESC[row;colH); None when Rex doesn't answer."""
+        data = self.block_call(block, "format", {"format": "vt", "extra_cursor": True})
+        return data.get("content") if isinstance(data, dict) else None
 
     def program_state(self, block, session=None):
         """The agent's reported state: idle, working, blocked, done or error.
@@ -2080,6 +2091,108 @@ def notice_backoff(repeats):
     return MAIL_NOTICE_BACKOFF[min(repeats, len(MAIL_NOTICE_BACKOFF) - 1)]
 
 
+VT_CURSOR_RE = re.compile(r"\x1b\[(\d+);(\d+)H$")
+VT_SEQ_RE = re.compile(r"\x1b\[([0-9;:?]*)([A-Za-z])|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b.")
+
+
+def sgr_dim(params, dim):
+    """Whether text is dim after an SGR sequence with these parameters. The
+    arguments of a colour (38/48/58;5;n, 38;2;r;g;b, 38:2::r:g:b) are skipped,
+    not read as attributes."""
+    tokens = (params or "0").split(";")
+    i = 0
+    while i < len(tokens):
+        t = tokens[i]
+        i += 1
+        if ":" in t:  # a colour with its arguments in one token
+            continue
+        if t in ("38", "48", "58"):
+            if i < len(tokens) and tokens[i] == "5":
+                i += 2
+            elif i < len(tokens) and tokens[i] == "2":
+                i += 4
+            continue
+        if t in ("", "0", "22"):
+            dim = False
+        elif t == "2":
+            dim = True
+    return dim
+
+
+def vt_lines(vt):
+    """A vt screen dump's lines, each a list of (char, dim) cells."""
+    lines, line, state, pos = [], [], {"dim": False}, 0
+
+    def put(text):
+        for ch in text:
+            if ch == "\n":
+                lines.append(line[:])
+                del line[:]
+            elif ch != "\r":
+                line.append((ch, state["dim"]))
+
+    for m in VT_SEQ_RE.finditer(vt):
+        put(vt[pos:m.start()])
+        pos = m.end()
+        if m.group(2) == "m":
+            state["dim"] = sgr_dim(m.group(1), state["dim"])
+        elif m.group(2) == "C":
+            put(" " * int(m.group(1) or 1))
+    put(vt[pos:])
+    lines.append(line)
+    return lines
+
+
+def is_rule(cells):
+    return "".join(c for c, _ in cells).strip().startswith("\u2500")
+
+
+def prompt_input(vt, marker):
+    """Whether the user has typed into an agent's input box, from its screen:
+    "empty", "text", or None when it can't tell: no cursor, or the cursor
+    isn't inside the box (between its top and bottom rules of "─"; a dialog,
+    another screen). Claude Code keeps the terminal's cursor at its caret.
+    Inside the box, only a bare marker and space (with at most a dim
+    suggested prompt after it), the caret right after them, is empty;
+    anything else is text: words after the marker, more lines, a long input
+    scrolled inside the box ("─── ↑ 4 more ───", the marker off screen), a
+    shell-mode "!" line."""
+    m = VT_CURSOR_RE.search(vt or "")
+    if not m:
+        return None
+    row, col = int(m.group(1)) - 1, int(m.group(2))
+    lines = vt_lines(vt[:m.start()])
+    if not 0 <= row < len(lines) or is_rule(lines[row]):
+        return None
+    top = next((i for i in range(row - 1, -1, -1) if is_rule(lines[i])), None)
+    bottom = next((i for i in range(row + 1, len(lines)) if is_rule(lines[i])), None)
+    if top is None or bottom is None:
+        return None
+    if re.search("\u2191 ?\\d+ more", "".join(c for c, _ in lines[top])):
+        return "text"  # the input is longer than the box (the rule may also carry
+                       # the session's name, "─── proj/leader ─", which says nothing)
+    body = lines[top + 1:bottom]
+    if len(body) != 1:
+        return "text"
+    cells = body[0]
+    if "".join(c for c, _ in cells[:len(marker)]) != marker or col > len(marker) + 2:
+        return "text"
+    if any(not c.isspace() and not d for c, d in cells[len(marker):]):
+        return "text"
+    return "empty"
+
+
+def leader_typing(rex, project, block, agent):
+    """True when the leader's input line has text the user hasn't sent."""
+    marker = (known_preset(project, agent) or {}).get("input_marker")
+    if not marker:
+        return False  # no way to tell for this agent
+    try:
+        return prompt_input(rex.screen_vt(block), marker) == "text"
+    except CrewError:
+        return False
+
+
 def notify_leader(rex, project, world):
     """Type a mail notice into the leader's prompt when the rules allow it.
     Returns True if one was typed. Run it under project.lock()."""
@@ -2127,6 +2240,10 @@ def notify_leader(rex, project, world):
             else:
                 return False
         reads = int(ms.get("reads") or 0)
+    if leader_typing(rex, project, block, agent):
+        # The user is writing to the leader: a notice would land in their
+        # text. Nothing is recorded, so the relay asks again next tick.
+        return False
     started = time.time()
     rex.paste(block, mail_notice(project, unread))
     time.sleep(float(project.preset(agent).get("submit_delay", 0.5)))
