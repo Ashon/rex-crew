@@ -76,7 +76,7 @@ run, and the exit status is 1.
 | `--bin` | Links `rex-crew` into `~/.local/bin` (set `REX_CREW_BIN_DIR` to change it) |
 | `--skills` | Links the skills into `~/.agents/skills`, where Codex and OpenCode find them |
 | `--claude` | Adds this folder as a Claude Code plugin marketplace and installs `rex-crew@rex-crew` |
-| `--rex` | Adds the **Crew: Open Project…** palette action (alt+cmd+o), **Crew: Next/Previous Project** (shift+cmd+k / shift+cmd+j) and session resume rules to Rex's `init.lua` |
+| `--rex` | Adds the **Crew: Open Project…** picker (shift+cmd+k), **Crew: Next/Previous Project** (no key unless you set one) and session resume rules to Rex's `init.lua` |
 | `--uninstall` | Removes all of the above. Home crews and project `.rex-crew/` folders are kept |
 
 ### Updating
@@ -265,9 +265,23 @@ its role, the other members, and how to report back.
 Rex restores tabs and panes, and resumes agents that it knows how to resume.
 To get a project's tab in shape, or rebuild it if it is gone:
 
-- Rex command palette: **Crew: Open Project…** (alt+cmd+o, Option-Cmd-O), then
+- the crew picker: **Crew: Open Project…** (shift+cmd+k, Shift-Cmd-K), then
   pick the project, or
 - a terminal: `rex-crew open myapp` (`rex-crew projects` lists them).
+
+The picker lists every crew project, this machine's and other hosts', with
+how each is doing: `2 working · 1 blocked`, `not open`, the leader's unread
+mail as `✉ N`. Projects that need you (a blocked or failed member or leader,
+or unread mail) come first, then working, idle and not open ones. The filter
+matches the project, the host or a member's name. A host that doesn't answer
+within 1.5 seconds shows its last answer, marked `(stale)`, or one row saying
+it isn't answering. A host with an older rex-crew shows its projects without
+their state (`open` or `not open`). From a terminal:
+
+```sh
+rex-crew overview                 # this machine's crews and their state
+rex-crew overview --all-hosts     # and every host in `rex hosts` (--budget SECONDS, --json)
+```
 
 Panes that are missing are created, agents that aren't running are started
 again with their previous session, and the tab is brought to the front.
@@ -311,8 +325,10 @@ config on both machines (`rex config reload`).
 
 ### Cycling through open projects
 
-**Crew: Next Project** (shift+cmd+k) and **Crew: Previous Project**
-(shift+cmd+j) go to the next or previous crew project whose tab is open and
+**Crew: Next Project** and **Crew: Previous Project** have no key by
+default; bind them with `next_key` and `prev_key` (see [Palette
+options](#palette-options)), or run them from the palette. They go to the
+next or previous crew project whose tab is open and
 that this Rex app can show: this Mac's, and another host's only when Remote
 Control is on in the app. Other hosts' tabs are skipped otherwise; with
 nothing left to go to, the key shows an error naming the skipped tabs (pick
@@ -346,12 +362,13 @@ keys to work everywhere.
 
 Options of `setup()` in Rex's config:
 
-- `key`: the picker's shortcut, default `"alt+cmd+o"`. `false`, `""`,
+- `key`: the picker's shortcut, default `"shift+cmd+k"` (set
+  `key = "alt+cmd+o"` for the old one). `false`, `""`,
   `"none"` or `"off"` binds no key. A key your config already bound earlier
   is left alone, and the action's description in the palette says so; pass
   another `key` (or `"none"`).
-- `next_key` and `prev_key`: the cycling shortcuts, default `"shift+cmd+k"`
-  and `"shift+cmd+j"`; they work like `key`.
+- `next_key` and `prev_key`: shortcuts for Next/Previous Project, none by
+  default (for example `next_key = "shift+cmd+j"`); they work like `key`.
 - `hosts`: `false` lists only this machine's projects in the picker and
   cycles only through its tabs.
 

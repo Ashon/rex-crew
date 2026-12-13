@@ -107,13 +107,13 @@ brings it back.
 Say which members are up and what each one does. Tell them how to get back
 here after Rex or the computer restarts:
 
-- Rex command palette: **Crew: Open Project…** or alt+cmd+o (after
-  `rex-crew install-rex`), or
+- the crew picker: **Crew: Open Project…** or shift+cmd+k (after
+  `rex-crew install-rex`), which lists every crew with its state, or
 - a terminal: `rex-crew open PROJECT`
 
 Both open this project's tab, or rebuild it, and resume each agent's session.
-shift+cmd+k / shift+cmd+j (**Crew: Next/Previous Project**) cycle through
-crew tabs that are already open: this Mac's, and other hosts' only when
+**Crew: Next/Previous Project** (no key unless `next_key`/`prev_key` are set)
+cycle through crew tabs that are already open: this Mac's, and other hosts' only when
 Remote Control is on in the Rex app (otherwise they are skipped, and with
 nothing to go to the key says which, so pick one in the sidebar or use
 **Crew: Open Project…**).

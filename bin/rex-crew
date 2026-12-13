@@ -5349,9 +5349,226 @@ def all_host_rows(rex_bin, hosts=None, timeout=HOST_TIMEOUT, fetch=None, include
     return rows, skipped
 
 
+# -- Overview: every crew and how it's doing, for the picker -----------------
+#
+# shift+cmd+k opens Crew: Open Project…, which lists every crew project, here
+# and on each host, with its state: tab open or not, how many members work,
+# are blocked, done or stopped, and the leader's unread mail. Those that need
+# the user come first. This machine's rows come at once (from the relays'
+# status snapshots); each host answers one `crew_overview` call within a
+# budget shared by all of them, else its last answer is shown, marked stale.
+
+OVERVIEW_BUDGET = 1.5        # seconds the other hosts share
+OVERVIEW_KEEP = 7 * 86400    # seconds a host's last answer is kept to show as stale
+OVERVIEW_ORDER = ("working", "blocked", "done", "idle", "stopped", "error")
+OVERVIEW_GROUPS = ("attention", "working", "idle", "open", "not open", "host")
+
+
+def overview_counts(states):
+    counts = {}
+    for st in states:
+        key = {"running": "working", "shell": "idle", "-": None}.get(st, st)
+        if key:
+            counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
+def overview_finish(row):
+    """Add group and text to an overview row (also one from another host)."""
+    counts = row.get("counts") or {}
+    mail = int(row.get("mail") or 0)
+    if row.get("error"):
+        group, text = "host", row["error"]
+    elif row.get("plain"):
+        # An older rex-crew there: its projects, without their state.
+        tab = row.get("tab")
+        group = "not open" if tab is False else "open"
+        text = {True: "open", False: "not open"}.get(tab, "tab unknown")
+    elif not row.get("tab"):
+        group, text = "not open", "not open"
+    else:
+        if counts.get("blocked") or counts.get("error") or mail or \
+                row.get("leader") in ("blocked", "error"):
+            group = "attention"
+        elif counts.get("working") or row.get("leader") == "working":
+            group = "working"
+        else:
+            group = "idle"
+        parts = ["%d %s" % (counts[k], k) for k in OVERVIEW_ORDER if counts.get(k)]
+        if row.get("leader") in ("blocked", "error"):
+            parts.insert(0, "leader %s" % row["leader"])
+        text = " · ".join(parts) or "open"
+    if mail:
+        text += " · ✉ %d" % mail
+    if row.get("stale"):
+        text += " (stale)"
+    row["group"], row["text"] = group, text
+    return row
+
+
+def project_overview(project, rex, world):
+    """One project's overview row (this machine)."""
+    tab = open_tab(project, world) if world is not None else None
+    row = {"name": project.name, "root": project.root, "kind": project.kind,
+           "crew": [m["name"] for m in project.members()], "tab": tab is not None,
+           "counts": {}, "mail": unread_mail_count(project), "leader": None}
+    if tab is not None:
+        snap = read_snapshot(project)
+        if snap and snap.get("window_id") == tab["window_id"]:
+            members = snap.get("members") or []
+            states = {m.get("name"): m.get("state") for m in members}
+        else:  # no relay snapshot: ask Rex
+            states = {r["name"]: row_state(r) for r in member_rows(rex, project, world)}
+        row["leader"] = states.pop("leader", None)
+        row["counts"] = overview_counts(states.values())
+    return label_row(row)
+
+
+def local_overview_rows():
+    try:
+        rex = Rex()
+        world = World(rex)
+    except CrewError:
+        rex = world = None  # Rex is out of reach: no tab is known to be open
+    rows = []
+    for name in sorted(set(load_registry()) | set(home_crews())):
+        try:
+            project = load_project_by_name(name)
+            rows.append(overview_finish(project_overview(project, rex, world)))
+        except CrewError:
+            continue  # its config is gone; `projects` lists it as missing
+    return rows
+
+
+def overview_cache_path():
+    return os.path.join(state_home(), "overview-hosts.json")
+
+
+def plain_overview_rows(rows):
+    """Overview rows from crew_projects rows (an older rex-crew without
+    crew_overview): open or not, no member states. tab is None when that
+    host doesn't report tabs either."""
+    out = []
+    for r in rows:
+        if r.get("config") is False:
+            continue
+        out.append({"name": r.get("name"), "root": r.get("root"), "kind": r.get("kind"),
+                    "crew": r.get("crew") or [], "plain": True,
+                    "tab": (bool(r["tab"]) if "tab" in r else None),
+                    "counts": {}, "mail": 0, "leader": None})
+    return out
+
+
+def host_overview(rex_bin, host, timeout):
+    """(host_id, rows) from another host's crew_overview, or from its
+    crew_projects when its rex-crew is older (plain rows). Raises CrewError."""
+    started = time.monotonic()
+    try:
+        result = host_action(rex_bin, host, "crew_overview", None, timeout=timeout)
+    except CrewError as e:
+        if "no crew_overview action" not in str(e):
+            raise
+        left = max(0.3, timeout - (time.monotonic() - started))
+        host_id, rows = host_projects(rex_bin, host, left, tabs=True)
+        return host_id, plain_overview_rows(rows)
+    if not isinstance(result, dict):
+        raise CrewError("%s: unexpected answer from crew_overview" % host)
+    rows = result.get("overview")
+    try:
+        rows = json.loads(rows) if isinstance(rows, str) else rows
+    except ValueError:
+        raise CrewError("%s: crew_overview returned something that isn't JSON" % host)
+    if isinstance(rows, dict) and not rows:
+        rows = []
+    if not isinstance(rows, list):
+        raise CrewError("%s: unexpected answer from crew_overview" % host)
+    return result.get("host_id"), [r for r in rows if isinstance(r, dict) and r.get("name")]
+
+
+def overview_rows(rex_bin=None, hosts=None, budget=None, fetch=None, now=None):
+    """Every crew's overview row: this machine's, then each host's that answers
+    within the budget (they share it), else its last answer marked stale, or
+    one row saying the host isn't answering. Sorted: attention first, then
+    working, idle, not open; this machine before the hosts."""
+    budget = OVERVIEW_BUDGET if budget is None else budget
+    now = time.time() if now is None else now
+    hosts = [h for h in (hosts or []) if not is_local_host(h)]
+    fetch = fetch or (lambda h: host_overview(rex_bin, h, budget))
+    answers = {}
+
+    def ask(h):
+        try:
+            answers[h] = ("ok", fetch(h))
+        except CrewError as e:
+            answers[h] = ("error", str(e))
+        except Exception as e:  # never let one host break the list
+            answers[h] = ("error", "%s: %s" % (h, e))
+
+    me = [None]
+    threads = [threading.Thread(target=ask, args=(h,), daemon=True) for h in hosts]
+    if hosts and rex_bin:
+        threads.append(threading.Thread(
+            target=lambda: me.__setitem__(0, local_host_id(rex_bin, budget)), daemon=True))
+    deadline = time.monotonic() + budget
+    for t in threads:
+        t.start()
+    rows = local_overview_rows()  # meanwhile
+    for t in threads:
+        t.join(max(0.0, deadline - time.monotonic()))
+    cache = read_json(overview_cache_path(), {}) if hosts else {}
+    cache = cache if isinstance(cache, dict) else {}
+    changed = False
+    for order, h in enumerate(hosts, 1):
+        kind, value = answers.get(h, ("error", "%s: no answer within %gs" % (h, budget)))
+        if kind == "ok" and value[0] and me[0] and value[0] == me[0]:
+            continue  # this machine under another name
+        if kind == "ok":
+            got = [label_row(dict(r, stale=False), h) for r in value[1]]
+            cache[h] = {"at": now, "rows": value[1]}
+            changed = True
+        else:
+            old = cache.get(h) or {}
+            if old.get("rows") is not None and 0 <= now - float(old.get("at") or 0) < OVERVIEW_KEEP:
+                got = [label_row(dict(r, stale=True, stale_why=value), h) for r in old["rows"]]
+            else:
+                got = [label_row({"name": host_short(h), "error": "host not answering",
+                                  "why": value, "crew": []}, h)]
+        for r in got:
+            r["host_order"] = order
+            rows.append(overview_finish(r))
+    if changed:
+        try:
+            write_json(overview_cache_path(), cache)
+        except OSError:
+            pass
+    rank = {g: i for i, g in enumerate(OVERVIEW_GROUPS)}
+    rows.sort(key=lambda r: (rank.get(r.get("group"), 9), r.get("host_order") or 0,
+                             r.get("name") or ""))
+    return rows
+
+
+def cmd_overview(args):
+    rex_bin, hosts = None, []
+    if args.all_hosts:
+        rex_bin = find_rex()
+        hosts = rex_hosts(rex_bin, args.budget)
+    rows = overview_rows(rex_bin, hosts, budget=args.budget)
+    if args.json:
+        print(json.dumps(rows, indent=2, ensure_ascii=False))
+        return
+    if not rows:
+        print("no projects yet; run `rex-crew init` in a project root")
+        return
+    for r in rows:
+        print("%-20s %-14s %s" % (r["name"], r.get("host_name") or LOCAL, r["text"]))
+        if r.get("crew"):
+            print("%-20s %-14s crew: %s" % ("", "", ", ".join(r["crew"])))
+
+
 # -- Cycling through open project tabs ---------------------------------------
 #
-# shift+cmd+k / shift+cmd+j run `rex-crew cycle next|prev`. A keypress must not
+# Crew: Next/Previous Project (no default key; next_key/prev_key in setup{})
+# run `rex-crew cycle next|prev`. A keypress must not
 # wait on a slow host, so the other hosts' open tabs come from a cache: used
 # as is while fresh, used and refreshed in the background (`cycle --refresh`)
 # while merely recent. With nothing recent, the keypress starts that refresh
@@ -7239,6 +7456,15 @@ def build_parser():
     sp = add("whoami", cmd_whoami, "show which project and member this pane is")
     sp.add_argument("--json", action="store_true")
 
+    sp = add("overview", cmd_overview, "every crew project and its state: tab, members "
+             "working/blocked/done, unread mail (attention first)")
+    sp.add_argument("--json", action="store_true")
+    sp.add_argument("--all-hosts", action="store_true",
+                    help="also every host in `rex hosts` (a host that doesn't answer in "
+                    "time shows its last answer, marked stale)")
+    sp.add_argument("--budget", type=positive_seconds, default=OVERVIEW_BUDGET,
+                    help="seconds the other hosts share (default %(default)s)")
+
     sp = add("projects", cmd_projects, "list known projects")
     sp.add_argument("--all-hosts", action="store_true",
                     help="also list the projects of every host in `rex hosts`")
@@ -7274,7 +7500,7 @@ def build_parser():
     sp.add_argument("--reload-report", action="store_true", help=argparse.SUPPRESS)
 
     sp = add("cycle", cmd_cycle, "go to the next or previous crew project tab that is open, "
-             "on this machine and other hosts (what shift+cmd+k / shift+cmd+j do)")
+             "on this machine and other hosts (Crew: Next/Previous Project)")
     sp.add_argument("direction", nargs="?", choices=("next", "prev"))
     sp.add_argument("--block", help="the focused pane, which names the current tab "
                     "(default: this pane, $REX_BLOCK)")
@@ -7285,7 +7511,7 @@ def build_parser():
                     help="only print the target; don't switch to it")
     sp.add_argument("--client", help="the Rex app to switch (see `rex client ls`)")
     sp.add_argument("--app", action="store_true",
-                    help="for shift+cmd+k/j: go only to a tab the Rex app can show, switching "
+                    help="for the Next/Previous keys: go only to a tab the Rex app can show, switching "
                     "it to another host's tab itself when it allows that (Remote Control), "
                     "and say which tabs it skipped")
     sp.add_argument("--refresh", action="store_true",

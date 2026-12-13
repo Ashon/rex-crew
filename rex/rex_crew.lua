@@ -24,13 +24,13 @@
 --            Homebrew's opt/rex-crew/bin/rex-crew)
 --   python   the Python that runs it (default: the command's own #! line)
 --   rex_bin  the rex command rex-crew uses (default: rex-crew looks for it)
---   key      the shortcut for "Crew: Open Project…" (default: "alt+cmd+o");
---            false, "" or "none" binds no key. A key the config already
---            bound to something else is left alone, and the action's
---            description says so.
---   next_key the shortcut for "Crew: Next Project" (default: "shift+cmd+k")
---   prev_key the shortcut for "Crew: Previous Project" (default: "shift+cmd+j");
---            both work like key
+--   key      the shortcut for "Crew: Open Project…", the crew picker
+--            (default: "shift+cmd+k"); false, "" or "none" binds no key. A key
+--            the config already bound to something else is left alone, and
+--            the action's description says so.
+--   next_key the shortcut for "Crew: Next Project" (default: none)
+--   prev_key the shortcut for "Crew: Previous Project" (default: none); both
+--            work like key
 --   hosts    false (or "false") lists only this machine's projects in the
 --            picker and cycles only through its tabs (default: every host in
 --            `rex hosts` too)
@@ -103,10 +103,12 @@ local function default_cli()
 end
 
 -- Each action's key option and default shortcut, in the order they're bound.
+-- Next/previous have no default key: the picker (shift+cmd+k) shows every
+-- crew with its state, and next_key/prev_key bind them for those who want them.
 local KEYS = {
-  { option = "key", action = "crew_open", default = "alt+cmd+o" },
-  { option = "next_key", action = "crew_next", default = "shift+cmd+k" },
-  { option = "prev_key", action = "crew_prev", default = "shift+cmd+j" },
+  { option = "key", action = "crew_open", default = "shift+cmd+k" },
+  { option = "next_key", action = "crew_next", default = nil },
+  { option = "prev_key", action = "crew_prev", default = nil },
 }
 local OURS = {}
 for _, k in ipairs(KEYS) do OURS[k.action] = true end
@@ -195,36 +197,45 @@ local function crew_runner(cfg)
   end
 end
 
+-- One row per crew project, here and on each host, with its state (see
+-- `rex-crew overview`): those that need the user first. A host that doesn't
+-- answer within the budget shows its last answer, marked stale.
 local function pick_project(crew, cfg)
-  local argv = { "projects", "--json" }
+  local argv = { "overview", "--json" }
   if cfg.hosts then argv[#argv + 1] = "--all-hosts" end
-  local projects = rex.json.decode(crew(argv))
-  local items, rows = {}, {}
-  for _, p in ipairs(projects) do
-    if p.config then
-      local id = tostring(#items + 1)
-      rows[id] = p
-      local remote = type(p.host) == "string" and p.host ~= ""
-      items[#items + 1] = {
-        id = id,
-        title = p.label or p.name,
-        subtitle = p.kind == "home" and (p.root .. " · home crew") or p.root,
-        detail = table.concat(p.crew or {}, ", "),
-        icon = remote and "server" or "folder",
-      }
-    end
+  local rows = rex.json.decode(crew(argv, 15))
+  local items, picks = {}, {}
+  for _, p in ipairs(rows) do
+    local id = tostring(#items + 1)
+    picks[id] = p
+    local remote = type(p.host) == "string" and p.host ~= ""
+    local where = remote and tostring(p.host_name or p.host) or "this machine"
+    local crew_names = type(p.crew) == "table" and table.concat(p.crew, ", ") or ""
+    -- The app's pick items have no keywords; the host is in the title and the
+    -- members in the subtitle, so the filter finds them whichever fields it reads.
+    items[#items + 1] = {
+      id = id,
+      title = p.error and where or (remote and (tostring(p.name) .. " · " .. where) or tostring(p.name)),
+      subtitle = tostring(p.text or "") .. (crew_names ~= "" and (" — " .. crew_names) or ""),
+      detail = where,
+      icon = remote and "server" or "folder",
+    }
   end
   if #items == 0 then
     error("rex-crew: no projects yet; run `rex-crew init` in a project root", 0)
   end
   local picked = rex.ui.pick{
     title = "Open crew project",
-    placeholder = "Filter projects",
+    placeholder = "Filter by project, host or member",
     confirm = "Open",
     items = items,
   }
   if picked == nil then return nil end
-  local row = rows[picked]
+  local row = picks[picked]
+  if row.error then
+    error("rex-crew: " .. tostring(row.host_name or row.host) .. " isn't answering ("
+          .. tostring(row.why or row.error) .. ")", 0)
+  end
   local host = row.host
   if type(host) ~= "string" or host == "" then host = nil end
   return row.name, host
@@ -391,6 +402,22 @@ local function define_actions(crew, cfg)
       end
       -- Kept as JSON text, like crew_projects.
       return { result = crew(argv, 220, true) }
+    end,
+  }
+
+  -- The picker on other machines asks this host how its crews are doing.
+  rex.action{
+    name = "crew_overview",
+    title = "Crew: Overview",
+    description = "Return this host's rex-crew projects and their state (used by "
+      .. "Crew: Open Project… on other machines)",
+    category = "Crew",
+    keywords = "rex-crew crew overview projects state host",
+    run = function(ctx, args)
+      local host_id
+      local ok, status = pcall(rex.call, "server.status")
+      if ok and type(status) == "table" then host_id = status.host_id end
+      return { host_id = host_id, overview = crew({ "overview", "--json" }, 10) }
     end,
   }
 

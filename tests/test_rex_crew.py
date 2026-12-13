@@ -5028,6 +5028,199 @@ class AllHostRowsTest(TempHomeCase):
         self.assertEqual([r["label"] for r in rows], ["p \u00b7 h"])
 
 
+class OverviewTest(TempHomeCase):
+    """`rex-crew overview`: every crew and its state, attention first."""
+
+    # name -> (tab open, {member: state}, unread mail)
+    CREWS = {
+        "calm": (True, {"leader": "idle", "a": "idle", "b": "idle"}, 0),
+        "busy": (True, {"leader": "working", "a": "working", "b": "idle"}, 0),
+        "stuck": (True, {"leader": "idle", "a": "blocked", "b": "working"}, 0),
+        "shut": (False, {}, 0),
+        "mail": (True, {"leader": "idle", "a": "done", "b": "idle"}, 2),
+    }
+
+    def setUp(self):
+        super().setUp()
+        self.projects = {}
+        for name, (open_, states, _) in self.CREWS.items():
+            cfg = copy_config()
+            cfg["project"] = name
+            cfg["crew"] = [{"name": "a", "agent": "claude"}, {"name": "b", "agent": "claude"}]
+            project = self.make_project(cfg)
+            project.save_state()
+            rc.register(project.name, project.root)
+            self.projects[name] = project
+            if open_:
+                rows = [{"name": m, "agent": "claude", "pane": "open", "running": True,
+                         "state": st, "msg": None, "pending": 0} for m, st in states.items()]
+                rc.write_snapshot(project, rows, "window:" + name)
+        tabs = {n: {"session_id": "s", "window_id": "window:" + n, "blocks": []}
+                for n, (open_, _, _) in self.CREWS.items() if open_}
+        mail = {n: m for n, (_, _, m) in self.CREWS.items()}
+        for name, value in (("Rex", lambda: object()), ("World", lambda rex: object()),
+                            ("open_tab", lambda project, world: tabs.get(project.name)),
+                            ("unread_mail_count", lambda project: mail.get(project.name, 0)),
+                            ("local_host_id", lambda *a: "host-local")):
+            patcher = mock_attr(rc, name, value)
+            patcher.__enter__()
+            self.addCleanup(patcher.__exit__, None, None, None)
+
+    def test_attention_first_then_working_idle_not_open(self):
+        rows = rc.overview_rows()
+        self.assertEqual([r["name"] for r in rows], ["mail", "stuck", "busy", "calm", "shut"])
+        self.assertEqual([r["group"] for r in rows],
+                         ["attention", "attention", "working", "idle", "not open"])
+        text = {r["name"]: r["text"] for r in rows}
+        self.assertEqual(text["stuck"], "1 working \u00b7 1 blocked")
+        self.assertEqual(text["busy"], "1 working \u00b7 1 idle")
+        self.assertEqual(text["calm"], "2 idle")
+        self.assertEqual(text["mail"], "1 done \u00b7 1 idle \u00b7 \u2709 2")
+        self.assertEqual(text["shut"], "not open")
+        self.assertTrue(all(r["host"] is None and r["host_name"] == "local" for r in rows))
+        self.assertEqual(rows[0]["crew"], ["a", "b"])
+
+    def test_a_blocked_leader_needs_attention(self):
+        project = self.projects["calm"]
+        rc.write_snapshot(project, [{"name": "leader", "agent": "claude", "pane": "open",
+                                     "running": True, "state": "blocked", "msg": None,
+                                     "pending": 0}], "window:calm")
+        row = [r for r in rc.overview_rows() if r["name"] == "calm"][0]
+        self.assertEqual((row["group"], row["text"]), ("attention", "leader blocked"))
+
+    def remote(self, name, group_state):
+        return {"name": name, "root": "/r/" + name, "kind": "home", "crew": ["x", "y"],
+                "tab": True, "counts": {group_state: 1}, "mail": 0, "leader": "idle"}
+
+    def test_hosts_sorted_into_the_same_groups(self):
+        answers = {"pro.ts.net": ("host-pro", [self.remote("far", "blocked"),
+                                               self.remote("near", "working")])}
+        rows = rc.overview_rows("rex", ["pro.ts.net"], fetch=lambda h: answers[h])
+        self.assertEqual([(r["name"], r["host_name"]) for r in rows],
+                         [("mail", "local"), ("stuck", "local"), ("far", "pro"),
+                          ("busy", "local"), ("near", "pro"), ("calm", "local"),
+                          ("shut", "local")])
+        far = [r for r in rows if r["name"] == "far"][0]
+        self.assertEqual(far["host"], "pro.ts.net")
+        self.assertFalse(far["stale"])
+
+    def test_slow_hosts_share_the_budget_and_show_their_last_answer(self):
+        import threading
+        release = threading.Event()
+        self.addCleanup(release.set)
+        slow = set()
+
+        def fetch(h):
+            if h in slow:
+                release.wait(30)
+                raise rc.CrewError("late")
+            return ("host-" + h, [self.remote(h + "-proj", "working")])
+
+        rc.overview_rows("rex", ["a", "b"], fetch=fetch)  # both answer: cached
+        slow.update(["a", "b", "c"])
+        started = time.monotonic()
+        rows = rc.overview_rows("rex", ["a", "b", "c"], budget=0.3, fetch=fetch)
+        self.assertLess(time.monotonic() - started, 1.5)  # one budget, not one each
+        by = {r["host_name"]: r for r in rows if r["host"]}
+        self.assertTrue(by["a"]["stale"])
+        self.assertTrue(by["a"]["text"].endswith("(stale)"), by["a"]["text"])
+        self.assertIn("no answer within", by["a"]["stale_why"])
+        self.assertEqual(by["a"]["name"], "a-proj")
+        self.assertEqual((by["c"]["text"], by["c"]["group"]), ("host not answering", "host"))
+        self.assertEqual(rows[-1]["host_name"], "c")  # after every crew
+
+    def test_a_down_host_keeps_its_cache_and_a_very_old_cache_is_dropped(self):
+        rc.overview_rows("rex", ["a"], fetch=lambda h: ("host-a", [self.remote("p", "idle")]),
+                         now=1000.0)
+
+        def down(h):
+            raise rc.CrewError("a: connection refused")
+
+        rows = rc.overview_rows("rex", ["a"], fetch=down, now=2000.0)
+        row = [r for r in rows if r["host"]][0]
+        self.assertEqual((row["name"], row["stale"]), ("p", True))
+        self.assertIn("connection refused", row["stale_why"])
+        rows = rc.overview_rows("rex", ["a"], fetch=down, now=1000.0 + rc.OVERVIEW_KEEP + 1)
+        row = [r for r in rows if r["host"]][0]
+        self.assertEqual(row["text"], "host not answering")
+
+    def test_this_machine_under_another_name_is_left_out(self):
+        rows = rc.overview_rows("rex", ["me.ts.net", "local"],
+                                fetch=lambda h: ("host-local", [self.remote("dup", "idle")]))
+        self.assertEqual([r for r in rows if r["host"]], [])
+
+    def test_host_overview_parses_the_actions_answer(self):
+        answer = {"host_id": "h1", "overview": json.dumps([self.remote("p", "idle"), {"x": 1}])}
+        with mock_attr(rc, "host_action", lambda *a, **k: answer):
+            self.assertEqual(rc.host_overview("rex", "pro", 1.0)[1][0]["name"], "p")
+            self.assertEqual(len(rc.host_overview("rex", "pro", 1.0)[1]), 1)
+        with mock_attr(rc, "host_action", lambda *a, **k: {"overview": {}}):
+            self.assertEqual(rc.host_overview("rex", "pro", 1.0), (None, []))
+        with mock_attr(rc, "host_action", lambda *a, **k: {"overview": "not json"}):
+            with self.assertRaises(rc.CrewError):
+                rc.host_overview("rex", "pro", 1.0)
+
+    def test_an_older_host_shows_plain_rows_from_crew_projects(self):
+        calls = []
+
+        def action(rex_bin, host, name, args=None, timeout=None):
+            calls.append((name, args))
+            if name == "crew_overview":
+                raise rc.CrewError("%s: no crew_overview action there (rex-crew is missing or "
+                                   "older than this one)" % host)
+            return {"host_id": "h-old", "projects": json.dumps([
+                {"name": "up", "root": "/u", "crew": ["a"], "config": True,
+                 "tab": {"session_id": "s", "window_id": "w", "blocks": []}},
+                {"name": "down", "root": "/d", "crew": ["b"], "config": True, "tab": None},
+                {"name": "broken", "config": False}])}
+
+        with mock_attr(rc, "host_action", action):
+            rows = rc.overview_rows("rex", ["old.ts.net"])
+        self.assertEqual(calls, [("crew_overview", None), ("crew_projects", {"tabs": True})])
+        far = [(r["name"], r["group"], r["text"]) for r in rows if r["host"]]
+        self.assertEqual(far, [("up", "open", "open"), ("down", "not open", "not open")])
+        names = [r["name"] for r in rows]
+        self.assertLess(names.index("calm"), names.index("up"))  # after the idle crews
+        self.assertLess(names.index("up"), names.index("shut"))
+        # A host so old it reports no tabs.
+        with mock_attr(rc, "host_action", lambda *a, **k: (_ for _ in ()).throw(
+                rc.CrewError("x: no crew_overview action there")) if a[2] == "crew_overview"
+                else {"host_id": "h", "projects": [{"name": "p", "config": True}]}):
+            row = [r for r in rc.overview_rows("rex", ["x"]) if r["host"]][0]
+        self.assertEqual((row["group"], row["text"]), ("open", "tab unknown"))
+
+    def test_other_host_errors_dont_fall_back(self):
+        calls = []
+
+        def action(rex_bin, host, name, args=None, timeout=None):
+            calls.append(name)
+            raise rc.CrewError("%s: connection refused" % host)
+
+        with mock_attr(rc, "host_action", action):
+            rows = rc.overview_rows("rex", ["h"])
+        self.assertEqual(calls, ["crew_overview"])
+        self.assertEqual([r["text"] for r in rows if r["host"]], ["host not answering"])
+
+    def test_without_a_snapshot_it_asks_rex(self):
+        os.remove(rc.snapshot_path(self.projects["busy"]))
+        rows = [{"name": "leader", "pane": "open", "running": True, "state": "idle"},
+                {"name": "a", "pane": "open", "running": False, "state": None},
+                {"name": "b", "pane": "missing", "running": False, "state": None}]
+        with mock_attr(rc, "member_rows", lambda rex, project, world: rows):
+            row = [r for r in rc.overview_rows() if r["name"] == "busy"][0]
+        self.assertEqual((row["group"], row["text"]), ("idle", "1 stopped"))
+
+    def test_cli(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc.main(["overview", "--json"])
+        self.assertEqual(json.loads(out.getvalue())[0]["name"], "mail")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc.main(["overview"])
+        self.assertIn("\u2709 2", out.getvalue())
+
+
 class HostProjectsTest(unittest.TestCase):
     def test_host_id_from_the_action_or_from_whoami(self):
         asked = []
@@ -5592,14 +5785,13 @@ class RexConfigCheckTest(unittest.TestCase):
 
     def test_defines_list_action_and_binds_the_picker(self):
         report, _ = self.check(self.loader(rc.rex_lua_dir()))
-        self.assertIn("crew_projects", [a["name"] for a in report["actions"]])
+        names = [a["name"] for a in report["actions"]]
+        for name in ("crew_projects", "crew_overview", "crew_next", "crew_prev"):
+            self.assertIn(name, names)
         open_args = [a for a in report["actions"] if a["name"] == "crew_open"][0]["args"]
         self.assertIn("host", json.dumps(open_args))
-        self.assertEqual(report["bindings"], 3)  # alt+cmd+o, shift+cmd+k, shift+cmd+j
+        self.assertEqual(report["bindings"], 1)  # shift+cmd+k: the picker, nothing else
         self.assertEqual(report["diagnostics"], [])
-        names = [a["name"] for a in report["actions"]]
-        self.assertIn("crew_next", names)
-        self.assertIn("crew_prev", names)
         update = [a for a in report["actions"] if a["name"] == "crew_update"][0]["args"]
         for arg in ("check", "restart_idle", "all_projects", "reload_report"):
             self.assertIn(arg, json.dumps(update))
@@ -5607,8 +5799,9 @@ class RexConfigCheckTest(unittest.TestCase):
         self.assertIn("tabs", json.dumps(lists))
 
     def test_key_option(self):
-        for options, count in (('{ key = "none" }', 2), ('{ key = "" }', 2),
-                               ('{ key = "ctrl+shift+o" }', 3), ('{ hosts = "false" }', 3),
+        for options, count in (('{ key = "none" }', 0), ('{ key = "" }', 0),
+                               ('{ key = "ctrl+shift+o" }', 1), ('{ hosts = "false" }', 1),
+                               ('{ key = "alt+cmd+o" }', 1),  # the old key, when asked for
                                ('{ next_key = false, prev_key = "none" }', 1),
                                ('{ key = "off", next_key = "", prev_key = "0" }', 0),
                                ('{ next_key = "ctrl+alt+n", prev_key = "ctrl+alt+p" }', 3)):
@@ -5620,35 +5813,28 @@ class RexConfigCheckTest(unittest.TestCase):
         return [a for a in report["actions"] if a["name"] == name][0].get(
             "description") or ""
 
-    def test_leaves_cycle_keys_the_user_bound_alone(self):
-        user = 'rex.bind("Cmd+Shift+K", "pane.zoom")\n'
-        report, _ = self.check(user + self.loader(rc.rex_lua_dir()))
-        self.assertEqual(report["bindings"], 3)  # the user's, crew_open's, crew_prev's
-        self.assertIn("already bound to pane.zoom", self.crew_open_description(report, "crew_next"))
-        self.assertIn("next_key = ...", self.crew_open_description(report, "crew_next"))
-        self.assertNotIn("already bound", self.crew_open_description(report, "crew_prev"))
-        self.assertEqual(report["diagnostics"], [])
-
     def test_a_cycle_key_on_rex_crews_own_key_is_skipped(self):
         # prev_key set to what crew_open already binds: the second one gives way.
-        report, _ = self.check(self.rexd('{ prev_key = "option+cmd+o" }'))
-        self.assertEqual(report["bindings"], 2)
+        report, _ = self.check(self.rexd('{ prev_key = "cmd+shift+k" }'))
+        self.assertEqual(report["bindings"], 1)
         self.assertIn("already bound to crew_open", self.crew_open_description(report, "crew_prev"))
+        self.assertNotIn("already bound", self.crew_open_description(report, "crew_next"))
 
     def test_leaves_a_key_the_user_bound_alone(self):
         # The default key, written another way, already bound by the user.
-        user = 'rex.bind("Cmd+Option+O", "pane.split", { direction = "down" })\n'
+        user = 'rex.bind("Cmd+Shift+K", "pane.split", { direction = "down" })\n'
         report, _ = self.check(user + self.loader(rc.rex_lua_dir()))
-        self.assertEqual(report["bindings"], 3)  # the user's and the two cycle keys
+        self.assertEqual(report["bindings"], 1)  # only the user's
         self.assertIn("already bound to pane.split", self.crew_open_description(report))
+        self.assertIn("key = ...", self.crew_open_description(report))
         # A sequence that starts with the key counts too.
-        report, _ = self.check('rex.bind("alt+cmd+o>x", "pane.zoom")\n'
+        report, _ = self.check('rex.bind("shift+cmd+k>x", "pane.zoom")\n'
                                + self.loader(rc.rex_lua_dir()))
-        self.assertEqual(report["bindings"], 3)
-        # The user's shift+cmd+o (the old default) leaves the new default free.
-        report, _ = self.check('rex.bind("shift+cmd+o", "pane.split", { direction = "down" })\n'
+        self.assertEqual(report["bindings"], 1)
+        # The user's alt+cmd+o (the old default) leaves the new default free.
+        report, _ = self.check('rex.bind("alt+cmd+o", "pane.split", { direction = "down" })\n'
                                + self.loader(rc.rex_lua_dir()))
-        self.assertEqual(report["bindings"], 4)
+        self.assertEqual(report["bindings"], 2)
         self.assertNotIn("already bound", self.crew_open_description(report))
 
     def test_default_key_is_free_in_the_users_init_lua(self):
@@ -5658,8 +5844,7 @@ class RexConfigCheckTest(unittest.TestCase):
         with open(path) as f:
             keys = re.findall(r'rex\.bind\("([^"]+)"', f.read())
         norm = lambda k: "+".join(sorted(k.lower().replace("option", "alt").split("+")))
-        for key in ("alt+cmd+o", "shift+cmd+k", "shift+cmd+j"):
-            self.assertNotIn(norm(key), [norm(k) for k in keys])
+        self.assertNotIn(norm("shift+cmd+k"), [norm(k) for k in keys])
 
 
 STUB_CLAUDE = r"""#!%s
