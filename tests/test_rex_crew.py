@@ -3341,6 +3341,33 @@ class UpdateStepsTest(TempHomeCase):
             self.assertEqual(done, [])  # not the pane running the update
             self.assertIn({"project": "demo", "name": "alpha", "reason": "this pane"}, skipped)
 
+    def test_restart_idle_members_waits_for_background_tasks(self):
+        # Idle, but still running background shells (Claude Code's task
+        # records): a restart would kill them.
+        project = self.make_project()
+        rows = [{"name": "leader", "pane": "open", "running": True, "state": "idle"},
+                {"name": "alpha", "agent": "claude", "pane": "open", "running": True,
+                 "state": "idle"},
+                {"name": "bob", "agent": "claude", "pane": "open", "running": True,
+                 "state": "idle"}]
+        states = {"b-alpha": {"state": "idle", "app": "claude-code", "tasks": 2},
+                  "b-bob": {"state": "idle", "app": "claude-code"}}
+        project.state["crew"] = {"alpha": {"block_id": "b-alpha"}, "bob": {"block_id": "b-bob"}}
+        project.save_state()  # project.lock() reads it again
+        done = []
+        fake = types.SimpleNamespace(bin="rex", program_state=lambda b, s: states[b],
+                                     screen_vt=lambda b: "")
+        with mock_attr(rc, "Rex", lambda: fake), \
+                mock_attr(rc, "World", lambda r: None), \
+                mock_attr(rc, "member_rows", lambda r, p, w: [dict(x) for x in rows]), \
+                mock_attr(rc, "restart_member", lambda r, p, w, m, fresh=False:
+                          done.append(m["name"])), \
+                mock_attr(rc, "ensure_relay", lambda *a: None):
+            restarted, skipped = rc.restart_idle_members([project])
+        self.assertEqual(done, ["bob"])
+        self.assertEqual({s["name"]: s["reason"] for s in skipped},
+                         {"alpha": "background tasks"})
+
     def test_update_on_host(self):
         calls = []
         replies = [{"result": json.dumps({"status": "updated", "reload": {"scheduled": True},

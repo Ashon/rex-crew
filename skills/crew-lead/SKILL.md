@@ -48,7 +48,7 @@ stop and delegate it instead.
 | Read the end of a member's pane | `rex-crew peek NAME` (`-n 80` for more) |
 | Read the crew's reports | `rex-crew mail next` (one at a time); `rex-crew mail` lists unread, `rex-crew mail all` the history |
 | Messages so far, or not yet delivered | `rex-crew log`, `rex-crew log --pending` |
-| Restart a stuck member | `rex-crew restart NAME` (`--fresh` for a new session) |
+| Restart a stuck member | `rex-crew restart NAME` (`--fresh` for a new session); it refuses a member that is working or has background tasks running: `--force` to restart it anyway |
 | Change a member's effort (or model) | `rex-crew set effort LEVEL --for NAME`, then `rex-crew restart NAME` |
 | Update rex-crew (the user asks) | `rex-crew update --restart-idle` (`--check` first to see what changes); then tell the user to restart the leader by hand |
 | Bring the tab back in shape | `rex-crew open` |

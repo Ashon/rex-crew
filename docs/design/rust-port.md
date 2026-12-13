@@ -247,6 +247,12 @@ These are where a port can go wrong quietly. Each gets golden tests before it is
      is found between rules of `─`.
    - It recognizes dim (suggested) text, "↑ N more" rules and the shell-mode `!` line.
    - `program_state` and `is_shell_process` decide idle, done, busy or shell.
+   - Claude Code's `program_status` records with an `id` are its background tasks (shells,
+     subagents), not sessions as OpenCode's are: its root record wins, and `tasks` counts
+     the running ones. A root "working" that reads "N shells still running" while tasks
+     run is idle (the turn is over). `background_tasks` (the records, else the footer's
+     "N shells" on the last screen line, `background_on_screen`) holds restarts "when
+     idle" (re-crew, `--restart-idle`) as "background tasks".
    - Any drift here types into a user's half-written prompt.
 3. **Relay self re-exec** (`CodeWatch`, `smoke_test`, `restart_relay`):
    - It watches `stable_script()`'s `(ino, size, mtime_ns)` and waits one more check for the

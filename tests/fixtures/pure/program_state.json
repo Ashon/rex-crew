@@ -1,6 +1,6 @@
 {
  "function": "program_state",
- "about": "An agent's state from its program_status records: args are the `block call program_status` answer and the member's session id.",
+ "about": "An agent's state from its program_status records: args are the `block call program_status` answer and the member's session id. Claude Code's records with an id are background tasks, not sessions: its root record wins, \"tasks\" counts the running ones (the key only when some run), and a root \"working\" that says \"N ... still running\" while tasks run is idle (the turn is over).",
  "cases": [
   {
    "name": "no records",
@@ -174,6 +174,213 @@
     "state": "idle",
     "msg": null,
     "app": null,
+    "at": "2"
+   }
+  },
+  {
+   "name": "claude: tasks aren't sessions (mid-turn stays working)",
+   "args": [
+    {
+     "records": [
+      {
+       "state": "working",
+       "app": "claude-code",
+       "msg": "Running tests",
+       "updated_at": "3"
+      },
+      {
+       "id": "b1",
+       "state": "working",
+       "app": "claude-code",
+       "title": "a shell",
+       "updated_at": "4"
+      }
+     ]
+    },
+    "S"
+   ],
+   "want": {
+    "state": "working",
+    "msg": "Running tests",
+    "app": "claude-code",
+    "at": "3",
+    "tasks": 1
+   }
+  },
+  {
+   "name": "claude: turn over, shells still running",
+   "args": [
+    {
+     "records": [
+      {
+       "state": "working",
+       "app": "claude-code",
+       "msg": "2 shells still running",
+       "updated_at": "3"
+      },
+      {
+       "id": "b1",
+       "state": "working",
+       "app": "claude-code",
+       "title": "a shell",
+       "updated_at": "4"
+      },
+      {
+       "id": "b2",
+       "state": "working",
+       "app": "claude-code",
+       "title": "a shell",
+       "updated_at": "4"
+      }
+     ]
+    },
+    "S"
+   ],
+   "want": {
+    "state": "idle",
+    "msg": "2 shells still running",
+    "app": "claude-code",
+    "at": "3",
+    "tasks": 2
+   }
+  },
+  {
+   "name": "claude: idle root with a task",
+   "args": [
+    {
+     "records": [
+      {
+       "state": "idle",
+       "app": "claude-code",
+       "msg": null,
+       "updated_at": "3"
+      },
+      {
+       "id": "b1",
+       "state": "working",
+       "app": "claude-code",
+       "title": "a shell",
+       "updated_at": "4"
+      }
+     ]
+    },
+    null
+   ],
+   "want": {
+    "state": "idle",
+    "msg": null,
+    "app": "claude-code",
+    "at": "3",
+    "tasks": 1
+   }
+  },
+  {
+   "name": "claude: finished tasks don't count",
+   "args": [
+    {
+     "records": [
+      {
+       "state": "idle",
+       "app": "claude-code",
+       "msg": null,
+       "updated_at": "3"
+      },
+      {
+       "id": "b1",
+       "state": "done",
+       "app": "claude-code",
+       "title": "a shell",
+       "updated_at": "4"
+      }
+     ]
+    },
+    "S"
+   ],
+   "want": {
+    "state": "idle",
+    "msg": null,
+    "app": "claude-code",
+    "at": "3"
+   }
+  },
+  {
+   "name": "claude: 'still running' without a running task stays working",
+   "args": [
+    {
+     "records": [
+      {
+       "state": "working",
+       "app": "claude-code",
+       "msg": "2 shells still running",
+       "updated_at": "3"
+      },
+      {
+       "id": "b1",
+       "state": "done",
+       "app": "claude-code",
+       "title": "a shell",
+       "updated_at": "4"
+      }
+     ]
+    },
+    "S"
+   ],
+   "want": {
+    "state": "working",
+    "msg": "2 shells still running",
+    "app": "claude-code",
+    "at": "3"
+   }
+  },
+  {
+   "name": "claude: blocked with a task stays blocked",
+   "args": [
+    {
+     "records": [
+      {
+       "state": "blocked",
+       "app": "claude-code",
+       "msg": "Allow edit?",
+       "updated_at": "3"
+      },
+      {
+       "id": "b1",
+       "state": "working",
+       "app": "claude-code",
+       "title": "a shell",
+       "updated_at": "4"
+      }
+     ]
+    },
+    "S"
+   ],
+   "want": {
+    "state": "blocked",
+    "msg": "Allow edit?",
+    "app": "claude-code",
+    "at": "3",
+    "tasks": 1
+   }
+  },
+  {
+   "name": "opencode: sessions aren't tasks",
+   "args": [
+    {
+     "records": [
+      {
+       "id": "OTHER",
+       "state": "working",
+       "updated_at": "2",
+       "app": "opencode"
+      }
+     ]
+    },
+    null
+   ],
+   "want": {
+    "state": "working",
+    "msg": null,
+    "app": "opencode",
     "at": "2"
    }
   }

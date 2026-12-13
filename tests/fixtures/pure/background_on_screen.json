@@ -1,0 +1,31 @@
+{
+ "function": "background_on_screen",
+ "about": "How many background tasks Claude Code's footer (the screen's last non-empty line) says run, from a `format vt` screen (vt/FILE; null: no answer). Screens 20-22 are a real Claude Code 2.1.346 pane; 23 adds a conversation line that mentions shells, which doesn't count.",
+ "cases": [
+  {
+   "name": "working, none",
+   "screen": "20-claude-working-no-background.vt",
+   "want": 0
+  },
+  {
+   "name": "working, one shell",
+   "screen": "21-claude-working-one-shell.vt",
+   "want": 1
+  },
+  {
+   "name": "idle, three shells",
+   "screen": "22-claude-idle-three-shells.vt",
+   "want": 3
+  },
+  {
+   "name": "only in the conversation",
+   "screen": "23-claude-shells-only-in-the-conversation.vt",
+   "want": 0
+  },
+  {
+   "name": "no answer",
+   "screen": null,
+   "want": 0
+  }
+ ]
+}

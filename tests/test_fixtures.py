@@ -98,6 +98,7 @@ ADAPTERS = {
     "program_state": program_state,
     "user_setup_options": user_setup_options_case,
     "prompt_input": None,  # its cases name a screen file: see test_prompt_input
+    "background_on_screen": None,  # the same: see test_background_on_screen
     "cycle": None,         # a file of its own shape: see test_cycle
     "find_codex_session": None,  # a tree of files per case: see test_find_codex_session
 }
@@ -127,8 +128,14 @@ class PureFixturesTest(unittest.TestCase):
                 self.assertEqual(rc.prompt_input(read_vt(case["screen"]), case["marker"]),
                                  case["want"])
 
+    def test_background_on_screen(self):
+        for case in load("background_on_screen")["cases"]:
+            with self.subTest(case=case["name"]):
+                self.assertEqual(rc.background_on_screen(read_vt(case["screen"])), case["want"])
+
     def test_every_screen_is_used(self):
-        used = {c["screen"] for c in load("prompt_input")["cases"]}
+        used = {c["screen"] for name in ("prompt_input", "background_on_screen")
+                for c in load(name)["cases"]}
         files = {n for n in os.listdir(os.path.join(FIXTURES, "vt")) if n.endswith(".vt")}
         self.assertEqual(files, used - {None})
 

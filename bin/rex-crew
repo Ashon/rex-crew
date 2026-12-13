@@ -618,20 +618,37 @@ class Rex:
         ID as the record's id, next to a root record for the whole program.
         When the member's session is known, its own record wins; records of
         other sessions in the same pane don't describe this member.
+
+        Claude Code's records with an id are its background tasks (shells,
+        subagents), not sessions: its root record wins, and "tasks" counts
+        the tasks still running (the key only when some do). Once its turn
+        is over while they run, the root reads "working", "N shells still
+        running": that is reported as idle (the prompt is free), with the
+        tasks; a restart would still kill them (background_tasks()).
         """
         data = self.block_call(block, "program_status") or {}
         records = data.get("records") or []
         if not records:
             return None
         latest = lambda rs: max(rs, key=lambda r: r.get("updated_at") or "")
+        roots = [r for r in records if not r.get("id")]
         with_id = [r for r in records if r.get("id")]
+        if any(r.get("app") in TASK_RECORD_APPS for r in records):
+            tasks = sum(1 for r in with_id if r.get("state") == "working")
+            rec = latest(roots or records)
+            out = {"state": rec.get("state"), "msg": rec.get("msg") or rec.get("title"),
+                   "app": rec.get("app"), "at": rec.get("updated_at")}
+            if tasks:
+                out["tasks"] = tasks
+                if out["state"] == "working" and TASKS_LEFT_RE.match(out["msg"] or ""):
+                    out["state"] = "idle"
+            return out
         if session and with_id:
             own = [r for r in with_id if r.get("id") == session]
             if not own:
                 return {"state": "idle", "msg": None, "app": with_id[0].get("app")}
             rec = latest(own)
         else:
-            roots = [r for r in records if not r.get("id")]
             rec = latest(roots or records)
         return {"state": rec.get("state"), "msg": rec.get("msg") or rec.get("title"),
                 "app": rec.get("app"), "at": rec.get("updated_at")}
@@ -3133,6 +3150,46 @@ STATE_COLORS = {"working": "33", "running": "33", "done": "32", "blocked": "1;31
                 "error": "31", "stopped": "31", "idle": "2", "shell": "2", "-": "2"}
 
 
+# Apps whose program_status records with an id are background tasks, not
+# sessions (Claude Code: one per background shell or subagent).
+TASK_RECORD_APPS = ("claude-code",)
+
+# Claude Code's root record once its turn is over while background tasks run.
+TASKS_LEFT_RE = re.compile(r"\d+ [a-z ]+ still running$")
+
+# Claude Code's footer (the screen's last line) while background work runs:
+# "⏵⏵ auto mode on · 3 shells · /tasks to see subagents · ↓ to manage".
+BACKGROUND_FOOTER_RE = re.compile(
+    r"(?:^|\u00b7)\s*(\d+)\s+(?:shells?|agents?|subagents?|background tasks?|tasks?)"
+    r"\s*(?:\u00b7|$)")
+
+
+def background_on_screen(vt):
+    """How many background tasks Claude Code's footer (the screen's last
+    non-empty line) says run, from a `format vt` screen; 0 for none or no
+    screen. A count in the conversation above doesn't count."""
+    if not vt:
+        return 0
+    text = re.sub(r"\x1b\[[0-9;:?]*[A-Za-z]", "", vt)
+    lines = [l.strip() for l in text.replace("\r", "").split("\n") if l.strip()]
+    if not lines:
+        return 0
+    m = BACKGROUND_FOOTER_RE.search(lines[-1])
+    return int(m.group(1)) if m else 0
+
+
+def background_tasks(rex, block, st, agent=None):
+    """How many background tasks (shells, subagents) a Claude Code member
+    runs: its task records (program_state's "tasks"), else its footer (a
+    version that doesn't report them as records). A restart would kill
+    them, so restarts "when idle" wait (recrew, update --restart-idle)."""
+    if (st or {}).get("tasks"):
+        return st["tasks"]
+    if (st or {}).get("app") in TASK_RECORD_APPS or agent == "claude":
+        return background_on_screen(rex.screen_vt(block))
+    return 0
+
+
 def row_state(row):
     """The one-word state `status` shows for a member row."""
     if row["pane"] != "open":
@@ -4664,6 +4721,15 @@ def member_rows(rex, project, world, learned=None):
                 row["state_reported"] = bool(st and st.get("state"))
             if st:
                 row["state"], row["msg"] = st.get("state"), st.get("msg")
+                if st.get("tasks"):
+                    row["background"] = st["tasks"]
+            if row.get("recrew_pending") and row["running"] and not plain and \
+                    "background" not in row and (st or {}).get("state") in QUIET_STATES:
+                # Why an idle member's restart still waits (recrew_state): a
+                # version without task records shows them only on screen.
+                n = background_tasks(rex, block, st, m["agent"])
+                if n:
+                    row["background"] = n
             if not plain and row["running"]:
                 rec, new = launched_record(project, m, slot, proc)
                 if new and learned is not None:
@@ -4803,7 +4869,9 @@ def cmd_status(args):
         if r["pending"]:
             detail = "[%d pending] %s" % (r["pending"], detail)
         if r.get("recrew_pending"):
-            detail = "[%s pending: re-crew] %s" % (r["recrew_pending"], detail)
+            detail = "[%s pending: %s] %s" % (r["recrew_pending"], "background tasks"
+                                              if r.get("background") and r["state"] in
+                                              QUIET_STATES else "re-crew", detail)
         print("%-12s %-9s %-8s %-9s %-16s %-14s %s" % (
             r["name"], r["agent"], r["pane"], state, setting_cell(r["effort"]),
             setting_cell(r["model"]), short(detail, 60)))
@@ -4904,10 +4972,34 @@ def cmd_restart(args):
         raise CrewError("no crew member named %r" % args.name)
     world = World(rex)
     with project.lock():
+        why = None if args.force else restart_busy(rex, project, world, member)
+        if why:
+            raise CrewError("%s %s; use --force to restart anyway" % (args.name, why))
         argv = restart_member(rex, project, world, member, fresh=args.fresh)
         project.save_state()
     ensure_relay(project, rex.bin)
     print("restarted %s: %s" % (args.name, shell_join(argv) if argv else "(shell)"))
+
+
+def restart_busy(rex, project, world, member):
+    """Why a restart would cut a member's agent off mid-work (it's working,
+    or idle with background tasks a restart kills), else None. A stopped,
+    idle or done agent, or a plain shell pane, restarts as asked."""
+    slot = project.slot(member["name"])
+    block = slot.get("block_id")
+    if not world.alive(block) or project.preset(member["agent"]).get("start") is None:
+        return None
+    proc = world.proc(block)
+    if proc is None or is_shell_process(proc):
+        return None
+    st = rex.program_state(block, slot.get("session")) or {}
+    if st.get("state") == "working":
+        return "is working" + (" (%s)" % short(st["msg"], 60) if st.get("msg") else "")
+    if st.get("state") in ("idle", "done"):
+        n = background_tasks(rex, block, st, member["agent"])
+        if n:
+            return "has %d background task%s running" % (n, "" if n == 1 else "s")
+    return None
 
 
 def restart_member(rex, project, world, member, fresh=False):
@@ -5174,7 +5266,12 @@ def recrew_state(rex, world, project, name):
         # It was an agent until this re-crew: what runs there is that agent,
         # judged by its own report; with none, it may be anything (the user
         # left it, or ran something else): "unknown", stop it yourself.
-    return (rex.program_state(block, slot.get("session")) or {}).get("state") or "unknown"
+    st = rex.program_state(block, slot.get("session"))
+    state = (st or {}).get("state") or "unknown"
+    if state in ("idle", "done") and background_tasks(
+            rex, block, st, slot.get("agent") or (member or {}).get("agent")):
+        return "background tasks"  # idle, but a restart would kill them
+    return state
 
 
 OLD_AGENT_UNKNOWN = ("%s is a plain shell pane now, but what runs in it reports no state: "
@@ -5691,6 +5788,13 @@ def quiet_reasons(rex, project, world, me=None):
         elif row["running"] and not row.get("shell") and not row.get("session") and \
                 project.preset(row["agent"]).get("session") in ("reported", "codex", "assigned"):
             reasons.append("%s: no session id recorded yet, so it would start fresh" % name)
+        if state in QUIET_STATES and not row.get("shell"):
+            # Idle, but closing the pane would kill its background tasks.
+            n = row.get("background") or background_tasks(rex, row["block_id"], None,
+                                                          row["agent"])
+            if n:
+                reasons.append("%s: %d background task%s running"
+                               % (name, n, "" if n == 1 else "s"))
         if row["pending"]:
             reasons.append("%s: %d message(s) waiting for delivery" % (name, row["pending"]))
         if row.get("recrew_pending"):
@@ -7427,10 +7531,13 @@ def restart_idle_members(projects, me=None):
                 with project.lock():
                     # The state above can be seconds old: ask again, just before.
                     slot = project.slot(row["name"])
-                    now = (rex.program_state(slot.get("block_id"), slot.get("session"))
-                           or {}).get("state")
+                    st = rex.program_state(slot.get("block_id"), slot.get("session"))
+                    now = (st or {}).get("state")
                     if now not in ("idle", "done"):
                         skipped.append(dict(who, reason="now %s" % (now or "unknown")))
+                        continue
+                    if background_tasks(rex, slot.get("block_id"), st, row.get("agent")):
+                        skipped.append(dict(who, reason="background tasks"))
                         continue
                     restart_member(rex, project, world, project.member(row["name"]))
                     project.save_state()
@@ -8537,6 +8644,8 @@ def build_parser():
     sp = add("restart", cmd_restart, "restart the agent in a member's pane")
     sp.add_argument("name", help="crew name or `leader`")
     sp.add_argument("--fresh", action="store_true", help="start a new session")
+    sp.add_argument("--force", action="store_true",
+                    help="restart even a working agent, or one with background tasks")
 
     sp = add("down", cmd_down, "close crew panes (the leader pane stays)")
     sp.add_argument("names", nargs="*", help="crew names (default: all)")
