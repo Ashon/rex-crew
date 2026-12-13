@@ -120,6 +120,11 @@ def python_runnable(path):
     return head.startswith(b"#!") and b"python" in head
 
 
+class Snapshot(dict):
+    """{path: text} of a snapshot(), with the roots it covers."""
+    roots = ()
+
+
 class Result(object):
     def __init__(self, argv, code, out, err):
         self.argv, self.code, self.out, self.err = argv, code, out, err
@@ -295,9 +300,11 @@ class CliCase(unittest.TestCase):
 
     def snapshot(self, *roots):
         """Every file under roots (default: the state and config homes and
-        the work folder) as {path: text}; lock files left out."""
+        the work folder) as {path: text}; lock files left out. It remembers
+        its roots, so changes(before) looks at the same ones."""
         roots = roots or (self.state_home, self.config_home, self.work)
-        found = {}
+        found = Snapshot()
+        found.roots = roots
         for root in roots:
             for d, _, names in os.walk(root):
                 for n in names:
@@ -315,7 +322,8 @@ class CliCase(unittest.TestCase):
     def changes(self, before, after=None):
         """{"added": [...], "removed": [...], "changed": [...]}: paths relative
         to the test folder, sorted, between two snapshots (after: now)."""
-        after = self.snapshot() if after is None else after
+        if after is None:
+            after = self.snapshot(*getattr(before, "roots", ()))
         rel = lambda paths: sorted(os.path.relpath(p, self.base) for p in paths)
         return {"added": rel(set(after) - set(before)),
                 "removed": rel(set(before) - set(after)),

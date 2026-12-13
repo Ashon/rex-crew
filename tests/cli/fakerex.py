@@ -17,7 +17,8 @@ The world (REX_CREW_TEST_REX_WORLD) is plain JSON, shaped like what Rex holds:
     answers   {"whoami" | "hosts" | "client ls" | "actions" | "config check" |
                "config reload": a JSON value, or {"code", "out", "err"}}
     remotes   {host: a world}           what `rex -S HOST ...` reaches
-This is the read side: discovery, process, format, program_status,
+Fake pids start at FIRST_PID, above any real pid. A block is found only in the
+session -s names, else in REX_BLOCK's, as Rex finds it. This is the read side: discovery, process, format, program_status,
 program_resume_records, capture, and the answers above. A call the fake
 doesn't know is recorded and fails with exit 2 ("fake rex: unsupported").
 """
@@ -94,8 +95,12 @@ def session_of(target):
 
 
 def block_or_fail(opts, pos):
+    """The block -b (or the first positional) names, looked up as Rex does:
+    in the session -s names (a session id, or a block id standing for its
+    session), else only in the caller's own session (REX_BLOCK's)."""
     b = opts.get("-b") or (pos[0] if pos else None)
-    if b not in blocks:
+    scope = opts.get("-s") or os.environ.get("REX_BLOCK")
+    if b not in blocks or scope is None or session_of(b) != session_of(scope):
         done(code=1, err="error: block not found: %s" % b)
     return b, blocks[b]
 
@@ -180,6 +185,10 @@ if command is None:
 print(command)
 '''
 
+# Above any pid an OS hands out (macOS 99999, Linux at most 2**22), so code
+# that signals a fake agent's pid gets ProcessLookupError, never a real process.
+FIRST_PID = 5000001
+
 AGENT_PROCESS = {
     "claude": {"argv0": "claude", "name": "node"},
     "codex": {"argv0": "codex", "name": "codex"},
@@ -198,7 +207,7 @@ class FakeRex(object):
         self.ps = {}
         self.answers = {}
         self.remotes = {}
-        self._next_pid = 90001
+        self._next_pid = FIRST_PID
 
     def world(self):
         return {"sessions": self.sessions, "windows": self.windows, "blocks": self.blocks,

@@ -51,6 +51,28 @@ class FakeRexTest(CliCase):
         code, _, err = self.rex("block", "call", "-s", "block:no", "-b", "block:no", "process")
         self.assertEqual((code, err), (1, "error: block not found: block:no\n"))
 
+    def test_a_block_is_found_only_in_its_session(self):
+        rex = self.fake_rex()
+        b = rex.block(rex.window(rex.session("one"), "w"), "dev")
+        other = rex.block(rex.window(rex.session("two"), "w"), "x")
+        self.assertEqual(self.rex("block", "call", "-s", b, "-b", b, "process")[0], 0)
+        # -b alone looks in the caller's session (REX_BLOCK's), as Rex does
+        self.assertEqual(self.rex("block", "call", "-b", b, "process")[0], 1)
+        self.env["REX_BLOCK"] = other
+        self.assertEqual(self.rex("capture", "-b", b, "--trim")[0], 1)
+        self.env["REX_BLOCK"] = b
+        self.assertEqual(self.rex("capture", "-b", b, "--trim")[0], 0)
+        sid = rex.sessions[1]["session_id"]
+        self.assertEqual(self.rex("block", "call", "-s", sid, "-b", b, "process")[0], 1)
+
+    def test_fake_pids_are_never_real(self):
+        self.init_crew()
+        b = self.crew_tab()
+        rex = self.fake_rex()
+        pids = [rex.pid(x) for x in b.values()]
+        self.assertTrue(all(p > 2 ** 22 for p in pids), pids)
+        self.assertTrue(all(int(p) > 2 ** 22 for p in rex.ps), rex.ps)
+
     def test_answers_hosts_and_unsupported_calls(self):
         rex = self.fake_rex()
         self.assertEqual(json.loads(self.rex("whoami", "--json")[1])["instance_id"], "fake-instance")
@@ -91,6 +113,12 @@ class FileHelpersTest(CliCase):
             "changed": ["config/crews/demo/crew.json"]})
         self.assertEqual(self.state("demo"), {"crew": {}, "note": 1})
         self.assertUnchanged(self.snapshot())
+        # a snapshot of other roots is compared over those roots
+        part = self.snapshot(self.config_home)
+        self.edit_state("demo", lambda s: s.update(note=2))
+        self.assertUnchanged(part)
+        self.edit_crew("demo", lambda c: c.update(brief="x"))
+        self.assertEqual(self.changes(part)["changed"], ["config/crews/demo/crew.json"])
         self.assertEqual(os.path.basename(root), "demo")
 
 
