@@ -547,8 +547,18 @@ implementation**. Today 137 test lines go through `cli()` or `main()`; the rest 
 4. Add mixed runs: Python writes and Rust reads, and the reverse, for every file kind. Lock
    contention runs: N processes of each kind filing mail at once must give gapless seqs, no
    duplicates and no torn lines.
+5. A side is `BUILD` (run as a command) or `PYTHON:BUILD` (run as `PYTHON BUILD`). Until the
+   native build exists, B defaults to `/usr/bin/python3:bin/rex-crew`; with a second Python
+   (uv's or Homebrew's 3.12) it checks that two Pythons agree.
+6. Usage errors (exit 2) compare by exit code, the `usage:` lines and the error's first five
+   words only (`usage_error_key()` in `tests/cli/harness.py`; the goldens do the same):
+   argparse words the rest differently in each Python (3.9 quotes the choices and calls an
+   optional `nargs="*"` argument required, 3.12 doesn't), so the native build can match only
+   one wording. Help output (`-h`, exit 0) is compared by its usage line and command list
+   only, or not at all: Python 3.10 renamed "optional arguments:" to "options:".
 
 CI runs the CLI suite against both implementations and the parity runner on macOS (section 7).
+`tests/run.py` runs the suite in parallel (one process per test class).
 
 ## 6. Phases
 
@@ -726,7 +736,8 @@ Two rules remain:
   - the Python tests on `/usr/bin/python3` and a Homebrew Python;
   - `cargo test`;
   - the CLI suite against both implementations;
-  - the parity runner.
+  - the parity runner, against the native build and, as a standing job from phase 1, with a
+    second Python (`--b PYTHON3.12:bin/rex-crew`), since `/usr/bin/python3` is 3.9.
 
   On tags, a bottle job runs. `bin/release` already waits for a `ci.yml` when one exists.
 - **Checkouts** (decision 5):

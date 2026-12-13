@@ -5,7 +5,9 @@ compared byte for byte (docs/design/rust-port.md, section 5.3).
 Each scenario runs once per build, in turn, in the same temp folder (so no
 paths need rewriting but the builds' own), under the virtual clock and the
 seeded ids. Compared per run:
-  - every command's exit code, stdout and stderr;
+  - every command's exit code, stdout and stderr (a usage error, exit 2, by
+    its usage lines and its first words only: argparse words the rest
+    differently in each Python; see harness.usage_error_key());
   - the resulting file tree: the same files, the same bytes (JSON files are
     also compared as parsed values, to tell a formatting difference from a
     data one);
@@ -61,6 +63,8 @@ class Side(object):
             self.python, self.build = None, os.path.abspath(spec)
         if not os.path.exists(self.build):
             raise SystemExit("parity: no build at %s" % self.build)
+        if self.python and not os.access(self.python, os.X_OK):
+            raise SystemExit("parity: no Python at %s" % self.python)
 
     def __repr__(self):
         return "%s (%s)" % (self.name, self.spec)
@@ -268,6 +272,9 @@ def compare(a, b):
         what = "step %d (%s)" % (i + 1, " ".join(sa["args"]))
         if sa["code"] != sb["code"]:
             out.append("%s: exit %d vs %d" % (what, sa["code"], sb["code"]))
+        usage = sa["code"] == sb["code"] == 2 and sa["err"].startswith("usage:")
+        if usage and harness.usage_error_key(sa["err"]) == harness.usage_error_key(sb["err"]):
+            sb = dict(sb, err=sa["err"])  # worded differently by argparse: allowed
         for k in ("out", "err"):
             if sa[k] != sb[k]:
                 out.append("%s: std%s differs\n%s" % (what, k, text_diff(sa[k], sb[k], k)))

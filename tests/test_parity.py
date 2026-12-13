@@ -98,5 +98,40 @@ class ParityRunnerTest(unittest.TestCase):
                          ["rex calls differ", "background starts differ: A [], B [{'argv': ['relay']}]"])
 
 
+class UsageErrorKeyTest(unittest.TestCase):
+    """Usage errors (exit 2) match by their usage lines and first five words:
+    argparse words the rest differently from one Python to the next."""
+
+    USAGE = "usage: rex-crew send [-h] [--from SENDER] [--force] to [message ...]\n"
+
+    def test_the_wordings_of_39_and_312_match(self):
+        for old, new in (
+                ("rex-crew: error: argument COMMAND: invalid choice: 'x' (choose from 'init', 'add')",
+                 "rex-crew: error: argument COMMAND: invalid choice: 'x' (choose from init, add)"),
+                ("rex-crew send: error: the following arguments are required: to, message",
+                 "rex-crew send: error: the following arguments are required: to")):
+            with self.subTest(old=old):
+                self.assertEqual(harness.usage_error_key(self.USAGE + old + "\n"),
+                                 harness.usage_error_key(self.USAGE + new + "\n"))
+
+    def test_another_error_or_usage_differs(self):
+        err = self.USAGE + "rex-crew send: error: the following arguments are required: to\n"
+        key = harness.usage_error_key(err)
+        self.assertNotEqual(key, harness.usage_error_key(
+            self.USAGE + "rex-crew send: error: unrecognized arguments: --nope\n"))
+        self.assertNotEqual(key, harness.usage_error_key(err.replace("[--force] ", "")))
+
+    def test_compare_allows_only_that(self):
+        def run(err, code=2):
+            return {"steps": [{"side": "A", "args": ["send"], "code": code, "out": "",
+                               "err": err}], "tree": {}, "rex": [], "detached": [],
+                    "error": None}
+        a = self.USAGE + "rex-crew send: error: the following arguments are required: to, message\n"
+        b = self.USAGE + "rex-crew send: error: the following arguments are required: to\n"
+        self.assertEqual(parity.compare(run(a), run(b)), [])
+        # Not a usage error (exit 1): every byte counts.
+        self.assertTrue(parity.compare(run(a, 1), run(b, 1)))
+
+
 if __name__ == "__main__":
     unittest.main()

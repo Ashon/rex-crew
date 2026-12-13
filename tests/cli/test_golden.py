@@ -25,7 +25,7 @@ import json
 import os
 import unittest
 
-from cli.harness import DEFAULT_BIN, CliCase, target
+from cli.harness import DEFAULT_BIN, CliCase, target, usage_error_key
 
 FIXTURES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                         "fixtures", "cli")
@@ -96,9 +96,13 @@ class GoldenTest(CliCase):
                 changed += any(case.get(k) != v for k, v in got.items())
                 case.update(got)
                 continue
+            want = {k: case.get(k, "" if k != "code" else 0) for k in got}
+            if got["code"] == want["code"] == 2 and want["err"].startswith("usage:"):
+                # A usage error: its usage lines and first words (see
+                # usage_error_key), not argparse's wording of the rest.
+                got["err"], want["err"] = usage_error_key(got["err"]), usage_error_key(want["err"])
             with self.subTest(file=os.path.basename(path), case=case["name"]):
-                self.assertEqual(got, {k: case.get(k, "" if k != "code" else 0)
-                                       for k in got})
+                self.assertEqual(got, want)
         if WRITE:
             if changed:
                 with open(path, "w", encoding="utf-8") as f:

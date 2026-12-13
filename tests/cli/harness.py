@@ -136,6 +136,19 @@ def python_runnable(path):
     return head.startswith(b"#!") and b"python" in head
 
 
+def usage_error_key(err):
+    """What must match in an argparse usage error (exit 2) across Pythons and
+    builds: the usage lines and the error's first five words. argparse words
+    the rest differently from one Python to the next (3.9 quotes the choices
+    and lists optional nargs="*" arguments as required; 3.12 doesn't). So
+    for a missing argument the key is "the following arguments are required:"
+    and doesn't say which one: that is exactly where they differ."""
+    lines = err.rstrip("\n").split("\n")
+    usage, last = lines[:-1], lines[-1]
+    prog, sep, message = last.partition(": error: ")
+    return {"usage": "\n".join(usage), "error": "%s%s%s" % (prog, sep, " ".join(message.split()[:5]))}
+
+
 class Snapshot(dict):
     """{path: text} of a snapshot(), with the roots it covers."""
     roots = ()
