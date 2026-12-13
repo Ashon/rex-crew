@@ -5,7 +5,7 @@ import os
 import shlex
 import unittest
 
-from cli.harness import CliCase, both_paths
+from cli.harness import CliCase, both_paths, target
 
 
 class FakeTabCase(CliCase):
@@ -247,9 +247,12 @@ class ProjectStatuslineTest(FakeTabCase):
         self.write_json(self.settings(), {"permissions": {"allow": ["Bash(ls)"]}})
         self.assertEqual(self.note(self.up()),
                          "  crew status line: added to .claude/settings.local.json")
-        line = self.read_json(self.settings())["statusLine"]
-        self.assertEqual(line["type"], "command")
-        self.assertIn("statusline --claude", line["command"])
+        # The whole setting: the build's own path (no rex-crew on the test
+        # PATH), padding 0 and a 5 s refreshInterval.
+        self.assertEqual(self.read_json(self.settings())["statusLine"], {
+            "type": "command",
+            "command": shlex.quote(os.path.realpath(target())) + " statusline --claude",
+            "padding": 0, "refreshInterval": 5})
         self.assertEqual(self.read_json(self.settings())["permissions"], {"allow": ["Bash(ls)"]})
         self.assertIsNone(self.note(self.up()))  # already there
         self.assertEqual(self.remove(), "removed the crew status line from %s\n" % self.settings())

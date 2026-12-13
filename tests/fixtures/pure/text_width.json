@@ -1,6 +1,6 @@
 {
  "function": "text_width",
- "about": "Terminal columns: East Asian Wide (W) and Fullwidth (F) characters take two, everything else one: ambiguous ones, and combining marks too (e + U+0301 is two columns).",
+ "about": "Terminal columns: East Asian Wide (W) and Fullwidth (F) characters take two, everything else one (ambiguous ones included). Combining marks are a 0c fix (they will take none): see test_fixtures.PureFixturesTest.test_combining_marks_take_no_column.",
  "cases": [
   {
    "name": "ascii",
@@ -78,13 +78,6 @@
     "é"
    ],
    "want": 1
-  },
-  {
-   "name": "combining accent counts its own column",
-   "args": [
-    "é"
-   ],
-   "want": 2
   },
   {
    "name": "mixed",

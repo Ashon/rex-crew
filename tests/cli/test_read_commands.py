@@ -139,6 +139,19 @@ class OverviewAndWhoamiTest(CliCase):
         self.assertEqual(self.ok("whoami", env={"REX_BLOCK": "block:other"}).out,
                          "not a rex-crew pane\n")
 
+    @unittest.expectedFailure
+    def test_whoami_with_a_project_that_doesnt_exist(self):
+        # Today whoami trusts REX_CREW_PROJECT without a pane even when no such
+        # project exists ("dev in project nope", exit 0). Decided for 0c: the
+        # clean error any other command gives. Rust follows 0c.
+        self.init_crew()
+        env = {"REX_CREW_PROJECT": "nope", "REX_CREW_NAME": "dev"}
+        want = "rex-crew: no project named 'nope'; run `rex-crew projects` to list them\n"
+        for args in (["whoami"], ["whoami", "--json"]):
+            with self.subTest(args=args):
+                r = self.run_cli(*args, env=env)
+                self.assertEqual((r.code, r.out, r.err), (1, "", want))
+
 
 if __name__ == "__main__":
     unittest.main()

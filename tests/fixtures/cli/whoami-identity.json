@@ -1,5 +1,5 @@
 {
- "about": "Who a pane is: its block in the crew's state decides; REX_CREW_PROJECT/REX_CREW_NAME are trusted only without a pane, or when the pane agrees (from EnvIdentityTest).",
+ "about": "Who a pane is: its block in the crew's state decides; REX_CREW_PROJECT/REX_CREW_NAME are trusted only without a pane, or when the pane agrees (from EnvIdentityTest). A project the env names that doesn't exist is a 0c fix: see test_read_commands.OverviewAndWhoamiTest.",
  "crew": {
   "name": "demo",
   "crew": [
@@ -108,20 +108,6 @@
    },
    "code": 0,
    "out": "leader in project demo\n",
-   "err": ""
-  },
-  {
-   "name": "a project the env names but that doesn't exist",
-   "args": [
-    "whoami",
-    "--json"
-   ],
-   "env": {
-    "REX_CREW_PROJECT": "nope",
-    "REX_CREW_NAME": "dev"
-   },
-   "code": 0,
-   "out": "{\"block_id\": null, \"project\": \"nope\", \"name\": \"dev\"}\n",
    "err": ""
   },
   {
