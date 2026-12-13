@@ -2840,8 +2840,9 @@ class UpdatePlanTest(TempHomeCase):
                 mock_attr(rc, "reload_rex", lambda b, r: steps.append("reload") or
                           {"ok": True, "generation": 7, "diagnostics": []}), \
                 mock_attr(rc, "schedule_reload", lambda: steps.append("later")), \
-                mock_attr(rc, "claude_plugin_step", lambda r, **k: steps.append("claude") or
-                          {"installed": False}), \
+                mock_attr(rc, "claude_plugin_step", lambda r, **k: steps.append(
+                    "claude" + "".join(" " + n for n in ("check", "if_stale") if k.get(n)))
+                    or {"installed": False}), \
                 mock_attr(rc, "relay_restarts", lambda p, since, wait=0: steps.append("relays")
                           or []), \
                 mock_attr(rc, "known_projects", lambda: []):
@@ -2850,29 +2851,33 @@ class UpdatePlanTest(TempHomeCase):
 
     def test_up_to_date(self):
         res, steps = self.update()
-        self.assertEqual((res["status"], res["old_version"], steps), ("up to date", "1.0.0", []))
+        # Nothing new came in, but the plugin's record is still checked.
+        self.assertEqual((res["status"], res["old_version"], steps),
+                         ("up to date", "1.0.0", ["claude if_stale"]))
         self.assertIn("up to date", rc.update_summary(res)[0])
 
     def test_up_to_date_but_rex_runs_an_older_lua(self):
         self.lua = {"stale": True, "why": "the rex_crew.lua Rex runs is older than x"}
         res, steps = self.update()
-        self.assertEqual((res["status"], steps), ("up to date", ["reload"]))
+        self.assertEqual((res["status"], steps), ("up to date", ["claude if_stale", "reload"]))
         self.assertEqual(res["reload"]["why"], self.lua["why"])
         text = "\n".join(rc.update_summary(res))
         self.assertIn("older than x, so:", text)
         self.assertIn("Rex config reloaded (generation 7)", text)
         res, steps = self.update(check=True)
-        self.assertEqual(steps, [])  # --check only says so
+        self.assertEqual(steps, ["claude check if_stale"])  # --check only says so
         self.assertIn("would reload Rex: the rex_crew.lua Rex runs is older", res["notes"][0])
         res, steps = self.update(reload_later=True)
-        self.assertEqual((steps, res["reload"]["scheduled"]), (["later"], True))  # crew_update
+        self.assertEqual((steps, res["reload"]["scheduled"]),
+                         (["claude if_stale", "later"], True))  # crew_update
 
     def test_up_to_date_and_current_lua_means_no_reload(self):
         res, steps = self.update()
-        self.assertEqual((steps, res.get("reload"), res["notes"]), ([], None, []))
+        self.assertEqual((steps, res.get("reload"), res["notes"]),
+                         (["claude if_stale"], None, []))
         self.lua = {"stale": None, "why": "can't list Rex's actions"}
         res, steps = self.update()
-        self.assertEqual(steps, [])
+        self.assertEqual(steps, ["claude if_stale"])
         self.assertIn("couldn't tell whether Rex runs the current rex_crew.lua", res["notes"][0])
 
     def test_a_refusal_only_mentions_an_older_lua(self):

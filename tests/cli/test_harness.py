@@ -30,7 +30,8 @@ class IsolationTest(CliCase):
         for key in self.env:
             self.assertFalse(key.startswith("REX_") and key not in (
                 "REX_BIN", "REX_CREW_HOME", "REX_CREW_CONFIG_HOME", "REX_CREW_HOSTS",
-                "REX_CREW_TEST_NO_DETACH", "REX_CREW_TEST_REX_LOG", "REX_CREW_TEST_FAKES"), key)
+                "REX_CREW_TEST_NO_DETACH", "REX_CREW_TEST_REX_LOG", "REX_CREW_TEST_FAKES",
+                "REX_CREW_TEST_BREW_PREFIXES"), key)
         for key in ("HOME", "REX_CREW_HOME", "REX_CREW_CONFIG_HOME", "CLAUDE_CONFIG_DIR",
                     "CODEX_HOME", "XDG_CONFIG_HOME"):
             self.assertTrue(self.env[key].startswith(self.base), key)

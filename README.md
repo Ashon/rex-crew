@@ -100,7 +100,9 @@ Rex reload and server rules apply to both.
 reloads Rex's config, brings the Claude Code plugin's recorded version in step,
 and confirms from their logs that the relays restarted on the new code. Rex
 never reloads its config on its own, so after a plain `git pull` run
-`rex config reload` yourself. With nothing to pull, `update` still reloads
+`rex config reload` yourself. With nothing to pull (or, under Homebrew,
+nothing newer), `update` still brings the plugin's recorded version in step
+when it differs from this version's, and reloads
 Rex when the `rex_crew.lua` Rex says it loaded (by its full path) differs
 from that file on disk (after a local commit, a pull by hand or a branch
 switch), and only then, since a reload cancels any action running at that

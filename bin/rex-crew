@@ -250,10 +250,22 @@ class CrewError(Exception):
 #                             a background refresh, the deferred reload) is not
 #                             started: one JSON line {"argv", "cwd"} is added to
 #                             FILE instead.
+#   REX_CREW_TEST_SELF=PATH   where this build takes itself to be installed (a
+#                             checkout's bin/rex-crew or a Homebrew keg's), so
+#                             update tests never touch the real install. It is
+#                             brew_keg()'s default, so with a keg path whatever
+#                             is written down or run later by stable_script()
+#                             (detached argv, CodeWatch, install-rex's `cli`)
+#                             names the fake keg too.
+#   REX_CREW_TEST_BREW_PREFIXES=DIR:DIR  the Homebrew prefixes looked in for
+#                             another rex-crew, instead of $HOMEBREW_PREFIX and
+#                             BREW_PREFIXES; empty, none.
 
 TEST_CLOCK = os.environ.get("REX_CREW_TEST_CLOCK")
 TEST_SEED = os.environ.get("REX_CREW_TEST_SEED")
 TEST_NO_DETACH = os.environ.get("REX_CREW_TEST_NO_DETACH")
+TEST_SELF = os.environ.get("REX_CREW_TEST_SELF")
+TEST_BREW_PREFIXES = os.environ.get("REX_CREW_TEST_BREW_PREFIXES")
 
 
 def _test_file(path, update):
@@ -6641,9 +6653,14 @@ class UpdateRefused(CrewError):
     """The checkout can't be updated as it is; nothing was changed."""
 
 
+def update_self():
+    """The installed rex-crew that `update` updates: this script."""
+    return TEST_SELF or os.path.realpath(__file__)
+
+
 def checkout_root():
     """The folder rex-crew runs from (bin/rex-crew's parent's parent)."""
-    return os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    return os.path.dirname(os.path.dirname(update_self()))
 
 
 BREW_KEG_RE = re.compile(r"^(?P<prefix>.+)/Cellar/rex-crew/(?P<version>[^/]+)/bin/rex-crew$")
@@ -6657,7 +6674,7 @@ def brew_keg(script=None):
     folder goes away with the next cleanup. {prefix, version, keg, opt, bin,
     share}: share is opt/rex-crew/share/rex-crew (the formula's pkgshare),
     or the keg's own when opt is missing."""
-    me = script or os.path.realpath(__file__)
+    me = script or update_self()
     m = BREW_KEG_RE.match(me)
     if not m:
         return None
@@ -7015,9 +7032,11 @@ def deferred_reload():
     write_json(reload_state_path(), state)
 
 
-def claude_plugin_step(root, check=False, claude=None, limits=None):
+def claude_plugin_step(root, check=False, claude=None, limits=None, if_stale=False):
     """Bring Claude Code's record of the rex-crew plugin in step with this
-    checkout. {installed, id, version, folder, updated, note}."""
+    checkout. {installed, id, version, folder, updated, note}. if_stale (when
+    nothing new came in): a copy is updated only when its recorded version
+    isn't the one in root's plugin manifest."""
     limits = limits or UPDATE_LIMITS
     claude = claude or shutil.which("claude")
     if not claude:
@@ -7045,6 +7064,8 @@ def claude_plugin_step(root, check=False, claude=None, limits=None):
         return res
     if folder and e.get("folderVersion") in (None, e.get("version")):
         return res  # read from here, and its recorded version is current
+    if if_stale and not folder and e.get("version") == plugin_manifest_version(root):
+        return res
     if check:
         res["note"] = "would run `claude plugin update %s`" % e["id"]
         return res
@@ -7063,8 +7084,15 @@ def claude_plugin_step(root, check=False, claude=None, limits=None):
                                                first_line(p.stderr or p.stdout))
             return res
     res["updated"] = True
-    res["version"] = e.get("folderVersion") or res["version"]
+    res["version"] = e.get("folderVersion") or plugin_manifest_version(root)
     return res
+
+
+def plugin_manifest_version(root):
+    """The version in root's .claude-plugin/plugin.json, or VERSION."""
+    data = read_json(os.path.join(root, ".claude-plugin", "plugin.json"), None)
+    version = data.get("version") if isinstance(data, dict) else None
+    return version if isinstance(version, str) and version else VERSION
 
 
 def known_projects():
@@ -7192,6 +7220,11 @@ def update_here(check=False, restart_idle=False, all_projects=False, project_arg
         if plan["ahead"]:
             res["notes"].append("%s has %d commit(s) not in %s"
                                 % (plan["branch"], plan["ahead"], plan["upstream"]))
+        # Nothing new, but the plugin's record may still lag (a checkout
+        # committed in, a plain `brew upgrade`). Before the reload: scheduled,
+        # it must come last.
+        res["claude_plugin"] = claude_plugin_step(root, check=check, limits=limits,
+                                                  if_stale=True)
         try:
             rex_bin = find_rex()
         except CrewError:
@@ -7357,8 +7390,12 @@ BREW_PREFIXES = ("/opt/homebrew", "/usr/local", "/home/linuxbrew/.linuxbrew")
 def brew_install_elsewhere():
     """Homebrew's rex-crew command when one is installed but this script isn't
     it (a checkout that PATH finds first), else None."""
-    me = os.path.realpath(__file__)
-    for prefix in [os.environ.get("HOMEBREW_PREFIX")] + list(BREW_PREFIXES):
+    me = update_self()
+    if TEST_BREW_PREFIXES is not None:
+        prefixes = TEST_BREW_PREFIXES.split(os.pathsep)
+    else:
+        prefixes = [os.environ.get("HOMEBREW_PREFIX")] + list(BREW_PREFIXES)
+    for prefix in prefixes:
         if not prefix:
             continue
         cand = os.path.join(prefix, "opt", "rex-crew", "bin", "rex-crew")
@@ -7413,6 +7450,11 @@ def update_brew(brew, check=False, restart_idle=False, all_projects=False, proje
         return res
     if newer is None:
         res["status"] = "up to date"
+        # Nothing new, but the plugin's record may still lag (a checkout
+        # committed in, a plain `brew upgrade`). Before the reload: scheduled,
+        # it must come last.
+        res["claude_plugin"] = claude_plugin_step(root, check=check, limits=limits,
+                                                  if_stale=True)
         try:
             rex_bin = find_rex()
         except CrewError:
@@ -7476,6 +7518,7 @@ def update_summary(res):
             if res.get("reload"):
                 lines.append("  %s, so:" % res["reload"].get("why", "Rex's config was stale"))
                 lines += reload_lines(res["reload"])
+            lines += plugin_lines(res, quiet=True)
             return lines + ["  note: %s" % n for n in res.get("notes") or []]
         if status == "would update":
             return (["%srex-crew would update (Homebrew): %s -> %s" % (
@@ -7490,6 +7533,7 @@ def update_summary(res):
         if res.get("reload"):
             lines.append("  %s, so:" % res["reload"].get("why", "Rex's config was stale"))
             lines += reload_lines(res["reload"])
+        lines += plugin_lines(res, quiet=True)
         return lines + ["  " + n for n in res.get("notes") or []]
     lines = ["%srex-crew %s: %s -> %s (%s), %d commit(s), %d file(s)" % (
         where, "would update" if status == "would update" else "updated",
@@ -7504,21 +7548,7 @@ def update_summary(res):
 
 def update_detail_lines(res):
     """The lines after an update's first: Rex, the plugin, relays, restarts."""
-    lines = reload_lines(res.get("reload") or {})
-    cp = res.get("claude_plugin") or {}
-    if cp.get("installed"):
-        folder = cp.get("folder")
-        if not folder:
-            text = "installed as a copy"
-        elif os.path.realpath(folder) == os.path.realpath(res.get("root") or checkout_root()):
-            text = "reads this checkout"
-        else:
-            text = "reads %s" % folder
-        if cp.get("updated"):
-            text += "; recorded version brought to %s" % cp.get("version")
-        lines.append("  Claude Code plugin %s: %s" % (cp.get("id"), text))
-    if cp.get("note"):
-        lines.append("  note: %s" % cp["note"])
+    lines = reload_lines(res.get("reload") or {}) + plugin_lines(res)
     relays = res.get("relays")
     if relays:
         by = {}
@@ -7535,6 +7565,27 @@ def update_detail_lines(res):
         lines.append("  note: %s" % n)
     for n in res.get("needs") or []:
         lines.append("  still needs a restart: %s" % n)
+    return lines
+
+
+def plugin_lines(res, quiet=False):
+    """The Claude Code plugin's lines of an update summary; quiet (nothing new
+    came in): only when its record was brought in step, or there's a note."""
+    cp = res.get("claude_plugin") or {}
+    lines = []
+    if cp.get("installed") and (cp.get("updated") or not quiet):
+        folder = cp.get("folder")
+        if not folder:
+            text = "installed as a copy"
+        elif os.path.realpath(folder) == os.path.realpath(res.get("root") or checkout_root()):
+            text = "reads this checkout"
+        else:
+            text = "reads %s" % folder
+        if cp.get("updated"):
+            text += "; recorded version brought to %s" % cp.get("version")
+        lines.append("  Claude Code plugin %s: %s" % (cp.get("id"), text))
+    if cp.get("note"):
+        lines.append("  note: %s" % cp["note"])
     return lines
 
 

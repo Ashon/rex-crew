@@ -488,9 +488,14 @@ implementation**. Today 137 test lines go through `cli()` or `main()`; the rest 
     The native build records the argv it would start too, with the build's own path in it
     (`EXE ARGS`, as Python records `python3 SCRIPT ARGS`): the harness cuts each argv after the
     element whose real path is the build under test, and fails when there is none;
-  - for phase 6, `REX_CREW_TEST_BREW_PREFIXES` replaces `BREW_PREFIXES` (`/opt/homebrew`,
-    `/usr/local`, Linuxbrew) and `$HOMEBREW_PREFIX`, which `brew_install_elsewhere()` reads, so
-    update tests don't depend on what this machine has installed.
+  - `REX_CREW_TEST_SELF` (where the build takes itself to be installed: a checkout's
+    `bin/rex-crew` or a Homebrew keg's, so update tests run against a throwaway clone or a
+    fake keg, never the real install; with a keg, what `stable_script()` writes down or runs
+    later names the fake keg too);
+  - `REX_CREW_TEST_BREW_PREFIXES` (`:`-separated; empty for none) replaces `BREW_PREFIXES`
+    (`/opt/homebrew`, `/usr/local`, Linuxbrew) and `$HOMEBREW_PREFIX`, which
+    `brew_install_elsewhere()` reads, so update tests don't depend on what this machine has
+    installed. The harness sets it empty for every test.
 
   They are read only when set.
 

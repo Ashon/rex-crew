@@ -199,6 +199,8 @@ class CliCase(unittest.TestCase):
             # Nothing outlives a test: a relay, background refresh or deferred
             # reload is recorded there instead of started (see detached()).
             "REX_CREW_TEST_NO_DETACH": self.path("detached.jsonl"),
+            # No Homebrew prefix is looked in unless a test makes one.
+            "REX_CREW_TEST_BREW_PREFIXES": "",
             "REX_BIN": os.path.join(session_dir(), "bin", "rex"),
             "REX_CREW_TEST_REX_LOG": self.rex_log,
             "REX_CREW_TEST_FAKES": self.path("fakes.json"),
