@@ -632,8 +632,13 @@ cost.
     executable) falls back to running the command in Python.
   - On the `sh` path, `exec` replaces the shell, so the stub execs only when `-x` holds. Each
     install checks the binary with `version` first (above, and the bottle's `test do`). A
-    binary that still can't run exits 126 with the shell's message, and
-    `REX_CREW_IMPL=python` gets past it.
+    binary that still can't run exits non-zero with the shell's message (126 when it is
+    missing; macOS's `/bin/sh` exits 1 on a malformed Mach-O), and `REX_CREW_IMPL=python`
+    gets past it.
+  - The two paths differ on a file with no `#!` and no valid header: `sh` runs it as a shell
+    script (ENOEXEC), Python falls back. So `libexec/rex-crew-native` is only ever installed
+    by writing `rex-crew-native.tmp` and renaming it into place (never written in place), and
+    the `version` check after the install catches a wrong file.
 - **`VERSION` stays in `bin/rex-crew` forever.** `bin/release` checks it, the git update reads
   it, and the native build must match it.
 - **Run as `python3 bin/rex-crew`** (old Lua with `python =`, old relays, 0.4.x's

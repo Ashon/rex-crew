@@ -5,8 +5,48 @@
 # file's content: a script run directly is compiled whole on every start,
 # about half of a status line run. Run as `python3 rex-crew` (tests, relays,
 # the smoke test), these lines are only a string, which also makes it the
-# module's __doc__ (nothing reads __doc__).
-exec python3 -c '
+# module's __doc__: main() reads REX_CREW_PORTED from it.
+#
+# REX_CREW_PORTED lists the commands the native build runs (docs/design/
+# rust-port.md 6.1); it is the one list, for this prelude and for main(). A
+# listed command goes to ../libexec/rex-crew-native, beside this file's
+# real path, when that is executable. REX_CREW_IMPL=python runs everything
+# here; REX_CREW_IMPL=native runs everything there. With the list empty and
+# no REX_CREW_IMPL=native, none of this forks: the status line pays nothing.
+REX_CREW_PORTED=""
+if [ -n "$REX_CREW_PORTED" ] && [ "${REX_CREW_IMPL:-}" != python ] ||
+        [ "${REX_CREW_IMPL:-}" = native ]; then
+    rex_crew_self=$0
+    case $rex_crew_self in */*) ;; *) rex_crew_self=./$rex_crew_self ;; esac
+    while [ -h "$rex_crew_self" ]; do
+        rex_crew_link=$(readlink "$rex_crew_self")
+        case $rex_crew_link in
+            /*) rex_crew_self=$rex_crew_link ;;
+            *) rex_crew_self=${rex_crew_self%/*}/$rex_crew_link ;;
+        esac
+    done
+    rex_crew_native=${rex_crew_self%/*}/../libexec/rex-crew-native
+    if [ "${REX_CREW_IMPL:-}" = native ]; then
+        exec "$rex_crew_native" "$@"
+    fi
+    rex_crew_command=""
+    rex_crew_skip=""
+    for rex_crew_arg in "$@"; do  # the subcommand: the first word past the options
+        if [ -n "$rex_crew_skip" ]; then rex_crew_skip=; continue; fi
+        case $rex_crew_arg in
+            -p|--project) rex_crew_skip=1 ;;
+            -*) ;;
+            *) rex_crew_command=$rex_crew_arg; break ;;
+        esac
+    done
+    case " $REX_CREW_PORTED " in
+        *" $rex_crew_command "*)
+            if [ -n "$rex_crew_command" ] && [ -x "$rex_crew_native" ]; then
+                exec "$rex_crew_native" "$@"
+            fi ;;
+    esac
+fi
+exec "${REX_CREW_PYTHON:-python3}" -c '
 import sys
 if sys.path and sys.path[0] == "":
     del sys.path[0]  # not the current directory: a json.py there must not shadow the stdlib
@@ -8469,7 +8509,61 @@ def build_parser():
     return p
 
 
+def ported_commands():
+    """The commands the native build runs: REX_CREW_PORTED in this file's
+    prelude, which is the module's __doc__ (one list for both sides)."""
+    m = re.search(r'^REX_CREW_PORTED="([^"]*)"$', __doc__ or "", re.M)
+    return m.group(1).split() if m else []
+
+
+def subcommand(argv):
+    """The first word past the global options, as the prelude finds it."""
+    skip = False
+    for arg in argv:
+        if skip:
+            skip = False
+        elif arg in ("-p", "--project"):
+            skip = True
+        elif not arg.startswith("-"):
+            return arg
+    return None
+
+
+def native_path():
+    """libexec/rex-crew-native beside this file's real path (the keg's or
+    the checkout's)."""
+    return os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                                         os.pardir, "libexec", "rex-crew-native"))
+
+
+def run_native(argv):
+    """Exec the native build when the prelude would have: run as `python3
+    bin/rex-crew` (an old Lua with python =, an old relay) it never saw the
+    command. Returns when Python should run it, including when the exec
+    fails (missing, wrong architecture): then Python runs it. With
+    REX_CREW_IMPL=native a failed exec is an error, as in the prelude."""
+    impl = os.environ.get("REX_CREW_IMPL")
+    if impl == "python":
+        return
+    forced = impl == "native"
+    if not forced:
+        ported = ported_commands()
+        if not ported or subcommand(argv) not in ported:
+            return
+    native = native_path()
+    if not forced and not os.access(native, os.X_OK):
+        return
+    try:
+        os.execv(native, [native] + list(argv))
+    except OSError as e:
+        if forced:
+            print("rex-crew: can't run %s: %s" % (native, e.strerror or e), file=sys.stderr)
+            sys.exit(126)
+
+
 def main(argv=None):
+    if argv is None:
+        run_native(sys.argv[1:])
     parser = build_parser()
     args = parser.parse_args(argv)
     if not getattr(args, "func", None):
