@@ -58,14 +58,15 @@ class HooksTest(CliCase):
 
 
 class HookCoverageTest(CliCase):
-    """Every clock read, sleep and random id in bin/rex-crew goes through the
-    hooks (nothing to run: it reads the source)."""
+    """Every clock read, sleep, random id and detached process in bin/rex-crew
+    goes through the hooks (nothing to run: it reads the source)."""
 
     RAW = re.compile(
         r"\btime\.(time|monotonic|sleep|perf_counter|process_time|time_ns|monotonic_ns)\b"
         r"|\bsecrets\.|\bdatetime\.(datetime\.)?(now|utcnow|today)\b"
         r"|\bdatetime\.date\.today\b|\bfrom\s+(time|datetime|secrets|random|uuid)\s+import\b"
-        r"|\bos\.urandom\b|\bimport\s+(random|uuid)\b|\b(random|uuid)\.")
+        r"|\bos\.urandom\b|\bimport\s+(random|uuid)\b|\b(random|uuid)\."
+        r"|\bsubprocess\.Popen\b|\bos\.(fork|spawn\w*|posix_spawn\w*)\b")
 
     def code_lines(self, source):
         """The source line by line with comments removed (a # inside a string stays)."""

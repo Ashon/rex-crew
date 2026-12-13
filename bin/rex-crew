@@ -246,9 +246,14 @@ class CrewError(Exception):
 #                             `relay --once`, never as a loop.
 #   REX_CREW_TEST_SEED=FILE   ids from {"seed": ..., "count": ...}: the next id
 #                             is sha256("SEED:COUNT"), and the count goes up.
+#   REX_CREW_TEST_NO_DETACH=FILE  a process meant to outlive this one (a relay,
+#                             a background refresh, the deferred reload) is not
+#                             started: one JSON line {"argv", "cwd"} is added to
+#                             FILE instead.
 
 TEST_CLOCK = os.environ.get("REX_CREW_TEST_CLOCK")
 TEST_SEED = os.environ.get("REX_CREW_TEST_SEED")
+TEST_NO_DETACH = os.environ.get("REX_CREW_TEST_NO_DETACH")
 
 
 def _test_file(path, update):
@@ -307,6 +312,18 @@ def nap(seconds):
 def utc_now():
     """datetime.datetime.now(datetime.timezone.utc)."""
     return datetime.datetime.fromtimestamp(wall(), datetime.timezone.utc)
+
+
+def detach(argv, **popen_args):
+    """subprocess.Popen() for a process that outlives this one."""
+    if not TEST_NO_DETACH:
+        return subprocess.Popen(argv, **popen_args)
+    try:
+        with open(TEST_NO_DETACH, "a") as f:
+            f.write(json.dumps({"argv": list(argv), "cwd": popen_args.get("cwd")}) + "\n")
+    except OSError as e:
+        raise RuntimeError("test detach: %s: %s" % (TEST_NO_DETACH, e))
+    return None
 
 
 def token(nbytes):
@@ -2663,7 +2680,7 @@ def ensure_relay(project, rex_bin=None):
         return False
     log_path = os.path.join(state_home(), "projects", project.name + ".relay.log")
     with open(log_path, "a") as log:
-        subprocess.Popen([self_python(), stable_script(), "-p", project.selector(),
+        detach([self_python(), stable_script(), "-p", project.selector(),
                           "relay"], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                          cwd=project.root, env=env, close_fds=True, start_new_session=True)
     return True
@@ -3291,7 +3308,7 @@ def start_base_refresh(cache, key, command, data):
     with open(tmp, "w") as f:
         f.write(data)
     os.replace(tmp, cache + ".in")
-    subprocess.Popen([self_python(), stable_script(), "statusline",
+    detach([self_python(), stable_script(), "statusline",
                       "--claude-refresh", cache, "--key", key, "--base-command", command],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True,
@@ -6041,7 +6058,7 @@ def refresh_cycle_cache(rex_bin, timeout=HOST_TIMEOUT, hosts=None):
 def refresh_in_background():
     """Start `rex-crew cycle --refresh` detached, so this keypress doesn't wait."""
     try:
-        subprocess.Popen([self_python(), stable_script(), "cycle", "--refresh"],
+        detach([self_python(), stable_script(), "cycle", "--refresh"],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True,
                          env=outliving_env())
@@ -6687,7 +6704,7 @@ def schedule_reload():
     meanwhile it must not reload whichever server answers now."""
     os.makedirs(state_home(), exist_ok=True)
     write_json(reload_state_path(), {"scheduled_at": wall(), "done": False})
-    subprocess.Popen([self_python(), stable_script(), "update", "--reload-now"],
+    detach([self_python(), stable_script(), "update", "--reload-now"],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
 

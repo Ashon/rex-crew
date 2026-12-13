@@ -34,11 +34,14 @@ class StatusTest(CliCase):
                          {("api", "call"), ("block", "call")})
         self.assertEqual(sorted(c["argv"][-1] for c in self.ps_calls()),
                          [str(rex.pid(b[n])) for n in ("leader", "dev", "rev")])
-        # it records what each agent was started with, and a snapshot for the
-        # status line; the crew config is left alone
+        # it records what each agent was started with, writes a snapshot for
+        # the status line and starts the relay (its log opened); the crew
+        # config is left alone
         self.assertEqual(self.changes(before), {
-            "added": ["state/projects/demo.status.json"], "removed": [],
-            "changed": ["state/projects/demo.json"]})
+            "added": ["state/projects/demo.relay.log", "state/projects/demo.status.json"],
+            "removed": [], "changed": ["state/projects/demo.json"]})
+        crew_dir = os.path.dirname(self.home_crew_path("demo"))  # the relay's -p
+        self.assertEqual(self.detached(), [{"argv": ["-p", crew_dir, "relay"], "cwd": self.root}])
         self.assertEqual(self.state("demo")["crew"]["dev"]["launched"],
                          {"pid": rex.pid(b["dev"]), "effort": None, "model": None})
 

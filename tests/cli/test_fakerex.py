@@ -84,9 +84,9 @@ class FakeRexTest(CliCase):
         out = self.rex("-S", "pro", "--timeout", "2s", "whoami", "--json")[1]
         self.assertEqual(json.loads(out), {"host_id": "pro-host"})
         self.assertEqual(self.rex("-S", "far", "whoami", "--json")[0], 1)
-        code, _, err = self.rex("api", "call", "session.new_window", "{}")
-        self.assertEqual((code, err), (2, "fake rex: unsupported: api call session.new_window {}\n"))
-        self.assertEqual(self.rex_calls()[-1]["argv"], ["api", "call", "session.new_window", "{}"])
+        code, _, err = self.rex("api", "call", "session.nothing", "{}")
+        self.assertEqual((code, err), (2, "fake rex: unsupported: api call session.nothing {}\n"))
+        self.assertEqual(self.rex_calls()[-1]["argv"], ["api", "call", "session.nothing", "{}"])
 
     def test_ps_answers_only_for_the_worlds_pids(self):
         ps = os.path.join(session_dir(), "bin", "ps")

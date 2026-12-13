@@ -1,32 +1,52 @@
 """A fake Rex for the black-box tests: a `rex` command that answers from a
-world file the test writes, and records every call.
+world file the test writes, changes it as Rex would, and records every call.
 
     rex = self.fake_rex()                 # in a CliCase
-    blocks = rex.crew_tab("demo")         # a tab with the leader and each member
+    blocks = self.crew_tab("demo")        # a tab with the leader and each member
     rex.blocks[blocks["dev"]]["status"] = [{"state": "working", "msg": "tests"}]
-    r = self.ok("status", cwd=root)       # the world is saved before each run
+    r = self.ok("status", cwd=root)       # saved before each run, reloaded after
     self.rex_calls()                      # [{"argv": [...]}, ...]
+    rex.blocks[blocks["dev"]]["ran"]      # command lines typed + enter in the pane
 
 The world (REX_CREW_TEST_REX_WORLD) is plain JSON, shaped like what Rex holds:
     sessions  [{"session_id", "label"}]
     windows   {window_id: {"session_id", "label"}}
     blocks    {block_id: {"window_id", "label", "placement", "process",
                           "status": [records], "resume": [records],
-                          "screen": text, "vt": text}}
+                          "screen": text, "vt": text, "cwd", "env",
+                          "line": the shell line being typed, "ran": [lines run],
+                          "typed": [text sent to a running agent], "keys": [...],
+                          "pastes": [...], "stubborn": ctrl+c doesn't stop it,
+                          "on_run": "start" (default) or "ignore",
+                          "reports": false: a started program reports no state}}
     ps        {pid: command line}       answered by the fake `ps`
     answers   {"whoami" | "hosts" | "client ls" | "actions" | "config check" |
-               "config reload": a JSON value, or {"code", "out", "err"}}
+               "config reload" | "do ACTION": a JSON value, or {"code", "out", "err"}}
     remotes   {host: a world}           what `rex -S HOST ...` reaches
-Fake pids start at FIRST_PID, above any real pid. A block is found only in the
-session -s names, else in REX_BLOCK's, as Rex finds it. This is the read side: discovery, process, format, program_status,
-program_resume_records, capture, and the answers above. A call the fake
-doesn't know is recorded and fails with exit 2 ("fake rex: unsupported").
+    focused, selected, closed, remote_do, next_pid: what the writes left behind
+
+Reads: session.list, session.list_blocks, block call process / format /
+program_status / program_resume_records, capture, and the answers above.
+Writes: session.create, new_window and new_split (panes from the layout's
+leaves, in order), set_block_label, set_window_label, focus_window,
+block.event (paste), send, send-key, block close, -C CLIENT do session.select
+and -S HOST do ACTION. Enter at a shell runs the typed line: its first word
+becomes the pane's program with a new pid (its ps line is the whole line),
+and it reports itself idle (unless "reports" is false). ctrl+c brings a
+running program back to the shell. A call the fake doesn't know is recorded
+and fails with exit 2 ("fake rex: unsupported").
+
+Fake pids start at FIRST_PID, above any real pid (macOS 99999, Linux 2**22),
+so code that signals one never reaches a real process. A block named on the
+command line (-b) is found only in the session -s names, else in REX_BLOCK's,
+as Rex finds it.
 """
 
+import fcntl
 import json
 import os
 
-FAKE_REX = r'''import json, os, sys
+FAKE_REX = r'''import fcntl, json, os, sys
 
 argv = sys.argv[1:]
 world_path = os.environ.get("REX_CREW_TEST_REX_WORLD")
@@ -35,8 +55,19 @@ if log:
     with open(log, "a") as f:
         f.write(json.dumps({"argv": argv, "cmd": "rex"}) + "\n")
 
+lock = open(world_path + ".lock", "a")
+fcntl.flock(lock, fcntl.LOCK_EX)  # one call at a time sees and changes the world
+with open(world_path) as f:
+    root = json.load(f)
+dirty = False
+
 
 def done(out=None, code=0, err=""):
+    if dirty:
+        tmp = "%s.tmp.%d" % (world_path, os.getpid())
+        with open(tmp, "w") as f:
+            json.dump(root, f, indent=1)
+        os.replace(tmp, world_path)
     if out is not None:
         sys.stdout.write(out if isinstance(out, str) else json.dumps(out) + "\n")
     if err:
@@ -48,35 +79,35 @@ def unsupported():
     done(code=2, err="fake rex: unsupported: %s" % " ".join(argv))
 
 
-with open(world_path) as f:
-    world = json.load(f)
-
 # Global options: -S HOST, -C CLIENT, --timeout T, --autostart=false.
 args = list(argv)
-host = None
+host = client = None
 while args and args[0].startswith("-"):
     a = args.pop(0)
     if a in ("-S", "-C", "--timeout") and args:
         v = args.pop(0)
         if a == "-S":
             host = v
+        elif a == "-C":
+            client = v
     elif a.startswith("--autostart") or a.startswith("--timeout="):
         pass
     else:
         unsupported()
+world = root
 if host is not None:
-    remote = (world.get("remotes") or {}).get(host)
-    if remote is None:
+    world = (root.get("remotes") or {}).get(host)
+    if world is None:
         done(code=1, err="fake rex: %s: host unreachable" % host)
-    world = remote
 
-sessions = world.get("sessions") or []
-windows = world.get("windows") or {}
-blocks = world.get("blocks") or {}
+sessions = world.setdefault("sessions", [])
+windows = world.setdefault("windows", {})
+blocks = world.setdefault("blocks", {})
+ps = world.setdefault("ps", {})
 
 
 def options(rest):
-    """-s X -b B and positionals."""
+    # -s X -b B, and the rest in order
     opts, pos = {}, []
     while rest:
         a = rest.pop(0)
@@ -88,21 +119,24 @@ def options(rest):
 
 
 def session_of(target):
-    """A session id, or the session holding a block id."""
+    # a session id, or the session holding a block id
     if target in blocks:
         return windows.get(blocks[target].get("window_id"), {}).get("session_id")
     return target
 
 
-def block_or_fail(opts, pos):
-    """The block -b (or the first positional) names, looked up as Rex does:
+def block_or_fail(b, opts=None):
+    """A block by id. From the CLI (opts given) it is looked up as Rex does:
     in the session -s names (a session id, or a block id standing for its
-    session), else only in the caller's own session (REX_BLOCK's)."""
-    b = opts.get("-b") or (pos[0] if pos else None)
-    scope = opts.get("-s") or os.environ.get("REX_BLOCK")
-    if b not in blocks or scope is None or session_of(b) != session_of(scope):
+    session), else only in the caller's own session (REX_BLOCK's). API
+    payloads name blocks by id, wherever they are."""
+    if b not in blocks:
         done(code=1, err="error: block not found: %s" % b)
-    return b, blocks[b]
+    if opts is not None:
+        scope = opts.get("-s") or os.environ.get("REX_BLOCK")
+        if scope is None or session_of(b) != session_of(scope):
+            done(code=1, err="error: block not found: %s" % b)
+    return blocks[b]
 
 
 def answer(key, default):
@@ -112,11 +146,60 @@ def answer(key, default):
     done(a)
 
 
+def new_id(kind, label):
+    n = world.get("next_id", 1)
+    world["next_id"] = n + 1
+    return "%s:fake-%s-%d" % (kind, label or kind, n)
+
+
+def new_pid():
+    pid = root.get("next_pid", 5000001)
+    root["next_pid"] = pid + 1
+    return pid
+
+
+def leaves(node, found):
+    # the layout's block leaves, in order
+    if isinstance(node, dict):
+        if isinstance(node.get("block"), dict):
+            found.append(node["block"])
+            return found
+        for v in node.values():
+            leaves(v, found)
+    elif isinstance(node, list):
+        for v in node:
+            leaves(v, found)
+    return found
+
+
+def place(window_id, layout):
+    ids = []
+    for leaf in leaves(layout, []):
+        opts = leaf.get("options") or {}
+        bid = new_id("block", leaf.get("label"))
+        blocks[bid] = {"window_id": window_id, "label": leaf.get("label"),
+                       "placement": "placed", "cwd": opts.get("cwd"), "env": opts.get("env"),
+                       "screen": "", "status": [], "resume": [], "line": "", "ran": [],
+                       "keys": [], "typed": [], "pastes": []}
+        ids.append(bid)
+    return ids
+
+
 SHELL = {"foreground": {"argv0": "-zsh", "name": "zsh"}}
+
+
+def is_shell(block):
+    fg = (block.get("process") or {}).get("foreground") or {}
+    return not fg or os.path.basename(fg.get("argv0", "").lstrip("-")) in ("zsh", "bash", "sh", "fish")
+
 
 if args[:2] == ["api", "call"]:
     opts, pos = options(args[2:])
     method = pos[0] if pos else ""
+    try:
+        payload = json.loads(pos[1]) if len(pos) > 1 else {}
+    except ValueError:
+        done(code=1, err="error: bad JSON payload")
     if method == "session.list":
         done({"sessions": [{"session_id": s["session_id"], "label": s.get("label")}
                            for s in sessions]})
@@ -128,13 +211,52 @@ if args[:2] == ["api", "call"]:
                           "label": v.get("label"), "placement": v.get("placement", "placed")}
                          for b, v in blocks.items()
                          if windows.get(v.get("window_id"), {}).get("session_id") == sid]})
+    dirty = True
+    if method == "session.create":
+        sid = new_id("session", payload.get("label"))
+        sessions.append({"session_id": sid, "label": payload.get("label")})
+        done({"session_id": sid})
+    if method == "session.new_window":
+        sid = session_of(opts.get("-s"))
+        if sid not in {s["session_id"] for s in sessions}:
+            done(code=1, err="error: session not found: %s" % opts.get("-s"))
+        wid = new_id("window", payload.get("window_label"))
+        windows[wid] = {"session_id": sid, "label": payload.get("window_label")}
+        if payload.get("focus"):
+            world["focused"] = wid
+        done({"window_id": wid, "block_ids": place(wid, payload.get("layout"))})
+    if method == "session.new_split":
+        anchor = payload.get("anchor_id")
+        block_or_fail(anchor)
+        done({"block_ids": place(blocks[anchor]["window_id"], payload.get("layout"))})
+    if method == "session.set_block_label":
+        block_or_fail(payload.get("block_id"))["label"] = payload.get("label")
+        done({})
+    if method == "session.set_window_label":
+        if payload.get("window_id") not in windows:
+            done(code=1, err="error: window not found: %s" % payload.get("window_id"))
+        windows[payload["window_id"]]["label"] = payload.get("label")
+        done({})
+    if method == "session.focus_window":
+        if payload.get("window_id") not in windows:
+            done(code=1, err="error: window not found: %s" % payload.get("window_id"))
+        world["focused"] = payload["window_id"]
+        done({})
+    if method == "block.event":
+        block = block_or_fail(payload.get("block_id"))
+        event = payload.get("event") or {}
+        if event.get("type") != "paste":
+            unsupported()
+        block.setdefault("pastes", []).append((event.get("payload") or {}).get("text"))
+        done({})
+    dirty = False
     unsupported()
 
 if args[:2] == ["block", "call"]:
     opts, pos = options(args[2:])
     if len(pos) < 1:
         unsupported()
-    b, block = block_or_fail(opts, [])
+    block = block_or_fail(opts.get("-b"), opts)
     method = pos[0]
     if method == "process":
         done(block.get("process") or SHELL)
@@ -148,9 +270,62 @@ if args[:2] == ["block", "call"]:
 
 if args[:1] == ["capture"]:
     opts, pos = options(args[1:])
-    b, block = block_or_fail(opts, pos)
+    block = block_or_fail(opts.get("-b") or (pos[0] if pos else None), opts)
     text = block.get("screen", "")
     done(text if text.endswith("\n") or not text else text + "\n")
+
+if args[:1] in (["send"], ["send-key"]):
+    opts, pos = options(args[1:])
+    block = block_or_fail(opts.get("-b"), opts)
+    if len(pos) != 1:
+        unsupported()
+    dirty = True
+    if args[0] == "send":
+        if is_shell(block):
+            block["line"] = block.get("line", "") + pos[0]
+        else:
+            block.setdefault("typed", []).append(pos[0])
+        done()
+    key = pos[0]
+    block.setdefault("keys", []).append(key)
+    if key == "ctrl+u" and is_shell(block):
+        block["line"] = ""
+    elif key == "enter" and is_shell(block):
+        line, block["line"] = block.get("line", ""), ""
+        block.setdefault("ran", []).append(line)
+        words = line.split()
+        if words and block.get("on_run", "start") == "start":
+            pid = new_pid()
+            name = os.path.basename(words[0])
+            block["process"] = {"foreground": {"argv0": name, "name": name, "pid": pid}}
+            ps[str(pid)] = line
+            # A started agent reports itself idle, as real ones do once up.
+            block["status"] = [{"state": "idle", "app": name, "updated_at": "fake"}] \
+                if block.get("reports", True) else []
+    elif key == "ctrl+c" and not is_shell(block) and not block.get("stubborn"):
+        block["process"] = None
+        block["status"] = []
+    done()
+
+if args[:2] == ["block", "close"]:
+    opts, pos = options(args[2:])
+    b = pos[0] if pos else opts.get("-b")
+    block_or_fail(b, opts)
+    dirty = True
+    del blocks[b]
+    world.setdefault("closed", []).append(b)
+    done()
+
+if args[:1] == ["do"]:
+    if client is not None and args[1:2] == ["session.select"]:
+        dirty = True
+        world.setdefault("selected", []).append({"client": client, "args": args[2:]})
+        done()
+    if host is not None and len(args) > 1:
+        dirty = True
+        root.setdefault("remote_do", []).append({"host": host, "argv": args[1:]})
+        answer("do " + args[1], {"ok": True})
+    unsupported()
 
 DEFAULTS = {"whoami": {"instance_id": "fake-instance", "host_id": "fake-host"},
             "hosts": {"hosts": []}, "client ls": {"clients": []},
@@ -207,17 +382,52 @@ class FakeRex(object):
         self.ps = {}
         self.answers = {}
         self.remotes = {}
-        self._next_pid = FIRST_PID
+        self.extra = {"next_pid": FIRST_PID}  # focused, selected, closed, remote_do, ...
+        self._saved = None
+
+    KEYS = ("sessions", "windows", "blocks", "ps", "answers", "remotes")
 
     def world(self):
-        return {"sessions": self.sessions, "windows": self.windows, "blocks": self.blocks,
-                "ps": self.ps, "answers": self.answers, "remotes": self.remotes}
+        data = dict(self.extra)
+        data.update((k, getattr(self, k)) for k in self.KEYS)
+        return data
+
+    def _locked(self):
+        lock = open(self.path + ".lock", "a")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return lock
 
     def save(self):
-        tmp = self.path + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(self.world(), f, indent=1)
-        os.replace(tmp, self.path)
+        """Write the world, unless it is what was last read: a background run
+        (a relay) may have changed the file since, and that must not be lost."""
+        text = json.dumps(self.world(), indent=1)
+        if text == self._saved:
+            return
+        lock = self._locked()
+        try:
+            tmp = self.path + ".tmp"
+            with open(tmp, "w") as f:
+                f.write(text)
+            os.replace(tmp, self.path)
+            self._saved = text
+        finally:
+            lock.close()
+
+    def load(self):
+        """Take back what the fake changed during a run."""
+        lock = self._locked()
+        try:
+            with open(self.path) as f:
+                data = json.load(f)
+        finally:
+            lock.close()
+        for k in self.KEYS:
+            setattr(self, k, data.pop(k, None) or ({} if k != "sessions" else []))
+        self.extra = data
+        self._saved = json.dumps(self.world(), indent=1)
+
+    def get(self, key, default=None):
+        return self.extra.get(key, default)
 
     # -- building --------------------------------------------------------
 
@@ -236,13 +446,12 @@ class FakeRex(object):
         """A pane. agent runs it (with a pid; command is its ps line), else a shell."""
         bid = block_id or "block:%s-%d" % (label, len(self.blocks) + 1)
         b = {"window_id": window_id, "label": label, "placement": "placed",
-             "screen": screen, "status": [], "resume": []}
+             "screen": screen, "status": [], "resume": [], "line": "", "ran": [],
+             "keys": [], "typed": [], "pastes": [], "cwd": cwd}
         if agent:
-            pid = self._next_pid
-            self._next_pid += 1
+            pid = self.extra.get("next_pid", FIRST_PID)
+            self.extra["next_pid"] = pid + 1
             fg = dict(AGENT_PROCESS.get(agent, {"argv0": agent, "name": agent}), pid=pid)
-            if cwd:
-                fg["cwd"] = cwd
             b["process"] = {"foreground": fg}
             self.ps[str(pid)] = command or agent
         if state:

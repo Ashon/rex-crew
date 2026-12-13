@@ -44,6 +44,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from cli import fakerex
@@ -163,6 +164,7 @@ class CliCase(unittest.TestCase):
         self.work = self.path("work")
         self.rex_log = self.path("rex-calls.jsonl")
         self._fake = None
+        self._background = []
         self.env = self.base_env()
         if self.mode == "python" and not python_runnable(target()):
             self.skipTest("%s isn't run by python3" % target())
@@ -177,7 +179,9 @@ class CliCase(unittest.TestCase):
             "REX_CREW_HOME": self.state_home,
             "REX_CREW_CONFIG_HOME": self.config_home,
             "REX_CREW_HOSTS": "",
-            "REX_CREW_NO_RELAY": "1",
+            # Nothing outlives a test: a relay, background refresh or deferred
+            # reload is recorded there instead of started (see detached()).
+            "REX_CREW_TEST_NO_DETACH": self.path("detached.jsonl"),
             "REX_BIN": os.path.join(session_dir(), "bin", "rex"),
             "REX_CREW_TEST_REX_LOG": self.rex_log,
             "CLAUDE_CONFIG_DIR": self.path("claude"),
@@ -254,6 +258,19 @@ class CliCase(unittest.TestCase):
 
     def ps_calls(self):
         return self.calls("ps")
+
+    def detached(self):
+        """What the runs would have started in the background, oldest first:
+        [{"argv": [...], "cwd": ...}], the Python and script paths dropped
+        from argv (so ["-p", "demo", "relay"])."""
+        path = self.env.get("REX_CREW_TEST_NO_DETACH")
+        if not path or not os.path.exists(path):
+            return []
+        with open(path) as f:
+            found = [json.loads(line) for line in f if line.strip()]
+        for d in found:
+            d["argv"] = d["argv"][2:]
+        return found
 
     # -- the fake Rex --------------------------------------------------------
 
@@ -349,9 +366,58 @@ class CliCase(unittest.TestCase):
         full_env = dict(self.env)
         full_env.update(env or {})
         full_env = {k: v for k, v in full_env.items() if v is not None}
-        p = subprocess.run(self.argv(args), input=stdin, capture_output=True, text=True,
-                           cwd=cwd or self.work, env=full_env, timeout=timeout)
+        try:
+            p = subprocess.run(self.argv(args), input=stdin, capture_output=True, text=True,
+                               cwd=cwd or self.work, env=full_env, timeout=timeout)
+        finally:
+            if self._fake is not None:
+                self._fake.load()
         return Result(list(args), p.returncode, p.stdout, p.stderr)
+
+    def start_cli(self, *args, cwd=None, env=None):
+        """Run the build in the background (a relay, say); it is stopped when
+        the test ends. Its output goes to files: background_output(p)."""
+        full_env = dict(self.env)
+        full_env.update(env or {})
+        full_env = {k: v for k, v in full_env.items() if v is not None}
+        if self._fake is not None:
+            self._fake.save()
+        n = len(self._background)
+        out = open(self.path("background-%d.out" % n), "w")
+        p = subprocess.Popen(self.argv(args), stdin=subprocess.DEVNULL, stdout=out,
+                             stderr=subprocess.STDOUT, cwd=cwd or self.work, env=full_env)
+        p.output_path = out.name
+        self._background.append(p)
+        self.addCleanup(self._stop, p, out)
+        return p
+
+    def _stop(self, p, out):
+        if p.poll() is None:
+            p.terminate()
+            try:
+                p.wait(10)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+        out.close()
+
+    def background_output(self, p):
+        with open(p.output_path) as f:
+            return f.read()
+
+    def wait_until(self, check, timeout=30, what="the condition"):
+        """Poll check() (real time) until it returns something true; that
+        value. The fake world is reloaded before each check."""
+        deadline = time.monotonic() + timeout
+        while True:
+            if self._fake is not None:
+                self._fake.load()
+            value = check()
+            if value:
+                return value
+            if time.monotonic() > deadline:
+                self.fail("timed out waiting for %s" % what)
+            time.sleep(0.05)
 
     def ok(self, *args, **kw):
         r = self.run_cli(*args, **kw)
