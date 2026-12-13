@@ -152,9 +152,9 @@ class MoveGitTest(MoveCase):
     """A round trip leaves `git status` as it was (a real git, in a temp repo)."""
 
     def git(self, *args):
-        env = {"PATH": "/usr/bin:/bin", "HOME": self.home, "GIT_CONFIG_NOSYSTEM": "1"}
+        # The harness env: no system or user git config, no ssh, no climbing out.
         return subprocess.run(["git", "-C", self.root] + list(args), capture_output=True,
-                              text=True, check=True, env=env).stdout
+                              text=True, check=True, env=self.env).stdout
 
     def setUp(self):
         super().setUp()
