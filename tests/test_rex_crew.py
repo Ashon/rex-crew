@@ -2319,7 +2319,7 @@ class FormatMessageTest(TempHomeCase):
     def test_hint_from_crew_member(self):
         out = rc.format_message(self.project, "bob", "alpha", "hi")
         self.assertTrue(out.startswith("[from bob] hi"), out)
-        self.assertIn("send bob --from alpha", out)
+        self.assertIn("send --from alpha bob", out)
         self.assertIn(self.project.cli(), out)
 
     def test_text_is_stripped(self):

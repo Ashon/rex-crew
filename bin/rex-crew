@@ -1789,7 +1789,7 @@ def format_message(project, sender, target, text):
     if sender in ("leader", "user"):
         hint = 'When done or blocked, run: %s report --from %s "<summary>"' % (cli, target)
     else:
-        hint = 'Reply with: %s send %s --from %s "<message>"' % (cli, sender, target)
+        hint = 'Reply with: %s send --from %s %s "<message>"' % (cli, target, sender)
     return body + "\n(" + hint + ")"
 
 
@@ -5459,7 +5459,7 @@ def cmd_brief(args):
             "  Always report when a task is done or blocked: the leader waits for it and"
             " can't see your work otherwise. Keep it short and concrete, one report per task.",
             "- To ask another member directly:",
-            "    %s send NAME --from %s \"<message>\"" % (cli, name),
+            "    %s send --from %s NAME \"<message>\"" % (cli, name),
             "- If the command says the message was queued in the outbox, that is fine: the"
             " relay delivers it. Don't retry it.",
             "- Between tasks, end your turn and stay idle. Each task arrives as a new"
@@ -7762,13 +7762,35 @@ def positive_seconds(text):
     return value
 
 
+class CrewParser(argparse.ArgumentParser):
+    """A subcommand parser. With intermixed set, options may come after the
+    positionals too: `send NAME --from ME "msg"` (agents type it that way)
+    works like `send --from ME NAME "msg"`. Plain argparse takes NAME, gives the
+    message nothing, then rejects "msg" as an unrecognized argument."""
+
+    intermixed = False
+
+    def parse_known_args(self, args=None, namespace=None):
+        # A "--" (before a message word that starts with "-") gets the plain
+        # parser: Python 3.9's intermixed parser drops it.
+        if not self.intermixed or "--" in (args or ()):
+            return super().parse_known_args(args, namespace)
+        # parse_known_intermixed_args calls parse_known_args itself on older
+        # Pythons: the flag is off for those inner calls.
+        self.intermixed = False
+        try:
+            return self.parse_known_intermixed_args(args, namespace)
+        finally:
+            self.intermixed = True
+
+
 def build_parser():
     p = argparse.ArgumentParser(
         prog="rex-crew",
         description="Run an agent crew (leader + crew panes) in one Rex tab per project.")
     p.add_argument("-p", "--project", help="project name or path (default: this pane's "
                    "project, then the directory)")
-    sub = p.add_subparsers(dest="command", metavar="COMMAND")
+    sub = p.add_subparsers(dest="command", metavar="COMMAND", parser_class=CrewParser)
 
     def add(name, func, help_text, **kw):
         sp = sub.add_parser(name, help=help_text, description=help_text, **kw)
@@ -7859,6 +7881,7 @@ def build_parser():
     sp.add_argument("--json", action="store_true")
 
     sp = add("send", cmd_send, "send a message to crew members or the leader")
+    sp.intermixed = True
     sp.add_argument("to", help="crew name, comma list, `leader`, or `all`")
     sp.add_argument("message", nargs="*", help="the message (default: read stdin)")
     sp.add_argument("--from", dest="sender", help="sender name to show (default: this pane)")
@@ -7866,6 +7889,7 @@ def build_parser():
                     help="deliver even if the agent waits on the user")
 
     sp = add("report", cmd_report, "send a message to the leader (for crew members)")
+    sp.intermixed = True
     sp.add_argument("message", nargs="*", help="the report (default: read stdin)")
     sp.add_argument("--from", dest="sender", help="sender name to show (default: this pane)")
 
