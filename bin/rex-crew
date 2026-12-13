@@ -2653,7 +2653,10 @@ def cmd_relay(args):
                 where = project_window(project, world)
                 if where:
                     try:
-                        write_snapshot(project, member_rows(rex, project, world), where[1])
+                        learned = {}
+                        write_snapshot(project, member_rows(rex, project, world, learned),
+                                       where[1])
+                        remember_launched(project, learned)
                     except CrewError as e:
                         say("status snapshot: %s" % e)
                 if now - last_check >= 10:
@@ -4152,8 +4155,10 @@ def report_up(result, as_json):
         print("  %s" % result["statusline"])
 
 
-def member_rows(rex, project, world):
-    """One row per member (leader first): its pane, agent state and pending messages."""
+def member_rows(rex, project, world, learned=None):
+    """One row per member (leader first): its pane, agent state and pending
+    messages. learned, a dict, collects the launch records read on the way
+    (see launched_record) for remember_launched."""
     pending = [e for e in read_log(project)
                if e.get("status") == "pending" and not e.get("control")]
     rows = []
@@ -4186,12 +4191,15 @@ def member_rows(rex, project, world):
             if st:
                 row["state"], row["msg"] = st.get("state"), st.get("msg")
             if not plain and row["running"]:
+                rec, new = launched_record(project, m, slot, proc)
+                if new and learned is not None:
+                    learned[m["name"]] = (block, rec)
                 for key in SETTINGS:
-                    if row[key]["source"] in ("plain shell", "not taken"):
+                    if rec is None or key not in rec or \
+                            row[key]["source"] in ("plain shell", "not taken"):
                         continue
-                    now = running_setting(project, m, slot, proc, key)
-                    if now is not UNKNOWN and now != row[key]["value"]:
-                        row[key]["running"] = now  # the new one applies on restart
+                    if rec[key] != row[key]["value"]:
+                        row[key]["running"] = rec[key]  # the new one applies on restart
         rows.append(row)
     return rows
 
@@ -4218,24 +4226,45 @@ def flag_value(command, flags):
     return None
 
 
-def running_setting(project, member, slot, proc, key):
-    """The effort or model a running agent was started with: what rex-crew
-    recorded when it launched it, else its command line's flag, else (a
-    command line without it) the agent's own default. UNKNOWN when there is
-    no command line to read."""
-    launched = slot.get("launched")
-    if isinstance(launched, dict) and key in launched:
-        return launched[key]
-    preset = known_preset(project, member["agent"]) or {}
+def launched_record(project, member, slot, proc):
+    """(what a running agent was started with, as {"pid", "effort", "model"};
+    whether that was learned just now and should be saved), or (None, False)
+    when there is no command line to read.
+
+    rex-crew records it when it launches an agent (agent_argv; the pid is
+    filled in at the first look). An agent started otherwise, or before
+    rex-crew recorded it, is read from its command line once (one ps for all
+    settings): a setting's flag, else the agent's own default. A new pid (the
+    agent was restarted by hand) is read again."""
     pid = ((proc or {}).get("foreground") or {}).get("pid")
+    rec = slot.get("launched")
+    if isinstance(rec, dict) and rec.get("pid") in (None, pid):
+        if rec.get("pid") is None and pid:
+            return dict(rec, pid=pid), True
+        return rec, False
     command = process_command(pid) if pid else ""
-    if not command or not preset.get(key + "_flags"):
-        return UNKNOWN
-    value = flag_value(command, preset[key + "_flags"])
-    return value if value else agent_own_default(project, member, key)[0]
+    if not command:
+        return None, False
+    preset = known_preset(project, member["agent"]) or {}
+    rec = {"pid": pid}
+    for key in SETTINGS:
+        flags = preset.get(key + "_flags")
+        if flags:
+            rec[key] = flag_value(command, flags) or agent_own_default(project, member, key)[0]
+    return rec, True
 
 
-UNKNOWN = object()
+def remember_launched(project, learned):
+    """Save launch records member_rows learned ({name: (block, record)}), for
+    panes that still hold the same block. Takes project.lock()."""
+    if not learned:
+        return
+    with project.lock():
+        for name, (block, rec) in learned.items():
+            slot = project.slot(name)
+            if slot.get("block_id") == block:
+                slot["launched"] = rec
+        project.save_state()
 
 
 def collect_status(rex, project):
@@ -4244,7 +4273,9 @@ def collect_status(rex, project):
         if sync_sessions(rex, project, world):
             project.save_state()
         flush_pending(rex, project, world)
-    rows = member_rows(rex, project, world)
+    learned = {}
+    rows = member_rows(rex, project, world, learned)
+    remember_launched(project, learned)
     where = project_window(project, world)
     if where:
         write_snapshot(project, rows, where[1])

@@ -6744,6 +6744,68 @@ class RecrewTest(TempHomeCase):
         self.assertNotIn("running", rows["docs"]["effort"])        # xhigh either way
         self.assertNotIn("running", rows["leader"]["model"])
 
+    def test_status_reads_each_command_line_once_and_keeps_it(self):
+        for name in ("dev", "rev", "docs", "old"):
+            self.project.state["crew"][name].pop("launched", None)
+        self.project.state["leader"].pop("launched", None)
+        self.project.save_state()
+        self.project.config["crew"][0]["effort"] = "high"
+        rex, world = RecrewRex({}), RecrewWorld(["L", "D", "R", "O", "X"])
+        pids = {"L": 10, "D": 11, "R": 12, "O": 13, "X": 14}
+        world.proc = lambda block: {"foreground": {"argv0": "claude", "name": "x",
+                                                   "pid": pids[block]}}
+        calls = []
+
+        def ps(pid):
+            calls.append(pid)
+            return "claude --resume s --effort low" if pid == 11 else "claude --resume s"
+
+        own = lambda project, member, key: ("xhigh", "~/.claude/settings.json") \
+            if key == "effort" else (None, None)
+        with mock_attr(rc, "process_command", ps), mock_attr(rc, "agent_own_default", own):
+            learned = {}
+            rows = {r["name"]: r for r in rc.member_rows(rex, self.project, world, learned)}
+            self.assertEqual(sorted(calls), [10, 11, 12, 13, 14])  # one ps per member
+            self.assertEqual(rc.setting_cell(rows["dev"]["effort"]), "high, low until restart")
+            self.assertNotIn("running", rows["rev"]["effort"])
+            rc.remember_launched(self.project, learned)
+            saved = json.load(open(self.project.state_path))["crew"]["dev"]["launched"]
+            self.assertEqual(saved, {"pid": 11, "effort": "low", "model": None})
+            # The next look reads nothing: the records are kept.
+            calls[:] = []
+            learned = {}
+            rows = {r["name"]: r for r in rc.member_rows(rex, self.project, world, learned)}
+            self.assertEqual((calls, learned), ([], {}))
+            self.assertEqual(rc.setting_cell(rows["dev"]["effort"]), "high, low until restart")
+            # Restarted by hand (a new pid): read again.
+            pids["D"] = 21
+            learned = {}
+            rc.member_rows(rex, self.project, world, learned)
+            self.assertEqual((calls, list(learned)), ([21], ["dev"]))
+
+    def test_a_launch_record_gets_its_pid_at_the_first_look(self):
+        slot = self.project.slot("dev")
+        rc.agent_argv(self.project, self.project.member("dev"), slot)
+        proc = {"foreground": {"pid": 42}}
+        with mock_attr(rc, "process_command", lambda pid: self.fail("read")):
+            rec, new = rc.launched_record(self.project, self.project.member("dev"), slot, proc)
+        self.assertEqual((rec, new), ({"effort": None, "model": None, "pid": 42}, True))
+        slot["launched"] = rec
+        with mock_attr(rc, "process_command", lambda pid: self.fail("read")):
+            self.assertEqual(rc.launched_record(self.project, self.project.member("dev"), slot,
+                                                proc), (rec, False))
+        # No pid and nothing recorded: nothing to say.
+        slot.pop("launched")
+        self.assertEqual(rc.launched_record(self.project, self.project.member("dev"), slot,
+                                            {"foreground": {}}), (None, False))
+
+    def test_remember_launched_skips_a_pane_that_moved(self):
+        rc.remember_launched(self.project, {"dev": ("OTHER", {"pid": 1, "effort": "low"}),
+                                            "rev": ("R", {"pid": 2, "effort": "low"})})
+        state = json.load(open(self.project.state_path))["crew"]
+        self.assertNotIn("launched", state["dev"])
+        self.assertEqual(state["rev"]["launched"], {"pid": 2, "effort": "low"})
+
     def test_flag_values(self):
         self.assertEqual(rc.flag_value("claude --effort high -n x", ["--effort"]), "high")
         self.assertEqual(rc.flag_value("claude --effort=max", ["--effort"]), "max")
