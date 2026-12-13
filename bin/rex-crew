@@ -1035,17 +1035,21 @@ class Project:
             return self.state.setdefault("leader", {})
         return self.state["crew"].setdefault(name, {})
 
+    lock_held = False  # True inside lock(): flock on a second open would wait forever
+
     @contextlib.contextmanager
     def lock(self):
         os.makedirs(os.path.dirname(self.lock_path), exist_ok=True)
         with open(self.lock_path, "w") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
+            self.lock_held = True
             try:
                 # Another process may have changed the state while we waited.
                 self.state = read_json(self.state_path, {}) or {}
                 self.state.setdefault("crew", {})
                 yield
             finally:
+                self.lock_held = False
                 fcntl.flock(f, fcntl.LOCK_UN)
 
 
@@ -2670,6 +2674,118 @@ def stop_relay(project, wait=RELAY_STOP_WAIT):
     return True
 
 
+# A relay that rejected new code keeps running its old code (CodeWatch). Its
+# log then says so after its last restart marker, in words every version
+# since 0.3 writes (rust-port.md 6.3).
+RELAY_STUCK_WORDS = ("doesn't load (", "keeping the running relay")
+RELAY_RESTART_MARKS = (": started for ", "restarting the relay")
+RELAY_TERM_WAIT = 5.0   # seconds a stuck relay gets to exit after SIGTERM
+
+
+def relay_log_tail(project, size=65536):
+    """The last lines of the project's relay log ([] when there is none)."""
+    path = os.path.join(state_home(), "projects", project.name + ".relay.log")
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - size))
+            return f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return []
+
+
+def relay_stuck(project, lines=None):
+    """The relay log's line where the running relay rejected new code, when
+    no restart came after it; else None."""
+    for line in reversed(relay_log_tail(project) if lines is None else lines):
+        if any(m in line for m in RELAY_RESTART_MARKS):
+            return None
+        if all(w in line for w in RELAY_STUCK_WORDS):
+            return line
+    return None
+
+
+def relay_log_pid(project, lines=None):
+    """The pid of the last "relay PID: started for" in the relay log (a
+    restart keeps the pid), or None."""
+    for line in reversed(relay_log_tail(project) if lines is None else lines):
+        m = re.search(r" relay (\d+): started for ", line)
+        if m:
+            return int(m.group(1))
+    return None
+
+
+def relay_pid(project, lines=None):
+    """The running relay's pid (relay_log_pid), when ps shows that pid as
+    this project's relay (`... -p CREW relay`); else None. Never this
+    process."""
+    pid = relay_log_pid(project, lines)
+    if pid is None or pid == os.getpid():
+        return None
+    words = process_command(pid).split()
+    if not words or words[-1] != "relay":
+        return None
+    names = {project.selector(), project.root, project.name}
+    reals = {os.path.realpath(project.selector()), os.path.realpath(project.root)}
+    for i, word in enumerate(words[:-1]):
+        if word in ("-p", "--project") and (words[i + 1] in names or
+                                             os.path.realpath(words[i + 1]) in reals):
+            return pid
+    return None
+
+
+def stop_stuck_relay(project, wait=RELAY_TERM_WAIT):
+    """Stop a relay stuck on old code (rust-port.md 6.3): one whose log says
+    new code doesn't load, with no restart since. Only when the code on disk
+    runs here (its smoke test), so a working relay is never traded for one
+    that can't start. Under the project lock, which the relay types under, so
+    it is between deliveries; then SIGTERM, and wait for the relay lock.
+    None when nothing is stuck; "stopped" (the caller starts it again:
+    ensure_relay); else why it was left running."""
+    lines = relay_log_tail(project)
+    if not relay_stuck(project, lines):
+        return None
+    if relay_log_pid(project, lines) == os.getpid():
+        return None  # the stuck relay itself (its own sends): nothing to do here
+    problem = smoke_test(stable_script())
+    if problem:
+        return "left running: the code on disk doesn't run here either (%s)" % problem
+    with contextlib.nullcontext() if project.lock_held else project.lock():
+        if relay_running(project):
+            pid = relay_pid(project, lines)
+            if pid is None:
+                return "left running: no process to stop matches its log"
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            deadline = mono() + wait
+            while relay_running(project) and mono() < deadline:
+                nap(0.2)
+            if relay_running(project):
+                return "left running: it didn't stop within %gs" % wait
+    return "stopped"
+
+
+def restart_stuck_relays(projects, rex_bin=None):
+    """stop_stuck_relay, then ensure_relay, for every project with one; what
+    happened to each ([] when none was stuck). `update` runs it every time."""
+    out = []
+    for project in projects:
+        try:
+            if not relay_running(project):
+                continue
+            status = stop_stuck_relay(project)
+            if status is None:
+                continue
+            if status == "stopped":
+                status = "restarted" if ensure_relay(project, rex_bin) else "stopped"
+        except (OSError, CrewError) as e:
+            status = "left running: %s" % e
+        out.append({"project": project.name, "status": status})
+    return out
+
+
 def relay_running(project):
     path = relay_lock_path(project)
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -2795,13 +2911,18 @@ def self_env(env=None):
     return env
 
 
-def ensure_relay(project, rex_bin=None):
-    """Start the project's relay unless one is running. Returns True if started."""
+def ensure_relay(project, rex_bin=None, fix_stuck=True):
+    """Start the project's relay unless one is running. Returns True if started.
+    With fix_stuck, one stuck on old code is stopped first (stop_stuck_relay);
+    the status line passes False: it never waits on a relay."""
     # Whoever calls this wants the project served: a stop request from `close`
     # goes, even while the relay it was meant for still runs (it may not have
     # seen it yet, and would quit right after a reopen).
     drop_relay_stop(project)
-    if os.environ.get("REX_CREW_NO_RELAY") or relay_running(project):
+    if os.environ.get("REX_CREW_NO_RELAY"):
+        return False
+    # One stuck on old code is stopped and started again (rust-port.md 6.3).
+    if relay_running(project) and (not fix_stuck or stop_stuck_relay(project) != "stopped"):
         return False
     env = outliving_env()
     env.pop("REX_BLOCK", None)
@@ -3387,7 +3508,7 @@ def crew_statusline(args, width=None, color=False, ident=None):
     snap = read_snapshot(project)
     if snap is None:
         try:
-            ensure_relay(project)  # e.g. Rex restarted and nothing started it yet
+            ensure_relay(project, fix_stuck=False)  # e.g. Rex restarted, nothing started it
         except OSError:
             pass
     return statusline_text(project, name, width, color, snap)
@@ -7633,7 +7754,14 @@ def reload_lines(rl):
 
 
 def update_summary(res):
-    """Short text lines for an update result."""
+    """Short text lines for an update result, whatever its outcome, then a
+    line for each relay found stuck on old code (restart_stuck_relays)."""
+    return update_outcome_lines(res) + [
+        "  relay stuck on old code: %s %s" % (r["project"], r["status"])
+        for r in res.get("stuck_relays") or []]
+
+
+def update_outcome_lines(res):
     host = res.get("host")
     where = "" if not host else "%s: " % host_short(host)
     short_sha = lambda s: (s or "?")[:7]
@@ -7770,8 +7898,18 @@ def cmd_update(args):
     local = not named or args.all_hosts or any(is_local_host(h) for h in named)
     results = []
     if local:
-        results.append(update_here(args.check, args.restart_idle, args.all_projects,
-                                   args.project, reload_later=args.reload_later))
+        res = update_here(args.check, args.restart_idle, args.all_projects,
+                          args.project, reload_later=args.reload_later)
+        if not args.check:
+            # Every run, "up to date" included: a relay stuck on old code
+            # (rust-port.md 6.3).
+            try:
+                stuck = restart_stuck_relays(known_projects())
+            except (OSError, CrewError) as e:
+                stuck = [{"project": "?", "status": "left running: %s" % e}]
+            if stuck:
+                res["stuck_relays"] = stuck
+        results.append(res)
     for h in hosts:
         if is_local_host(h):
             continue

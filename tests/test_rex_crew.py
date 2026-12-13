@@ -25,10 +25,12 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -1445,6 +1447,86 @@ class SettingsCliTest(SettingsCase):
 
 # ---------------------------------------------------------------------------
 # A relay restarts itself when rex-crew is upgraded
+
+
+class StuckRelayStopTest(HomeCrewCase):
+    """stop_stuck_relay's paths a black-box test can't reach (tests/cli/
+    test_relay_stop.py has the rest)."""
+
+    HOLDER = ("import fcntl, signal, sys, time\n"
+              "if sys.argv[2] == 'ignore': signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+              "f = open(sys.argv[1], 'a')\n"
+              "fcntl.flock(f, fcntl.LOCK_EX)\n"
+              "print('locked', flush=True)\n"
+              "time.sleep(60)\n")
+
+    def setUp(self):
+        super().setUp()
+        self.project = rc.Project(config_path=self.home_crew("svc", self.dir("svc")))
+        os.makedirs(os.path.join(self.home, "projects"), exist_ok=True)
+
+    def stuck_relay(self, on_term="die"):
+        lock = rc.relay_lock_path(self.project)
+        p = subprocess.Popen([sys.executable, "-c", self.HOLDER, lock, on_term, "-p",
+                              self.project.selector(), "relay"], stdout=subprocess.PIPE,
+                             text=True)
+
+        def end():
+            if p.poll() is None:
+                p.kill()
+            p.wait()
+            p.stdout.close()
+
+        self.addCleanup(end)
+        self.assertEqual(p.stdout.readline(), "locked\n")
+        with open(os.path.join(self.home, "projects", "svc.relay.log"), "a") as f:
+            f.write("t relay %d: started for /r\n"
+                    "t relay %d: new code in /x doesn't load (boom); keeping the running "
+                    "relay\n" % (p.pid, p.pid))
+        return p
+
+    def test_with_the_project_lock_already_held(self):
+        # close's skipped path calls ensure_relay under the project lock: a
+        # second flock would wait forever.
+        p = self.stuck_relay()
+        done = []
+        with mock_attr(rc, "smoke_test", lambda path: None):
+            def run():
+                with self.project.lock():
+                    done.append(rc.stop_stuck_relay(self.project))
+            t = threading.Thread(target=run, daemon=True)
+            t.start()
+            t.join(15)
+        self.assertEqual(done, ["stopped"])
+        self.assertEqual(p.wait(5), -signal.SIGTERM)
+
+    def test_left_running_when_the_code_on_disk_doesnt_run_either(self):
+        p = self.stuck_relay()
+        with mock_attr(rc, "smoke_test", lambda path: "`version` exited 1"):
+            status = rc.stop_stuck_relay(self.project)
+        self.assertIn("left running: the code on disk doesn't run here either", status)
+        self.assertIsNone(p.poll())
+
+    def test_left_running_when_it_doesnt_stop(self):
+        p = self.stuck_relay(on_term="ignore")
+        with mock_attr(rc, "smoke_test", lambda path: None):
+            status = rc.stop_stuck_relay(self.project, wait=0.5)
+        self.assertEqual(status, "left running: it didn't stop within 0.5s")
+        self.assertIsNone(p.poll())
+
+    def test_never_itself(self):
+        lines = ["t relay %d: started for /r" % os.getpid()]
+        self.assertIsNone(rc.relay_pid(self.project, lines))
+
+    def test_the_stuck_relay_itself_does_nothing(self):
+        # Its own sends (recrew tells) go through ensure_relay: no smoke test
+        # in the relay loop, and no misleading "left running".
+        with open(os.path.join(self.home, "projects", "svc.relay.log"), "a") as f:
+            f.write("t relay %d: started for /r\n"
+                    "t relay %d: new code in /x doesn't load (boom); keeping the running "
+                    "relay\n" % (os.getpid(), os.getpid()))
+        with mock_attr(rc, "smoke_test", lambda path: self.fail("smoke test ran")):
+            self.assertIsNone(rc.stop_stuck_relay(self.project))
 
 
 class RelayCodeWatchTest(TempHomeCase):

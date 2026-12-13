@@ -707,6 +707,15 @@ Two rules remain:
   has "doesn't load" after its last restart marker ("started for" / "restarting the relay"),
   the same reading `update` uses today. `ensure_relay` does it when it finds such a relay holding R. An
   outbox being empty is not used as a signal.
+  Phase 0c (`stop_stuck_relay`, `restart_stuck_relays`):
+  - The relay's pid is the last "relay PID: started for" in its log (a restart keeps the pid),
+    and it is signalled only when `ps` shows that pid as `... -p CREW relay` for this
+    project, never the caller itself.
+  - It is stopped only when the code on disk passes the relay's own smoke test here, so a
+    working relay is never traded for one that can't start (`update` runs the old code while
+    it pulls the new).
+  - The status line never does it: it starts a missing relay but never waits on one.
+  - A caller that already holds L (`close`'s skipped path) doesn't take it again.
 - **Stale Lua:** every `update` already compares the loaded Lua's fingerprint with the file and
   reloads (or schedules a reload). The native `status` and relay start also check it once, and
   log a warning that names `rex config reload`.
