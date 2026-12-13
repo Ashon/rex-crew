@@ -1,0 +1,113 @@
+"""Golden CLI cases (tests/fixtures/cli/*.json): a crew, a fake Rex tab, and
+commands with their exact output, colours and all. Every build must print the
+same bytes; the native build's tests replay these files too.
+
+A file:
+    {"about": "...",
+     "crew": {"name": "demo", "crew": ["dev:claude", ...], "in_repo": true,
+              "config": {extra crew.json keys}},
+     "tab": {"leader": "idle", "dev": "working", ...},   # states; null: no tab
+     "dirs": ["{root}/pkg/web"],                          # folders to make
+     "cases": [{"name", "args": [...], "env": {...}, "stdin": "..." | null,
+                "stdin_json": {...}, "code": 0, "out": "...", "err": "..."}]}
+{root}, {state} and {config} stand for the test's paths. Before the cases
+run, `status` writes the snapshot the status line reads, under a virtual
+clock that starts at 2026-01-02T03:04:05Z and never moves by itself.
+
+To write the expected outputs from the build under test:
+    REX_CREW_TEST_WRITE_GOLDEN=1 python3 -m unittest cli.test_golden
+"""
+
+import json
+import os
+import unittest
+
+from cli.harness import CliCase
+
+FIXTURES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "fixtures", "cli")
+WRITE = os.environ.get("REX_CREW_TEST_WRITE_GOLDEN") == "1"
+
+
+class GoldenTest(CliCase):
+
+    def places(self):
+        return {"{root}": self.root, "{state}": self.state_home, "{config}": self.config_home}
+
+    def fill(self, value):
+        if isinstance(value, str):
+            for k, v in self.places().items():
+                value = value.replace(k, v)
+            return value
+        if isinstance(value, list):
+            return [self.fill(v) for v in value]
+        if isinstance(value, dict):
+            return {k: self.fill(v) for k, v in value.items()}
+        return value
+
+    def unfill(self, text):
+        for k, v in sorted(self.places().items(), key=lambda kv: -len(kv[1])):
+            text = text.replace(v, k)
+        return text
+
+    def set_up(self, fx):
+        crew = fx["crew"]
+        name = crew.get("name", "demo")
+        self.root = self.project_dir(name)
+        extra = ["--in-repo"] if crew.get("in_repo") else []
+        self.ok("init", "--name", name, "--crew", *crew.get("crew", []), *extra, cwd=self.root)
+        if crew.get("config"):
+            self.edit_crew(name, lambda c: c.update(self.fill(crew["config"])))
+        for d in fx.get("dirs", []):
+            os.makedirs(self.fill(d), exist_ok=True)
+        self.virtual_clock()
+        if fx.get("tab") is not None:
+            blocks = self.crew_tab(name)
+            rex = self.fake_rex()
+            for member, state in fx["tab"].items():
+                rex.blocks[blocks[member]]["status"] = [{"state": state, "updated_at": "1"}]
+            self.ok("status", cwd=self.root)
+
+    def run_file(self, path):
+        with open(path, encoding="utf-8") as f:
+            fx = json.load(f)
+        self.set_up(fx)
+        changed = False
+        for case in fx["cases"]:
+            stdin = case.get("stdin")
+            if "stdin_json" in case:
+                stdin = json.dumps(self.fill(case["stdin_json"]))
+            r = self.run_cli(*self.fill(case["args"]), stdin=self.fill(stdin or ""),
+                             env=self.fill(case.get("env") or {}), cwd=self.root)
+            got = {"code": r.code, "out": self.unfill(r.out), "err": self.unfill(r.err)}
+            if WRITE:
+                for k, v in got.items():
+                    changed |= case.get(k) != v
+                    case[k] = v
+                continue
+            with self.subTest(file=os.path.basename(path), case=case["name"]):
+                self.assertEqual(got, {k: case.get(k, "" if k != "code" else 0)
+                                       for k in got})
+        if WRITE and changed:
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(fx, f, indent=1, ensure_ascii=False)
+                f.write("\n")
+
+    def test_there_are_files(self):
+        self.assertTrue([n for n in os.listdir(FIXTURES) if n.endswith(".json")])
+
+
+def _add_tests():
+    """One test per file (fresh homes each): test_<file name>."""
+    for n in sorted(os.listdir(FIXTURES)):
+        if n.endswith(".json"):
+            path = os.path.join(FIXTURES, n)
+            name = "test_" + n[:-5].replace("-", "_")
+            setattr(GoldenTest, name, lambda self, path=path: self.run_file(path))
+
+
+_add_tests()
+
+
+if __name__ == "__main__":
+    unittest.main()

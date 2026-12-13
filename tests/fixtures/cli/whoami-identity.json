@@ -1,0 +1,137 @@
+{
+ "about": "Who a pane is: its block in the crew's state decides; REX_CREW_PROJECT/REX_CREW_NAME are trusted only without a pane, or when the pane agrees (from EnvIdentityTest).",
+ "crew": {
+  "name": "demo",
+  "crew": [
+   "dev:claude",
+   "rev:codex"
+  ]
+ },
+ "tab": {
+  "leader": "idle",
+  "dev": "idle",
+  "rev": "idle"
+ },
+ "cases": [
+  {
+   "name": "the member's own pane",
+   "args": [
+    "whoami",
+    "--json"
+   ],
+   "env": {
+    "REX_BLOCK": "block:demo-dev"
+   },
+   "code": 0,
+   "out": "{\"block_id\": \"block:demo-dev\", \"project\": \"demo\", \"name\": \"dev\"}\n",
+   "err": ""
+  },
+  {
+   "name": "own pane, env agrees",
+   "args": [
+    "whoami",
+    "--json"
+   ],
+   "env": {
+    "REX_BLOCK": "block:demo-dev",
+    "REX_CREW_PROJECT": "demo",
+    "REX_CREW_NAME": "dev"
+   },
+   "code": 0,
+   "out": "{\"block_id\": \"block:demo-dev\", \"project\": \"demo\", \"name\": \"dev\"}\n",
+   "err": ""
+  },
+  {
+   "name": "env without a pane",
+   "args": [
+    "whoami",
+    "--json"
+   ],
+   "env": {
+    "REX_CREW_PROJECT": "demo",
+    "REX_CREW_NAME": "dev"
+   },
+   "code": 0,
+   "out": "{\"block_id\": null, \"project\": \"demo\", \"name\": \"dev\"}\n",
+   "err": ""
+  },
+  {
+   "name": "project without a name",
+   "args": [
+    "whoami",
+    "--json"
+   ],
+   "env": {
+    "REX_CREW_PROJECT": "demo"
+   },
+   "code": 0,
+   "out": "{\"block_id\": null, \"project\": \"demo\", \"name\": null}\n",
+   "err": ""
+  },
+  {
+   "name": "another member's pane",
+   "args": [
+    "whoami",
+    "--json"
+   ],
+   "env": {
+    "REX_BLOCK": "block:demo-rev",
+    "REX_CREW_PROJECT": "demo",
+    "REX_CREW_NAME": "dev"
+   },
+   "code": 0,
+   "out": "{\"block_id\": \"block:demo-rev\", \"project\": \"demo\", \"name\": \"rev\"}\n",
+   "err": ""
+  },
+  {
+   "name": "a pane outside the crew",
+   "args": [
+    "whoami",
+    "--json"
+   ],
+   "env": {
+    "REX_BLOCK": "block:other",
+    "REX_CREW_PROJECT": "demo",
+    "REX_CREW_NAME": "dev"
+   },
+   "code": 0,
+   "out": "{\"block_id\": \"block:other\", \"project\": null, \"name\": null}\n",
+   "err": ""
+  },
+  {
+   "name": "the leader's pane",
+   "args": [
+    "whoami"
+   ],
+   "env": {
+    "REX_BLOCK": "block:demo-leader"
+   },
+   "code": 0,
+   "out": "leader in project demo\n",
+   "err": ""
+  },
+  {
+   "name": "a project the env names but that doesn't exist",
+   "args": [
+    "whoami",
+    "--json"
+   ],
+   "env": {
+    "REX_CREW_PROJECT": "nope",
+    "REX_CREW_NAME": "dev"
+   },
+   "code": 0,
+   "out": "{\"block_id\": null, \"project\": \"nope\", \"name\": \"dev\"}\n",
+   "err": ""
+  },
+  {
+   "name": "nothing",
+   "args": [
+    "whoami"
+   ],
+   "code": 0,
+   "out": "not a rex-crew pane\n",
+   "err": ""
+  }
+ ]
+}

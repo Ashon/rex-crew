@@ -1,0 +1,414 @@
+{
+ "about": "`statusline --claude` for a crew pane and for a pane outside the crew: Claude Code's JSON in, the crew line and the info line out, at several widths (from ClaudeLinesTest).",
+ "crew": {
+  "name": "demo",
+  "crew": [
+   "dev:claude",
+   "rev:codex"
+  ],
+  "in_repo": true
+ },
+ "tab": {
+  "leader": "idle",
+  "dev": "working",
+  "rev": "idle"
+ },
+ "dirs": [
+  "{root}/pkg/web",
+  "{root}/문서/설계"
+ ],
+ "cases": [
+  {
+   "name": "leader",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "leader"
+   ],
+   "stdin_json": {
+    "model": {
+     "id": "claude-opus-5-5",
+     "display_name": "Opus 5.5"
+    },
+    "effort": {
+     "level": "high"
+    },
+    "context_window": {
+     "used_percentage": 36.4,
+     "current_usage": {
+      "input_tokens": 4000,
+      "cache_creation_input_tokens": 10000,
+      "cache_read_input_tokens": 130000
+     }
+    },
+    "cwd": "{root}"
+   },
+   "code": 0,
+   "out": "\u001b[1m◆ demo\u001b[0m · leader\u001b[2m · repo crew\u001b[0m\u001b[2m │ \u001b[0mdev \u001b[33m● working\u001b[0m  rev \u001b[2m○\u001b[0m\nOpus 5.5\u001b[2m · \u001b[0meffort high\u001b[2m · \u001b[0m\u001b[32mctx 36%\u001b[0m\u001b[2m (144k)\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "member in its own folder",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "dev"
+   ],
+   "stdin_json": {
+    "model": {
+     "display_name": "Haiku 5.5"
+    },
+    "effort": {
+     "level": "low"
+    },
+    "workspace": {
+     "current_dir": "{root}/pkg/web"
+    },
+    "context_window": {
+     "used_percentage": 85
+    }
+   },
+   "code": 0,
+   "out": "\u001b[1m◇ demo\u001b[0m · dev\u001b[2m (crew)\u001b[0m\u001b[2m │ \u001b[0mleader \u001b[2m○\u001b[0m\nHaiku 5.5\u001b[2m · \u001b[0meffort low\u001b[2m · \u001b[0m\u001b[31mctx 85%\u001b[0m\u001b[2m · \u001b[0m\u001b[36mpkg/web\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "no effort from Claude Code",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "dev"
+   ],
+   "stdin_json": {
+    "model": {
+     "display_name": "Haiku 5.5"
+    },
+    "context_window": {
+     "used_percentage": 3
+    }
+   },
+   "code": 0,
+   "out": "\u001b[1m◇ demo\u001b[0m · dev\u001b[2m (crew)\u001b[0m\u001b[2m │ \u001b[0mleader \u001b[2m○\u001b[0m\nHaiku 5.5\u001b[2m · \u001b[0m\u001b[32mctx 3%\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "width 200",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "leader"
+   ],
+   "env": {
+    "COLUMNS": "200"
+   },
+   "stdin_json": {
+    "model": {
+     "display_name": "Opus 5.5"
+    },
+    "effort": {
+     "level": "high"
+    },
+    "context_window": {
+     "used_percentage": 36.4
+    },
+    "cwd": "{root}"
+   },
+   "code": 0,
+   "out": "\u001b[1m◆ demo\u001b[0m · leader\u001b[2m · repo crew\u001b[0m\u001b[2m │ \u001b[0mdev \u001b[33m● working\u001b[0m  rev \u001b[2m○\u001b[0m\nOpus 5.5\u001b[2m · \u001b[0meffort high\u001b[2m · \u001b[0m\u001b[32mctx 36%\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "width 50",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "leader"
+   ],
+   "env": {
+    "COLUMNS": "50"
+   },
+   "stdin_json": {
+    "model": {
+     "display_name": "Opus 5.5"
+    },
+    "effort": {
+     "level": "high"
+    },
+    "context_window": {
+     "used_percentage": 36.4
+    },
+    "cwd": "{root}"
+   },
+   "code": 0,
+   "out": "\u001b[1m◆ demo\u001b[0m · leader\u001b[2m │ \u001b[0mdev \u001b[33m● working\u001b[0m  rev \u001b[2m○\u001b[0m\nOpus 5.5\u001b[2m · \u001b[0meffort high\u001b[2m · \u001b[0m\u001b[32mctx 36%\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "width 30",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "leader"
+   ],
+   "env": {
+    "COLUMNS": "30"
+   },
+   "stdin_json": {
+    "model": {
+     "display_name": "Opus 5.5"
+    },
+    "effort": {
+     "level": "high"
+    },
+    "context_window": {
+     "used_percentage": 36.4
+    },
+    "cwd": "{root}"
+   },
+   "code": 0,
+   "out": "\u001b[1m◆ demo\u001b[0m\u001b[2m │ \u001b[0mdev \u001b[33m●\u001b[0m rev \u001b[2m○\u001b[0m\nOpus 5.5\u001b[2m · \u001b[0mhigh\u001b[2m · \u001b[0m\u001b[32mctx 36%\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "width 24",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "leader"
+   ],
+   "env": {
+    "COLUMNS": "24"
+   },
+   "stdin_json": {
+    "model": {
+     "display_name": "Opus 5.5"
+    },
+    "effort": {
+     "level": "high"
+    },
+    "context_window": {
+     "used_percentage": 36.4
+    },
+    "cwd": "{root}"
+   },
+   "code": 0,
+   "out": "\u001b[1m◆ demo\u001b[0m\u001b[2m │ \u001b[0mdev \u001b[33m●\u001b[0m rev \u001b[2m○\u001b[0m\nOpus 5.5\u001b[2m · \u001b[0m\u001b[32mctx 36%\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "empty stdin",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "leader"
+   ],
+   "stdin": "",
+   "code": 0,
+   "out": "\u001b[1m◆ demo\u001b[0m · leader\u001b[2m · repo crew\u001b[0m\u001b[2m │ \u001b[0mdev \u001b[33m● working\u001b[0m  rev \u001b[2m○\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "bad JSON",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "leader"
+   ],
+   "stdin": "{oops",
+   "code": 0,
+   "out": "\u001b[1m◆ demo\u001b[0m · leader\u001b[2m · repo crew\u001b[0m\u001b[2m │ \u001b[0mdev \u001b[33m● working\u001b[0m  rev \u001b[2m○\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "a list",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "leader"
+   ],
+   "stdin": "[1, 2]",
+   "code": 0,
+   "out": "\u001b[1m◆ demo\u001b[0m · leader\u001b[2m · repo crew\u001b[0m\u001b[2m │ \u001b[0mdev \u001b[33m● working\u001b[0m  rev \u001b[2m○\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "nulls",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "leader"
+   ],
+   "stdin_json": {
+    "model": null,
+    "effort": "x",
+    "context_window": {
+     "used_percentage": null,
+     "current_usage": null
+    }
+   },
+   "code": 0,
+   "out": "\u001b[1m◆ demo\u001b[0m · leader\u001b[2m · repo crew\u001b[0m\u001b[2m │ \u001b[0mdev \u001b[33m● working\u001b[0m  rev \u001b[2m○\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "NaN context",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "leader"
+   ],
+   "stdin": "{\"model\": {\"display_name\": \"M\"}, \"context_window\": {\"used_percentage\": NaN}}",
+   "code": 0,
+   "out": "\u001b[1m◆ demo\u001b[0m · leader\u001b[2m · repo crew\u001b[0m\u001b[2m │ \u001b[0mdev \u001b[33m● working\u001b[0m  rev \u001b[2m○\u001b[0m\nM\n",
+   "err": ""
+  },
+  {
+   "name": "context over 100",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "leader"
+   ],
+   "stdin_json": {
+    "model": {
+     "display_name": "M"
+    },
+    "context_window": {
+     "used_percentage": 250
+    }
+   },
+   "code": 0,
+   "out": "\u001b[1m◆ demo\u001b[0m · leader\u001b[2m · repo crew\u001b[0m\u001b[2m │ \u001b[0mdev \u001b[33m● working\u001b[0m  rev \u001b[2m○\u001b[0m\nM\u001b[2m · \u001b[0m\u001b[31mctx 100%\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "negative context",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "leader"
+   ],
+   "stdin_json": {
+    "model": {
+     "display_name": "M"
+    },
+    "context_window": {
+     "used_percentage": -5
+    }
+   },
+   "code": 0,
+   "out": "\u001b[1m◆ demo\u001b[0m · leader\u001b[2m · repo crew\u001b[0m\u001b[2m │ \u001b[0mdev \u001b[33m● working\u001b[0m  rev \u001b[2m○\u001b[0m\nM\u001b[2m · \u001b[0m\u001b[32mctx 0%\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "wide characters at 80",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "leader"
+   ],
+   "env": {
+    "COLUMNS": "80"
+   },
+   "stdin_json": {
+    "model": {
+     "display_name": "Opus 5.5"
+    },
+    "effort": {
+     "level": "high"
+    },
+    "workspace": {
+     "current_dir": "{root}/문서/설계"
+    },
+    "context_window": {
+     "used_percentage": 36.4
+    }
+   },
+   "code": 0,
+   "out": "\u001b[1m◆ demo\u001b[0m · leader\u001b[2m · repo crew\u001b[0m\u001b[2m │ \u001b[0mdev \u001b[33m● working\u001b[0m  rev \u001b[2m○\u001b[0m\nOpus 5.5\u001b[2m · \u001b[0meffort high\u001b[2m · \u001b[0m\u001b[32mctx 36%\u001b[0m\u001b[2m · \u001b[0m\u001b[36m문서/설계\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "wide characters at 30",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "leader"
+   ],
+   "env": {
+    "COLUMNS": "30"
+   },
+   "stdin_json": {
+    "model": {
+     "display_name": "Opus 5.5"
+    },
+    "effort": {
+     "level": "high"
+    },
+    "workspace": {
+     "current_dir": "{root}/문서/설계"
+    },
+    "context_window": {
+     "used_percentage": 36.4
+    }
+   },
+   "code": 0,
+   "out": "\u001b[1m◆ demo\u001b[0m\u001b[2m │ \u001b[0mdev \u001b[33m●\u001b[0m rev \u001b[2m○\u001b[0m\nOpus 5.5\u001b[2m · \u001b[0mhigh\u001b[2m · \u001b[0m\u001b[32mctx 36%\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "outside the crew",
+   "args": [
+    "statusline",
+    "--claude"
+   ],
+   "stdin_json": {
+    "model": {
+     "display_name": "Opus 5.5"
+    },
+    "effort": {
+     "level": "high"
+    },
+    "context_window": {
+     "used_percentage": 36.4
+    },
+    "cwd": "/srv/app"
+   },
+   "code": 0,
+   "out": "Opus 5.5\u001b[2m · \u001b[0meffort high\u001b[2m · \u001b[0m\u001b[32mctx 36%\u001b[0m\u001b[2m · \u001b[0m\u001b[36m/srv/app\u001b[0m\n",
+   "err": ""
+  }
+ ]
+}
