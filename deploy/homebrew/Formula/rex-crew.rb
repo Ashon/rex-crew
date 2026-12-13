@@ -9,7 +9,7 @@ class RexCrew < Formula
   license "MIT"
 
   # Nothing to build and no dependencies: bin/rex-crew is a single Python 3.8+ script that uses
-  # only the standard library, run by macOS's python3.
+  # only the standard library; its launcher runs python3 from PATH.
 
   def install
     bin.install "bin/rex-crew"

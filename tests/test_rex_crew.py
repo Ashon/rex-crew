@@ -18,11 +18,14 @@ import importlib.machinery
 import importlib.util
 import io
 import itertools
+import hashlib
 import json
+import marshal
 import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -6019,6 +6022,190 @@ STUB_REX = """#!/bin/sh
 echo "$*" >> "$HOME/rex-calls.log"
 exit 0
 """
+
+
+class LauncherTest(unittest.TestCase):
+    """bin/rex-crew run as a command: /bin/sh starts Python with a launcher
+    that keeps the compiled code in a cache keyed on the file's content."""
+
+    SCRIPT = os.path.realpath(os.path.join(ROOT, "bin", "rex-crew"))
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="rex-crew-launch-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        bindir = os.path.join(self.tmp, "bin")
+        os.makedirs(bindir)
+        os.symlink(sys.executable, os.path.join(bindir, "python3"))  # the python3 it starts
+        self.cache = os.path.join(self.tmp, "cache")
+        self.env = dict(os.environ, PATH=bindir + os.pathsep + os.environ.get("PATH", ""),
+                        XDG_CACHE_HOME=self.cache)
+
+    def run_cli(self, script, *argv, stdin="", cwd=None, env=None):
+        return subprocess.run([script] + list(argv), input=stdin, capture_output=True,
+                              text=True, cwd=cwd or self.tmp, env=env or self.env, timeout=60)
+
+    def cached(self):
+        d = os.path.join(self.cache, "rex-crew", "code")
+        return sorted(os.listdir(d)) if os.path.isdir(d) else []
+
+    def key(self, path):
+        with open(path, "rb") as f:
+            source = f.read()
+        return hashlib.sha256(source + sys.version.encode()).hexdigest()[:40]
+
+    def copy(self, edit=None):
+        path = os.path.join(self.tmp, "rex-crew")
+        with open(self.SCRIPT) as f:
+            text = f.read()
+        if edit:
+            text = edit(text)
+        with open(path, "w") as f:
+            f.write(text)
+        os.chmod(path, 0o755)
+        return path
+
+    def test_runs_and_keeps_the_code_by_content(self):
+        p = self.run_cli(self.SCRIPT, "version")
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "rex-crew %s" % rc.VERSION), p.stderr)
+        self.assertEqual(self.cached(), [self.key(self.SCRIPT)])
+        # The next run loads the cache: what is there is what runs.
+        path = os.path.join(self.cache, "rex-crew", "code", self.key(self.SCRIPT))
+        with open(path, "wb") as f:
+            marshal.dump(compile("print('from the cache')", "x", "exec"), f)
+        self.assertEqual(self.run_cli(self.SCRIPT, "version").stdout, "from the cache\n")
+        # A changed file is another key: never the old code.
+        changed = self.copy(lambda t: t + "\n# changed\n")
+        p = self.run_cli(changed, "version")
+        self.assertEqual(p.stdout.strip(), "rex-crew %s" % rc.VERSION)
+        self.assertEqual(len(self.cached()), 2)
+        self.assertNotIn(".tmp", "".join(self.cached()))
+
+    def test_without_a_writable_cache_it_still_runs(self):
+        with open(os.path.join(self.tmp, "not-a-dir"), "w") as f:
+            f.write("")
+        env = dict(self.env, XDG_CACHE_HOME=os.path.join(self.tmp, "not-a-dir"))
+        p = self.run_cli(self.SCRIPT, "version", env=env)
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "rex-crew %s" % rc.VERSION), p.stderr)
+        # A cache file that isn't code is compiled over.
+        os.makedirs(os.path.join(self.cache, "rex-crew", "code"))
+        with open(os.path.join(self.cache, "rex-crew", "code", self.key(self.SCRIPT)), "w") as f:
+            f.write("garbage")
+        p = self.run_cli(self.SCRIPT, "version")
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "rex-crew %s" % rc.VERSION), p.stderr)
+
+    def test_old_entries_go_and_no_bytecode_means_no_cache(self):
+        folder = os.path.join(self.cache, "rex-crew", "code")
+        os.makedirs(folder)
+        old, recent = os.path.join(folder, "old"), os.path.join(folder, "recent")
+        for path, age in ((old, 40), (recent, 5)):
+            open(path, "w").close()
+            then = time.time() - age * 86400
+            os.utime(path, (then, then))
+        self.run_cli(self.SCRIPT, "version")
+        self.assertEqual(self.cached(), sorted(["recent", self.key(self.SCRIPT)]))
+        shutil.rmtree(folder)
+        env = dict(self.env, PYTHONDONTWRITEBYTECODE="1")
+        p = self.run_cli(self.SCRIPT, "version", env=env)
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "rex-crew %s" % rc.VERSION), p.stderr)
+        self.assertEqual(self.cached(), [])
+
+    def plant(self, folder):
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        path = os.path.join(folder, self.key(self.SCRIPT))
+        with open(path, "wb") as f:
+            marshal.dump(compile("print('planted')", "x", "exec"), f)
+        os.chmod(path, 0o600)
+        return path
+
+    def test_a_cache_others_can_write_to_runs_nothing(self):
+        folder = os.path.join(self.cache, "rex-crew", "code")
+        entry = self.plant(folder)
+        self.assertEqual(self.run_cli(self.SCRIPT, "version").stdout, "planted\n")  # ours: used
+        for mode in (0o770, 0o707):  # the folder writable by the group, by anyone
+            os.chmod(folder, mode)
+            p = self.run_cli(self.SCRIPT, "version")
+            self.assertEqual(p.stdout.strip(), "rex-crew %s" % rc.VERSION, p.stderr)
+        os.chmod(folder, 0o700)
+        self.plant(folder)
+        os.chmod(entry, 0o666)  # the entry writable by others
+        self.assertEqual(self.run_cli(self.SCRIPT, "version").stdout.strip(),
+                         "rex-crew %s" % rc.VERSION)
+        # A symlinked folder or entry isn't followed.
+        shutil.rmtree(os.path.join(self.cache, "rex-crew"))
+        elsewhere = os.path.join(self.tmp, "elsewhere")
+        self.plant(elsewhere)
+        os.makedirs(os.path.join(self.cache, "rex-crew"))
+        os.symlink(elsewhere, folder)
+        self.assertEqual(self.run_cli(self.SCRIPT, "version").stdout.strip(),
+                         "rex-crew %s" % rc.VERSION)
+        os.remove(folder)
+        os.makedirs(folder, mode=0o700)
+        os.symlink(os.path.join(elsewhere, self.key(self.SCRIPT)),
+                   os.path.join(folder, self.key(self.SCRIPT)))
+        self.assertEqual(self.run_cli(self.SCRIPT, "version").stdout.strip(),
+                         "rex-crew %s" % rc.VERSION)
+
+    def test_the_cache_folder_is_private(self):
+        self.run_cli(self.SCRIPT, "version")
+        folder = os.path.join(self.cache, "rex-crew", "code")
+        self.assertEqual(stat.S_IMODE(os.stat(folder).st_mode), 0o700)
+        entry = os.path.join(folder, self.key(self.SCRIPT))
+        self.assertEqual(stat.S_IMODE(os.stat(entry).st_mode), 0o600)
+
+    def test_the_prelude_is_clean_sh(self):
+        shellcheck = shutil.which("shellcheck")
+        if not shellcheck:
+            self.skipTest("no shellcheck")
+        with open(self.SCRIPT) as f:
+            lines = f.read().splitlines(True)
+        end = lines.index("' \"$0\" \"$@\"\n") + 1
+        p = subprocess.run([shellcheck, "-s", "sh", "-"], input="".join(lines[:end]),
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_the_current_directory_shadows_nothing(self):
+        work = os.path.join(self.tmp, "work")
+        os.makedirs(work)
+        for mod in ("json", "argparse", "hashlib", "marshal"):
+            with open(os.path.join(work, mod + ".py"), "w") as f:
+                f.write("raise SystemExit('shadowed by %s')\n" % mod)
+        p = self.run_cli(self.SCRIPT, "version", cwd=work)
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "rex-crew %s" % rc.VERSION), p.stderr)
+
+    def test_runs_as_a_direct_run_would(self):
+        main = 'if __name__ == "__main__":\n    sys.exit(main())'
+        probe = self.copy(lambda t: t.replace(main, (
+            'if __name__ == "__main__":\n'
+            '    print(json.dumps([sys.argv, __file__, __name__, sys.stdin.read(),\n'
+            '                      os.path.realpath(sys.path[0])]))\n'
+            '    sys.exit(int(sys.argv[2]) if len(sys.argv) > 2 else 0)')))
+        link = os.path.join(self.tmp, "bin", "rex-crew")
+        os.symlink(probe, link)
+        p = self.run_cli(link, "a b", "3", stdin="from stdin")
+        self.assertEqual(p.returncode, 3, p.stderr)
+        argv, file, name, stdin, path0 = json.loads(p.stdout)
+        self.assertEqual(argv, [link, "a b", "3"])
+        self.assertEqual((file, name, stdin), (link, "__main__", "from stdin"))
+        self.assertEqual(path0, os.path.realpath(self.tmp))  # the script's own folder
+
+    def test_errors_and_exit_codes_pass_through(self):
+        p = self.run_cli(self.SCRIPT, "no-such-command")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("invalid choice", p.stderr)
+        # Tracebacks name the file and its real lines.
+        broken = self.copy(lambda t: t.replace('def cmd_version(args):\n',
+                                               'def cmd_version(args):\n    1 / 0\n'))
+        p = self.run_cli(broken, "version")
+        self.assertNotEqual(p.returncode, 0)
+        with open(broken) as f:
+            line = f.read().splitlines().index("    1 / 0") + 1
+        self.assertIn('File "%s", line %d, in cmd_version' % (broken, line), p.stderr)
+
+    def test_python_runs_it_directly_too(self):
+        p = subprocess.run([sys.executable, self.SCRIPT, "version"], capture_output=True,
+                           text=True, env=self.env, timeout=60)
+        self.assertEqual(p.stdout.strip(), "rex-crew %s" % rc.VERSION)
+        self.assertEqual(self.cached(), [])  # no launcher, no cache
 
 
 class InstallShTest(unittest.TestCase):

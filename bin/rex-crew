@@ -1,4 +1,70 @@
-#!/usr/bin/env python3
+#!/bin/sh
+''':'
+# Run as a command, /bin/sh reads these lines and starts Python with a small
+# launcher that loads this file's code, compiled, from a cache keyed on the
+# file's content: a script run directly is compiled whole on every start,
+# about half of a status line run. Run as `python3 rex-crew` (tests, relays,
+# the smoke test), these lines are only a string, which also makes it the
+# module's __doc__ (nothing reads __doc__).
+exec python3 -c '
+import sys
+if sys.path and sys.path[0] == "":
+    del sys.path[0]  # not the current directory: a json.py there must not shadow the stdlib
+def _rexcrew_code():
+    import marshal, os, stat
+    path = sys.argv[1]
+    del sys.argv[0]
+    sys.path.insert(0, os.path.dirname(os.path.realpath(path)))
+    with open(path, "rb") as f:
+        source = f.read()
+    def own(st):  # ours, and nobody else may write to it
+        return st.st_uid == os.getuid() and not st.st_mode & 0o022
+    folder = None
+    try:
+        import hashlib
+        base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser(
+            "~/Library/Caches" if sys.platform == "darwin" else "~/.cache")
+        key = hashlib.sha256(source + sys.version.encode()).hexdigest()[:40]
+        folder = os.path.join(base, "rex-crew", "code")
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        st = os.lstat(folder)
+        if not (stat.S_ISDIR(st.st_mode) and own(st)):
+            folder = None  # a cache someone else can write to runs nothing
+        cache = os.path.join(folder, key) if folder else None
+    except Exception:
+        folder = cache = None
+    if cache:
+        try:
+            with os.fdopen(os.open(cache, os.O_RDONLY | os.O_NOFOLLOW), "rb") as f:
+                if own(os.fstat(f.fileno())):
+                    code = marshal.load(f)
+                    try:
+                        os.utime(cache)  # in use: the pruning below keeps it
+                    except OSError:
+                        pass
+                    return path, code
+        except Exception:
+            pass
+    code = compile(source, path, "exec")
+    if cache and not sys.dont_write_bytecode:  # PYTHONDONTWRITEBYTECODE, -B
+        try:
+            tmp = "%s.%d.tmp" % (cache, os.getpid())
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                marshal.dump(code, f)
+            os.replace(tmp, cache)
+            for name in os.listdir(folder):  # other versions, unused for 30 days
+                other = os.path.join(folder, name)
+                if os.path.getmtime(other) < os.path.getmtime(cache) - 30 * 86400:
+                    os.remove(other)
+        except Exception:
+            pass
+    return path, code
+__file__, _rexcrew = _rexcrew_code()
+del _rexcrew_code
+exec(_rexcrew)
+' "$0" "$@"
+'''
 """rex-crew: run an agent crew in one Rex tab per project.
 
 The leader is the main chat pane; crew members (Claude Code, Codex, OpenCode,

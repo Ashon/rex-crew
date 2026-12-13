@@ -28,9 +28,9 @@ on which agent leads.
 
 ## Install
 
-Requirements: macOS only, Rex 1.0.1 or later, `python3` 3.8 or later (the one
-that ships with the Xcode command line tools is fine), and the agents you want
-to use.
+Requirements: macOS only, Rex 1.0.1 or later, `python3` 3.8 or later on PATH
+(the one that ships with the Xcode command line tools is fine; the `rex-crew`
+command runs whichever `python3` comes first), and the agents you want to use.
 
 ### With Homebrew
 
@@ -720,6 +720,13 @@ there), and `effort_args`, `efforts`,
   `projects/NAME.mail.jsonl` (one numbered message per line), with what was
   read and the last notice in `projects/NAME.mail.json` and its lock in
   `projects/NAME.mail.lock`.
+- **Code cache.** The `rex-crew` command starts Python through a small
+  launcher that runs `python3` from PATH and loads the script's compiled code
+  from a cache keyed on its content, so commands and status lines start about
+  30 ms faster. The cache is `~/Library/Caches/rex-crew/code` (or
+  `$XDG_CACHE_HOME/rex-crew/code`), a folder only you can write to (0700,
+  files 0600); versions unused for 30 days are pruned. With
+  `PYTHONDONTWRITEBYTECODE` set (or `python3 -B`), nothing is written to it.
 - **Delivery.** `send` pastes the message into the receiver's pane and presses
   Enter, but only when the pane runs an agent that isn't waiting on the user.
   Otherwise the message is kept and retried.
