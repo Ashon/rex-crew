@@ -1,0 +1,55 @@
+{
+ "function": "slugify",
+ "about": "A project name as a folder-safe slug.",
+ "cases": [
+  {
+   "name": "lowercase and dashes",
+   "args": [
+    "My Project!"
+   ],
+   "want": "my-project"
+  },
+  {
+   "name": "empty",
+   "args": [
+    ""
+   ],
+   "want": "project"
+  },
+  {
+   "name": "only punctuation",
+   "args": [
+    "!!!"
+   ],
+   "want": "project"
+  },
+  {
+   "name": "only dashes",
+   "args": [
+    " -- "
+   ],
+   "want": "project"
+  },
+  {
+   "name": "allowed characters kept",
+   "args": [
+    "a_b-c9"
+   ],
+   "want": "a_b-c9"
+  },
+  {
+   "name": "truncated to 32",
+   "args": [
+    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   ],
+   "want": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  },
+  {
+   "name": "unicode",
+   "args": [
+    "Café Ünïcode"
+   ],
+   "want": "caf-n-code"
+  }
+ ]
+}

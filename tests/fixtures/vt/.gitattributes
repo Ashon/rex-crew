@@ -1,0 +1,2 @@
+# Raw terminal screens: keep every byte (CRLF, escapes) as it is.
+* -text

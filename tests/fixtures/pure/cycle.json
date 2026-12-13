@@ -1,0 +1,206 @@
+{
+ "function": "cycle",
+ "about": "The picker's order and moves: rows are [name, host, session_id, blocks, open]; label_row makes each, tab_order sorts them; current_tab and cycle_target index into the order. A target's tabs are all, none or first (the first tab alone).",
+ "local": [
+  [
+   "zeta",
+   null,
+   "s1",
+   [
+    "b-z"
+   ],
+   true
+  ],
+  [
+   "alpha",
+   null,
+   "s1",
+   [
+    "b-a"
+   ],
+   true
+  ],
+  [
+   "closed",
+   null,
+   "s1",
+   [],
+   false
+  ]
+ ],
+ "remote": [
+  [
+   "mid",
+   "pro.ts.net",
+   "rs1",
+   [
+    "b-m"
+   ],
+   true
+  ],
+  [
+   "beta",
+   "air.ts.net",
+   "rs2",
+   [
+    "b-b"
+   ],
+   true
+  ],
+  [
+   "aaa",
+   "pro.ts.net",
+   "rs3",
+   [
+    "b-aa"
+   ],
+   true
+  ],
+  [
+   "shut",
+   "pro.ts.net",
+   "s1",
+   [],
+   false
+  ]
+ ],
+ "order": [
+  "alpha · local",
+  "zeta · local",
+  "aaa · pro",
+  "mid · pro",
+  "beta · air"
+ ],
+ "current_tab": [
+  {
+   "name": "pane on another host",
+   "args": [
+    "b-m",
+    null
+   ],
+   "want": 3
+  },
+  {
+   "name": "the pane wins over the session",
+   "args": [
+    "b-z",
+    "rs2"
+   ],
+   "want": 1
+  },
+  {
+   "name": "unknown pane",
+   "args": [
+    "b-other",
+    null
+   ],
+   "want": null
+  },
+  {
+   "name": "spare tab in a crew session",
+   "args": [
+    "b-shell",
+    "rs2"
+   ],
+   "want": null
+  },
+  {
+   "name": "from the session",
+   "args": [
+    null,
+    "rs2"
+   ],
+   "want": 4
+  },
+  {
+   "name": "two tabs in the session",
+   "args": [
+    null,
+    "s1"
+   ],
+   "want": null
+  },
+  {
+   "name": "nothing",
+   "args": [
+    null,
+    null
+   ],
+   "want": null
+  }
+ ],
+ "cycle_target": [
+  {
+   "name": "next wraps",
+   "args": [
+    "all",
+    "next",
+    4
+   ],
+   "want": 0
+  },
+  {
+   "name": "prev wraps",
+   "args": [
+    "all",
+    "prev",
+    0
+   ],
+   "want": 4
+  },
+  {
+   "name": "next",
+   "args": [
+    "all",
+    "next",
+    1
+   ],
+   "want": 2
+  },
+  {
+   "name": "prev",
+   "args": [
+    "all",
+    "prev",
+    3
+   ],
+   "want": 2
+  },
+  {
+   "name": "next without current",
+   "args": [
+    "all",
+    "next",
+    null
+   ],
+   "want": 0
+  },
+  {
+   "name": "prev without current",
+   "args": [
+    "all",
+    "prev",
+    null
+   ],
+   "want": 4
+  },
+  {
+   "name": "no tabs",
+   "args": [
+    "none",
+    "next",
+    null
+   ],
+   "want": null
+  },
+  {
+   "name": "one tab",
+   "args": [
+    "first",
+    "next",
+    0
+   ],
+   "want": 0
+  }
+ ]
+}

@@ -85,7 +85,17 @@ class CycleTest(CliCase):
                          {"session_id": sid, "window_id": "window:demo-1"})
         refresh, = self.detached()
         self.assertEqual(refresh["argv"], ["cycle", "--refresh"])
-        self.run_detached(refresh)
+        # The refresh caches the other hosts' tabs: one answers, one doesn't.
+        rex.remotes["pro"] = {"answers": {"do crew_projects": {"host_id": "pro-host", "projects": [
+            {"name": "far", "root": "/w/far", "crew": ["a"], "config": True,
+             "tab": {"session_id": "rs", "window_id": "rw", "blocks": ["rb"]}}]}}}
+        self.run_detached(refresh, env={"REX_CREW_HOSTS": "pro,gone"})
+        cache = self.read_json(self.state_home, "cycle-hosts.json")
+        self.assertEqual(cache["hosts"], ["pro", "gone"])
+        self.assertEqual([(r["name"], r["tab"]["window_id"]) for r in cache["rows"]["pro"]],
+                         [("far", "rw")])
+        self.assertEqual(cache["skipped"], [{"host": "gone",
+                                             "reason": "gone: fake rex: gone: host unreachable"}])
         self.assertEqual(len(self.detached()), 1)
 
     def test_no_app(self):

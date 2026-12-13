@@ -1,0 +1,181 @@
+{
+ "function": "program_state",
+ "about": "An agent's state from its program_status records: args are the `block call program_status` answer and the member's session id.",
+ "cases": [
+  {
+   "name": "no records",
+   "args": [
+    {
+     "records": []
+    },
+    null
+   ],
+   "want": null
+  },
+  {
+   "name": "no key",
+   "args": [
+    {},
+    null
+   ],
+   "want": null
+  },
+  {
+   "name": "no answer",
+   "args": [
+    null,
+    null
+   ],
+   "want": null
+  },
+  {
+   "name": "root record",
+   "args": [
+    {
+     "records": [
+      {
+       "state": "working",
+       "updated_at": "1"
+      }
+     ]
+    },
+    null
+   ],
+   "want": {
+    "state": "working",
+    "msg": null,
+    "app": null,
+    "at": "1"
+   }
+  },
+  {
+   "name": "latest root wins",
+   "args": [
+    {
+     "records": [
+      {
+       "state": "working",
+       "updated_at": "1"
+      },
+      {
+       "state": "idle",
+       "updated_at": "2"
+      }
+     ]
+    },
+    null
+   ],
+   "want": {
+    "state": "idle",
+    "msg": null,
+    "app": null,
+    "at": "2"
+   }
+  },
+  {
+   "name": "other session means idle",
+   "args": [
+    {
+     "records": [
+      {
+       "id": "OTHER",
+       "state": "working",
+       "updated_at": "2",
+       "app": "opencode"
+      },
+      {
+       "state": "working",
+       "updated_at": "1"
+      }
+     ]
+    },
+    "S"
+   ],
+   "want": {
+    "state": "idle",
+    "msg": null,
+    "app": "opencode"
+   }
+  },
+  {
+   "name": "own session wins",
+   "args": [
+    {
+     "records": [
+      {
+       "id": "OTHER",
+       "state": "working",
+       "updated_at": "9"
+      },
+      {
+       "id": "S",
+       "state": "blocked",
+       "msg": "m",
+       "updated_at": "2"
+      },
+      {
+       "id": "S",
+       "state": "blocked",
+       "msg": "m",
+       "updated_at": "1"
+      }
+     ]
+    },
+    "S"
+   ],
+   "want": {
+    "state": "blocked",
+    "msg": "m",
+    "app": null,
+    "at": "2"
+   }
+  },
+  {
+   "name": "title as msg",
+   "args": [
+    {
+     "records": [
+      {
+       "state": "blocked",
+       "title": "t",
+       "updated_at": "1"
+      }
+     ]
+    },
+    null
+   ],
+   "want": {
+    "state": "blocked",
+    "msg": "t",
+    "app": null,
+    "at": "1"
+   }
+  },
+  {
+   "name": "ids without a session",
+   "args": [
+    {
+     "records": [
+      {
+       "id": "A",
+       "state": "working",
+       "updated_at": "1"
+      },
+      {
+       "id": "B",
+       "state": "idle",
+       "updated_at": "2"
+      }
+     ]
+    },
+    null
+   ],
+   "want": {
+    "state": "idle",
+    "msg": null,
+    "app": null,
+    "at": "2"
+   }
+  }
+ ]
+}

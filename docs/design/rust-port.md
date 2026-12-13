@@ -481,6 +481,12 @@ implementation**. Today 137 test lines go through `cli()` or `main()`; the rest 
     waiting, so a 600 s notice back-off takes no real time;
   - `REX_CREW_TEST_SEED` (deterministic `token_hex`);
   - `REX_CREW_TEST_NO_DETACH` (run what would be detached in the foreground, or record it).
+    The native build records the argv it would start too, with the build's own path in it
+    (`EXE ARGS`, as Python records `python3 SCRIPT ARGS`): the harness cuts each argv after the
+    element whose real path is the build under test, and fails when there is none;
+  - for phase 6, `REX_CREW_TEST_BREW_PREFIXES` replaces `BREW_PREFIXES` (`/opt/homebrew`,
+    `/usr/local`, Linuxbrew) and `$HOMEBREW_PREFIX`, which `brew_install_elsewhere()` reads, so
+    update tests don't depend on what this machine has installed.
 
   They are read only when set.
 

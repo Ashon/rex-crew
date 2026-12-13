@@ -1,0 +1,50 @@
+{
+ "function": "row_state",
+ "about": "The STATE column of `status`.",
+ "cases": [
+  {
+   "name": "missing pane",
+   "args": [
+    {
+     "pane": "missing",
+     "running": true,
+     "state": null
+    }
+   ],
+   "want": "-"
+  },
+  {
+   "name": "not running",
+   "args": [
+    {
+     "pane": "open",
+     "running": false,
+     "state": null
+    }
+   ],
+   "want": "stopped"
+  },
+  {
+   "name": "reported state",
+   "args": [
+    {
+     "pane": "open",
+     "running": true,
+     "state": "blocked"
+    }
+   ],
+   "want": "blocked"
+  },
+  {
+   "name": "running without state",
+   "args": [
+    {
+     "pane": "open",
+     "running": true,
+     "state": null
+    }
+   ],
+   "want": "running"
+  }
+ ]
+}

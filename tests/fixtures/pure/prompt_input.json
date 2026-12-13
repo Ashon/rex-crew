@@ -1,0 +1,120 @@
+{
+ "function": "prompt_input",
+ "about": "What the leader's input line holds, from its `format vt` screen (vt/FILE, raw: escapes and the cursor last; null: no answer): empty, text, or null when there is no input box around the cursor.",
+ "cases": [
+  {
+   "name": "empty-input",
+   "marker": "❯",
+   "want": "empty",
+   "screen": "01-empty-input.vt"
+  },
+  {
+   "name": "text",
+   "marker": "❯",
+   "want": "text",
+   "screen": "02-text.vt"
+  },
+  {
+   "name": "text-caret-at-start",
+   "marker": "❯",
+   "want": "text",
+   "screen": "03-text-caret-at-start.vt"
+  },
+  {
+   "name": "dim-suggestion",
+   "marker": "❯",
+   "want": "empty",
+   "screen": "04-dim-suggestion.vt"
+  },
+  {
+   "name": "caret-on-second-line",
+   "marker": "❯",
+   "want": "text",
+   "screen": "05-caret-on-second-line.vt"
+  },
+  {
+   "name": "no-cursor",
+   "marker": "❯",
+   "want": null,
+   "screen": "06-no-cursor.vt"
+  },
+  {
+   "name": "no-screen",
+   "marker": "❯",
+   "want": null,
+   "screen": null
+  },
+  {
+   "name": "empty-screen",
+   "marker": "❯",
+   "want": null,
+   "screen": "08-empty-screen.vt"
+  },
+  {
+   "name": "dialog",
+   "marker": "❯",
+   "want": null,
+   "screen": "09-dialog.vt"
+  },
+  {
+   "name": "long-input-scrolled",
+   "marker": "❯",
+   "want": "text",
+   "screen": "10-long-input-scrolled.vt"
+  },
+  {
+   "name": "session-name-in-rule-empty",
+   "marker": "❯",
+   "want": "empty",
+   "screen": "11-session-name-in-rule-empty.vt"
+  },
+  {
+   "name": "session-name-in-rule-text",
+   "marker": "❯",
+   "want": "text",
+   "screen": "12-session-name-in-rule-text.vt"
+  },
+  {
+   "name": "shell-mode",
+   "marker": "❯",
+   "want": "text",
+   "screen": "13-shell-mode.vt"
+  },
+  {
+   "name": "memory-mode",
+   "marker": "❯",
+   "want": "text",
+   "screen": "14-memory-mode.vt"
+  },
+  {
+   "name": "colour-256",
+   "marker": "❯",
+   "want": "text",
+   "screen": "15-colour-256.vt"
+  },
+  {
+   "name": "colour-rgb",
+   "marker": "❯",
+   "want": "text",
+   "screen": "16-colour-rgb.vt"
+  },
+  {
+   "name": "colour-colon-form",
+   "marker": "❯",
+   "want": "text",
+   "screen": "17-colour-colon-form.vt"
+  },
+  {
+   "name": "dim-with-256-colour",
+   "marker": "❯",
+   "want": "empty",
+   "screen": "18-dim-with-256-colour.vt"
+  },
+  {
+   "name": "dim-with-rgb-colour",
+   "marker": "❯",
+   "want": "empty",
+   "screen": "19-dim-with-rgb-colour.vt"
+  }
+ ]
+}

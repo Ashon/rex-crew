@@ -1,0 +1,78 @@
+{
+ "function": "normalize_lua_lists",
+ "about": "Lua's empty or numbered tables in an action's answer, as lists.",
+ "cases": [
+  {
+   "name": "empty tables",
+   "args": [
+    {
+     "session_id": "s",
+     "added": {},
+     "moved": [
+      "a"
+     ],
+     "notes": {},
+     "problems": {},
+     "skipped": {},
+     "future_list": {},
+     "statusline": null,
+     "created_window": false
+    }
+   ],
+   "want": {
+    "session_id": "s",
+    "added": [],
+    "moved": [
+     "a"
+    ],
+    "notes": [],
+    "problems": [],
+    "skipped": [],
+    "future_list": [],
+    "statusline": null,
+    "created_window": false,
+    "started": []
+   }
+  },
+  {
+   "name": "numbered objects in order",
+   "args": [
+    {
+     "skipped": {
+      "2": "b",
+      "1": "a",
+      "10": "c"
+     }
+    }
+   ],
+   "want": {
+    "skipped": [
+     "a",
+     "b",
+     "c"
+    ],
+    "added": [],
+    "moved": [],
+    "started": []
+   }
+  },
+  {
+   "name": "named object",
+   "args": [
+    {
+     "notes": {
+      "x": "n"
+     }
+    }
+   ],
+   "want": {
+    "notes": [
+     "n"
+    ],
+    "added": [],
+    "moved": [],
+    "started": []
+   }
+  }
+ ]
+}

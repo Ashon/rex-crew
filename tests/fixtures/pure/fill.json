@@ -1,0 +1,82 @@
+{
+ "function": "fill",
+ "about": "{key} placeholders filled; unknown ones left alone.",
+ "cases": [
+  {
+   "name": "known keys",
+   "args": [
+    [
+     "{project}/{name}"
+    ],
+    {
+     "project": "demo",
+     "name": "bob"
+    }
+   ],
+   "want": [
+    "demo/bob"
+   ]
+  },
+  {
+   "name": "unknown key",
+   "args": [
+    [
+     "{nope}"
+    ],
+    {
+     "project": "demo"
+    }
+   ],
+   "want": [
+    "{nope}"
+   ]
+  },
+  {
+   "name": "mixed and plain",
+   "args": [
+    [
+     "-n",
+     "{project}/{name}",
+     "plain"
+    ],
+    {
+     "project": "d",
+     "name": "a"
+    }
+   ],
+   "want": [
+    "-n",
+    "d/a",
+    "plain"
+   ]
+  },
+  {
+   "name": "empty",
+   "args": [
+    [],
+    {
+     "project": "demo"
+    }
+   ],
+   "want": []
+  },
+  {
+   "name": "stray brace",
+   "args": [
+    [
+     "{",
+     "a}b",
+     "{0}"
+    ],
+    {
+     "project": "d"
+    }
+   ],
+   "want": [
+    "{",
+    "a}b",
+    "{0}"
+   ]
+  }
+ ]
+}

@@ -297,15 +297,20 @@ class CliCase(unittest.TestCase):
 
     def detached(self):
         """What the runs would have started in the background, oldest first:
-        [{"argv": [...], "cwd": ...}], the Python and script paths dropped
-        from argv (so ["-p", "demo", "relay"])."""
+        [{"argv": [...], "cwd": ...}], with argv cut after the build itself
+        (python3 SCRIPT, or a native EXE), so ["-p", "demo", "relay"]."""
         path = self.env.get("REX_CREW_TEST_NO_DETACH")
         if not path or not os.path.exists(path):
             return []
         with open(path) as f:
             found = [json.loads(line) for line in f if line.strip()]
+        me = os.path.realpath(target())
         for d in found:
-            d["argv"] = d["argv"][2:]
+            cut = [i for i, a in enumerate(d["argv"]) if os.path.realpath(a) == me]
+            if not cut:
+                self.fail("a detached run doesn't start the build under test (%s): %r"
+                          % (me, d["argv"]))
+            d["argv"] = d["argv"][cut[0] + 1:]
         return found
 
     # -- the fake Rex --------------------------------------------------------

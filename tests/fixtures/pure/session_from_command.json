@@ -1,0 +1,74 @@
+{
+ "function": "session_from_command",
+ "about": "The value after a flag in an agent's command.",
+ "cases": [
+  {
+   "name": "flag value",
+   "args": [
+    [
+     "claude",
+     "--resume",
+     "U",
+     "--model",
+     "x"
+    ],
+    "--resume"
+   ],
+   "want": "U"
+  },
+  {
+   "name": "missing flag",
+   "args": [
+    [
+     "claude",
+     "--model",
+     "x"
+    ],
+    "--resume"
+   ],
+   "want": null
+  },
+  {
+   "name": "flag last",
+   "args": [
+    [
+     "claude",
+     "--resume"
+    ],
+    "--resume"
+   ],
+   "want": null
+  },
+  {
+   "name": "no command",
+   "args": [
+    null,
+    "--resume"
+   ],
+   "want": null
+  },
+  {
+   "name": "empty command",
+   "args": [
+    [],
+    "--resume"
+   ],
+   "want": null
+  },
+  {
+   "name": "first flag wins",
+   "args": [
+    [
+     "claude",
+     "--resume",
+     "U",
+     "--",
+     "--resume",
+     "V"
+    ],
+    "--resume"
+   ],
+   "want": "U"
+  }
+ ]
+}

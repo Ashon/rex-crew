@@ -1,0 +1,54 @@
+{
+ "function": "short",
+ "about": "Whitespace collapsed, cut to a width with an ellipsis.",
+ "cases": [
+  {
+   "name": "collapses whitespace",
+   "args": [
+    "  a \tb\n c  ",
+    20
+   ],
+   "want": "a b c"
+  },
+  {
+   "name": "none",
+   "args": [
+    null,
+    5
+   ],
+   "want": ""
+  },
+  {
+   "name": "fits",
+   "args": [
+    "abcde",
+    5
+   ],
+   "want": "abcde"
+  },
+  {
+   "name": "elided to the width",
+   "args": [
+    "abcdefghij",
+    5
+   ],
+   "want": "abcd…"
+  },
+  {
+   "name": "width 1",
+   "args": [
+    "abc",
+    1
+   ],
+   "want": "…"
+  },
+  {
+   "name": "width 0",
+   "args": [
+    "abc",
+    0
+   ],
+   "want": "…"
+  }
+ ]
+}

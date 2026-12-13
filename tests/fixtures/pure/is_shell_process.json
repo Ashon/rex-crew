@@ -1,0 +1,117 @@
+{
+ "function": "is_shell_process",
+ "about": "True when a pane's foreground program is a shell.",
+ "cases": [
+  {
+   "name": "none",
+   "args": [
+    null
+   ],
+   "want": true
+  },
+  {
+   "name": "empty",
+   "args": [
+    {}
+   ],
+   "want": true
+  },
+  {
+   "name": "null foreground",
+   "args": [
+    {
+     "foreground": null
+    }
+   ],
+   "want": true
+  },
+  {
+   "name": "empty foreground",
+   "args": [
+    {
+     "foreground": {}
+    }
+   ],
+   "want": true
+  },
+  {
+   "name": "login shell",
+   "args": [
+    {
+     "foreground": {
+      "argv0": "-zsh"
+     }
+    }
+   ],
+   "want": true
+  },
+  {
+   "name": "shell by name",
+   "args": [
+    {
+     "foreground": {
+      "name": "bash"
+     }
+    }
+   ],
+   "want": true
+  },
+  {
+   "name": "claude",
+   "args": [
+    {
+     "foreground": {
+      "argv0": "claude",
+      "name": "2.1.346"
+     }
+    }
+   ],
+   "want": false
+  },
+  {
+   "name": "opencode",
+   "args": [
+    {
+     "foreground": {
+      "argv0": "opencode",
+      "name": "x"
+     }
+    }
+   ],
+   "want": false
+  },
+  {
+   "name": "agent path",
+   "args": [
+    {
+     "foreground": {
+      "argv0": "/usr/local/bin/codex"
+     }
+    }
+   ],
+   "want": false
+  },
+  {
+   "name": "shell path",
+   "args": [
+    {
+     "foreground": {
+      "argv0": "/bin/zsh"
+     }
+    }
+   ],
+   "want": true
+  },
+  {
+   "name": "fish",
+   "args": [
+    {
+     "foreground": {
+      "argv0": "fish"
+     }
+    }
+   ],
+   "want": true
+  }
+ ]
+}

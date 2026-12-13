@@ -171,24 +171,6 @@ class TempHomeCase(unittest.TestCase):
 # Small helpers
 
 
-class SlugifyTest(unittest.TestCase):
-    def test_lowercase_and_dashes(self):
-        self.assertEqual(rc.slugify("My Project!"), "my-project")
-
-    def test_empty_falls_back(self):
-        self.assertEqual(rc.slugify(""), "project")
-        self.assertEqual(rc.slugify("!!!"), "project")
-        self.assertEqual(rc.slugify(" -- "), "project")
-
-    def test_keeps_allowed_characters(self):
-        self.assertEqual(rc.slugify("a_b-c9"), "a_b-c9")
-
-    def test_truncated_to_32(self):
-        slug = rc.slugify("x" * 60)
-        self.assertEqual(slug, "x" * 32)
-        self.assertEqual(len(slug), 32)
-
-
 class ShellJoinTest(unittest.TestCase):
     def test_round_trip_through_shlex(self):
         argv = ["echo", "a b", "it's"]
@@ -199,62 +181,6 @@ class ShellJoinTest(unittest.TestCase):
     def test_metacharacters_are_quoted(self):
         argv = ["echo", "a;b", "$HOME", "*", "a|b"]
         self.assertEqual(shlex.split(rc.shell_join(argv)), argv)
-
-
-class ShortTest(unittest.TestCase):
-    def test_collapses_whitespace(self):
-        self.assertEqual(rc.short("  a \tb\n c  ", 20), "a b c")
-
-    def test_none_is_empty(self):
-        self.assertEqual(rc.short(None, 5), "")
-
-    def test_short_text_untouched(self):
-        self.assertEqual(rc.short("abcde", 5), "abcde")
-
-    def test_elided_to_exact_width(self):
-        out = rc.short("abcdefghij", 5)
-        self.assertEqual(out, "abcd\u2026")
-        self.assertEqual(len(out), 5)
-
-
-class IsShellProcessTest(unittest.TestCase):
-    def test_no_foreground_is_a_shell(self):
-        self.assertTrue(rc.is_shell_process(None))
-        self.assertTrue(rc.is_shell_process({}))
-        self.assertTrue(rc.is_shell_process({"foreground": None}))
-        self.assertTrue(rc.is_shell_process({"foreground": {}}))
-
-    def test_login_shell_by_argv0(self):
-        self.assertTrue(rc.is_shell_process({"foreground": {"argv0": "-zsh"}}))
-
-    def test_shell_by_name_only(self):
-        self.assertTrue(rc.is_shell_process({"foreground": {"name": "bash"}}))
-
-    def test_agent_by_argv0(self):
-        self.assertFalse(rc.is_shell_process(
-            {"foreground": {"argv0": "claude", "name": "2.1.346"}}))
-        self.assertFalse(rc.is_shell_process(
-            {"foreground": {"argv0": "opencode", "name": "x"}}))
-
-    def test_agent_path_basename(self):
-        self.assertFalse(rc.is_shell_process(
-            {"foreground": {"argv0": "/usr/local/bin/codex"}}))
-
-
-class FillTest(unittest.TestCase):
-    def test_fills_known_keys(self):
-        self.assertEqual(rc.fill(["{project}/{name}"], {"project": "demo", "name": "bob"}),
-                         ["demo/bob"])
-
-    def test_unknown_key_left_alone(self):
-        self.assertEqual(rc.fill(["{nope}"], {"project": "demo"}), ["{nope}"])
-
-    def test_mixed_and_plain(self):
-        self.assertEqual(rc.fill(["-n", "{project}/{name}", "plain"], {"project": "d", "name": "a"}),
-                         ["-n", "d/a", "plain"])
-
-    def test_empty_argv(self):
-        self.assertEqual(rc.fill([], {"project": "demo"}), [])
 
 
 # ---------------------------------------------------------------------------
@@ -298,26 +224,6 @@ class LayoutTest(unittest.TestCase):
 
 # ---------------------------------------------------------------------------
 # Sessions and agent commands
-
-
-class SessionFromCommandTest(unittest.TestCase):
-    def test_flag_value(self):
-        cmd = ["claude", "--resume", "U", "--model", "x"]
-        self.assertEqual(rc.session_from_command(cmd, "--resume"), "U")
-
-    def test_missing_flag(self):
-        self.assertIsNone(rc.session_from_command(["claude", "--model", "x"], "--resume"))
-
-    def test_flag_last_element(self):
-        self.assertIsNone(rc.session_from_command(["claude", "--resume"], "--resume"))
-
-    def test_no_command(self):
-        self.assertIsNone(rc.session_from_command(None, "--resume"))
-        self.assertIsNone(rc.session_from_command([], "--resume"))
-
-    def test_first_flag_wins(self):
-        cmd = ["claude", "--resume", "U", "--", "--resume", "V"]
-        self.assertEqual(rc.session_from_command(cmd, "--resume"), "U")
 
 
 def config_with_codex():
@@ -1774,21 +1680,6 @@ class RelayCodeWatchTest(TempHomeCase):
 
 
 class NormalizeLuaListsTest(unittest.TestCase):
-    def test_empty_tables_become_lists(self):
-        out = rc.normalize_lua_lists({"session_id": "s", "added": {}, "moved": ["a"],
-                                      "notes": {}, "problems": {}, "skipped": {},
-                                      "future_list": {}, "statusline": None,
-                                      "created_window": False})
-        self.assertEqual(out, {"session_id": "s", "added": [], "moved": ["a"], "started": [],
-                               "notes": [], "problems": [], "skipped": [],
-                               "future_list": [], "statusline": None,
-                               "created_window": False})
-
-    def test_numbered_objects_become_lists_in_order(self):
-        out = rc.normalize_lua_lists({"skipped": {"2": "b", "1": "a", "10": "c"}})
-        self.assertEqual(out["skipped"], ["a", "b", "c"])
-        self.assertEqual(rc.normalize_lua_lists({"notes": {"x": "n"}})["notes"], ["n"])
-
     def test_open_remote_uses_it(self):
         reply = {"session_id": "s", "window_id": "w", "added": {}, "notes": {},
                  "started": [{"name": "a", "command": "x"}]}
@@ -1812,55 +1703,8 @@ def tab_row(name, host=None, session="s1", window=None, blocks=()):
     return row
 
 
-class CycleOrderTest(unittest.TestCase):
-    def tabs(self):
-        local = [tab_row("zeta", blocks=["b-z"]), tab_row("alpha", blocks=["b-a"]),
-                 dict(tab_row("closed"), tab=None)]
-        remote = [tab_row("mid", "pro.ts.net", "rs1", blocks=["b-m"]),
-                  tab_row("beta", "air.ts.net", "rs2", blocks=["b-b"]),
-                  tab_row("aaa", "pro.ts.net", "rs3", blocks=["b-aa"]),
-                  dict(tab_row("shut", "pro.ts.net"), tab=None)]
-        return rc.tab_order(local, remote)
-
-    def test_this_machine_first_then_hosts_in_order_by_name(self):
-        self.assertEqual([r["label"] for r in self.tabs()],
-                         ["alpha \u00b7 local", "zeta \u00b7 local", "aaa \u00b7 pro",
-                          "mid \u00b7 pro", "beta \u00b7 air"])
-
-    def test_wraps_around_both_ends(self):
-        self.assertEqual(rc.cycle_target(self.tabs(), "next", 4), 0)
-        self.assertEqual(rc.cycle_target(self.tabs(), "prev", 0), 4)
-        self.assertEqual(rc.cycle_target(self.tabs(), "next", 1), 2)
-        self.assertEqual(rc.cycle_target(self.tabs(), "prev", 3), 2)
-
-    def test_no_current_tab(self):
-        self.assertEqual(rc.cycle_target(self.tabs(), "next", None), 0)
-        self.assertEqual(rc.cycle_target(self.tabs(), "prev", None), 4)
-        self.assertIsNone(rc.cycle_target([], "next", None))
-        one = self.tabs()[:1]
-        self.assertEqual(rc.cycle_target(one, "next", 0), 0)
-
-    def test_current_tab_from_the_focused_pane(self):
-        tabs = self.tabs()
-        self.assertEqual(rc.current_tab(tabs, "b-m"), 3)  # a pane on the Pro
-        self.assertEqual(rc.current_tab(tabs, "b-z", "rs2"), 1)  # the pane wins
-        self.assertIsNone(rc.current_tab(tabs, "b-other"))
-
-    def test_a_spare_tab_in_a_crew_tabs_session_is_not_current(self):
-        # A shell tab beside the project's tab in session rs2: the session
-        # holds one crew tab, but the focused pane isn't in it.
-        tabs = self.tabs()
-        cur = rc.current_tab(tabs, "b-shell", "rs2")
-        self.assertIsNone(cur)
-        self.assertEqual(rc.cycle_target(tabs, "next", cur), 0)
-        self.assertEqual(rc.cycle_target(tabs, "prev", cur), 4)  # beta itself, not skipped
-
-    def test_current_tab_from_the_session(self):
-        tabs = self.tabs()
-        self.assertEqual(rc.current_tab(tabs, None, "rs2"), 4)
-        self.assertIsNone(rc.current_tab(tabs, None, "s1"))  # two tabs: can't tell
-        self.assertIsNone(rc.current_tab(tabs, None, None))
-
+class OpenTabTest(unittest.TestCase):
+    # tab_order, current_tab and cycle_target: tests/fixtures/pure/cycle.json
     def test_open_tab_lists_the_windows_panes(self):
         class World(object):
             blocks = {"b1": {"session_id": "s", "window_id": "w"},
@@ -2522,56 +2366,6 @@ class ProcessOutboxTest(TempHomeCase):
 # Rex.program_state
 
 
-class ProgramStateTest(unittest.TestCase):
-    def rex_for(self, data):
-        rex = rc.Rex.__new__(rc.Rex)  # no find_rex(), no subprocess
-        rex.block_call = lambda block, method: data
-        return rex
-
-    def test_no_records(self):
-        self.assertIsNone(self.rex_for({"records": []}).program_state("B"))
-        self.assertIsNone(self.rex_for({}).program_state("B"))
-        self.assertIsNone(self.rex_for(None).program_state("B"))
-
-    def test_root_record(self):
-        rex = self.rex_for({"records": [{"state": "working", "updated_at": "1"}]})
-        state = rex.program_state("B")
-        self.assertEqual(state["state"], "working")
-        self.assertIsNone(state["msg"])
-        self.assertIsNone(state["app"])
-
-    def test_latest_root_record_wins(self):
-        rex = self.rex_for({"records": [
-            {"state": "working", "updated_at": "1"},
-            {"state": "idle", "updated_at": "2"},
-        ]})
-        self.assertEqual(rex.program_state("B")["state"], "idle")
-
-    def test_other_session_record_means_idle(self):
-        rex = self.rex_for({"records": [
-            {"id": "OTHER", "state": "working", "updated_at": "2", "app": "opencode"},
-            {"state": "working", "updated_at": "1"},
-        ]})
-        state = rex.program_state("B", "S")
-        self.assertEqual(state["state"], "idle")
-        self.assertIsNone(state["msg"])
-        self.assertEqual(state["app"], "opencode")
-
-    def test_own_session_record_wins(self):
-        rex = self.rex_for({"records": [
-            {"id": "OTHER", "state": "working", "updated_at": "9"},
-            {"id": "S", "state": "blocked", "msg": "m", "updated_at": "2"},
-            {"id": "S", "state": "blocked", "msg": "m", "updated_at": "1"},
-        ]})
-        state = rex.program_state("B", "S")
-        self.assertEqual(state["state"], "blocked")
-        self.assertEqual(state["msg"], "m")
-
-    def test_title_is_used_as_msg(self):
-        rex = self.rex_for({"records": [{"state": "blocked", "title": "t", "updated_at": "1"}]})
-        self.assertEqual(rex.program_state("B")["msg"], "t")
-
-
 # ---------------------------------------------------------------------------
 # Codex rollout files
 
@@ -2652,25 +2446,6 @@ class FindCodexSessionTest(TempHomeCase):
 
 def snapshot(members, outbox=0):
     return {"time": rc.time.time(), "outbox": outbox, "members": members}
-
-
-class RowStateTest(unittest.TestCase):
-    def row(self, **kw):
-        base = {"pane": "open", "running": True, "state": None}
-        base.update(kw)
-        return base
-
-    def test_missing_pane(self):
-        self.assertEqual(rc.row_state(self.row(pane="missing")), "-")
-
-    def test_not_running(self):
-        self.assertEqual(rc.row_state(self.row(running=False)), "stopped")
-
-    def test_reported_state(self):
-        self.assertEqual(rc.row_state(self.row(state="blocked")), "blocked")
-
-    def test_running_without_state(self):
-        self.assertEqual(rc.row_state(self.row()), "running")
 
 
 class StatuslineTextTest(TempHomeCase):
@@ -4170,40 +3945,6 @@ class MailNoticeTest(TempHomeCase):
             [self.RULE, "  \x1b[2mrex-crew \u00b7 leader\x1b[0m"]
         row = 4 + len(more) if more and col < 0 else 4
         return "\r\n".join(rows) + "\x1b[%d;%dH" % (row, abs(col))
-
-    def test_reads_the_leaders_input_line(self):
-        empty = "\u276f\u00a0"
-        cases = [
-            (self.screen(empty, 3), "empty"),
-            (self.screen("\u276f\u00a0hello", 8), "text"),
-            (self.screen("\u276f\u00a0hello", 3), "text"),  # caret back at the start
-            # a suggested prompt is dim: not the user's
-            (self.screen("\u276f\u00a0\x1b[2mTry \"fix lint errors\"\x1b[0m", 3), "empty"),
-            (self.screen("\u276f\u00a0line one", -9, ["line two"]), "text"),  # caret on line 2
-            ("no cursor here", None), (None, None), ("", None),
-            # a dialog (dashed lines, no input box around the cursor)
-            ("Do you want to proceed?\r\n \u276f 1. Yes\r\n  2. No\r\n" + "\u254c" * 30
-             + "\x1b[2;2H", None),
-            # a long input scrolled inside the box: the marker is off screen
-            (self.screen("more of a long message", 23).replace(
-                self.RULE, "\u2500" * 10 + " \u2191 4 more " + "\u2500" * 10, 1), "text"),
-            # the session's name in the top rule (`claude -n proj/leader`)
-            (self.screen("\u276f\u00a0", 3).replace(
-                self.RULE, "\u2500" * 30 + " demo/leader \u2500", 1), "empty"),
-            (self.screen("\u276f\u00a0hi", 5).replace(
-                self.RULE, "\u2500" * 30 + " demo/leader \u2500", 1), "text"),
-            (self.screen("! git status", 13), "text"),     # shell mode
-            (self.screen("# remember this", 16), "text"),  # memory mode
-            # colours aren't dim: 38;5;2 and 38;2;r;g;b and the colon form
-            (self.screen("\u276f\u00a0\x1b[38;5;2mgreen words\x1b[0m", 3), "text"),
-            (self.screen("\u276f\u00a0\x1b[38;2;2;2;2mrgb words\x1b[0m", 3), "text"),
-            (self.screen("\u276f\u00a0\x1b[38:2::2:2:2mcolon words\x1b[0m", 3), "text"),
-            # a dim suggestion with a colour too
-            (self.screen("\u276f\u00a0\x1b[2;38;5;245mTry \"x\"\x1b[0m", 3), "empty"),
-            (self.screen("\u276f\u00a0\x1b[38;2;153;153;153;2mTry \"x\"\x1b[0m", 3), "empty"),
-        ]
-        for vt, want in cases:
-            self.assertEqual(rc.prompt_input(vt, "\u276f"), want, repr(vt))
 
     def test_no_notice_while_the_user_types_to_the_leader(self):
         self.mail()
@@ -6388,7 +6129,6 @@ class InstallShTest(unittest.TestCase):
         calls = self.moved_clone(STUB_CLAUDE_OLD_ADD="1")  # add fails while it exists
         self.assertIn("plugin marketplace remove rex-crew", calls)
         self.assertIn("plugin marketplace add %s" % self.root, calls)
-
 
 
 # ---------------------------------------------------------------------------
