@@ -2417,6 +2417,46 @@ def outliving_env(env=None):
     return env
 
 
+# A Homebrew Python: PREFIX/Cellar/python@3.X/VERSION/... or PREFIX/opt/python@3.X/...
+# The formula needs none, so it can go (brew autoremove, a move to python@3.Y).
+HOMEBREW_PYTHON_RE = re.compile(r"^(?P<prefix>.+?)/(?:Cellar|opt)/python@[0-9.]+/")
+
+
+def homebrew_python_prefix(path):
+    """The Homebrew prefix of a Homebrew Python's path, else None."""
+    for p in (path or "", os.path.realpath(path or "")):
+        m = HOMEBREW_PYTHON_RE.match(p)
+        if m:
+            return m.group("prefix")
+    return None
+
+
+def lasting_python(path):
+    """An interpreter path to write down for later runs (init.lua): a Homebrew
+    Python becomes the prefix's bin/python3, which follows whichever python@3
+    Homebrew links; anything else stays as it is."""
+    prefix = homebrew_python_prefix(path)
+    if prefix:
+        linked = os.path.join(prefix, "bin", "python3")
+        if os.path.exists(linked):
+            return linked
+    return path
+
+
+def self_python():
+    """The interpreter to start rex-crew with again (a relay, its re-exec, a
+    background refresh): this one while it is there; when it is gone (a
+    Homebrew Python removed under a running relay), Homebrew's bin/python3,
+    then python3 on PATH."""
+    exe = sys.executable or ""
+    if exe and os.path.exists(exe):
+        return exe
+    for candidate in (lasting_python(exe), shutil.which("python3"), "/usr/bin/python3"):
+        if candidate and os.path.exists(candidate):
+            return candidate
+    return exe or "python3"
+
+
 def ensure_relay(project, rex_bin=None):
     """Start the project's relay unless one is running. Returns True if started."""
     if os.environ.get("REX_CREW_NO_RELAY") or relay_running(project):
@@ -2429,7 +2469,7 @@ def ensure_relay(project, rex_bin=None):
         return False
     log_path = os.path.join(state_home(), "projects", project.name + ".relay.log")
     with open(log_path, "a") as log:
-        subprocess.Popen([sys.executable, stable_script(), "-p", project.selector(),
+        subprocess.Popen([self_python(), stable_script(), "-p", project.selector(),
                           "relay"], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                          cwd=project.root, env=env, close_fds=True, start_new_session=True)
     return True
@@ -2492,7 +2532,7 @@ def smoke_test(path):
     """Why the script at path can't run, or None: it must run `version` and
     exit 0 within RELAY_CODE_SMOKE seconds."""
     try:
-        p = subprocess.run([sys.executable, path, "version"], stdin=subprocess.DEVNULL,
+        p = subprocess.run([self_python(), path, "version"], stdin=subprocess.DEVNULL,
                            capture_output=True, text=True, timeout=RELAY_CODE_SMOKE)
     except subprocess.TimeoutExpired:
         return "`version` took over %ds" % RELAY_CODE_SMOKE
@@ -2517,7 +2557,8 @@ def restart_relay(lock, say):
     argv = list(sys.argv)
     if argv and brew_keg(os.path.realpath(argv[0])):
         argv[0] = stable_script(os.path.realpath(argv[0]))  # not a versioned keg
-    os.execv(sys.executable, [sys.executable] + argv)
+    python = self_python()  # this one may be gone (a Homebrew Python removed)
+    os.execv(python, [python] + argv)
 
 
 def cmd_relay(args):
@@ -3053,7 +3094,7 @@ def start_base_refresh(cache, key, command, data):
     with open(tmp, "w") as f:
         f.write(data)
     os.replace(tmp, cache + ".in")
-    subprocess.Popen([sys.executable, stable_script(), "statusline",
+    subprocess.Popen([self_python(), stable_script(), "statusline",
                       "--claude-refresh", cache, "--key", key, "--base-command", command],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True,
@@ -5774,7 +5815,7 @@ def refresh_cycle_cache(rex_bin, timeout=HOST_TIMEOUT, hosts=None):
 def refresh_in_background():
     """Start `rex-crew cycle --refresh` detached, so this keypress doesn't wait."""
     try:
-        subprocess.Popen([sys.executable, stable_script(), "cycle", "--refresh"],
+        subprocess.Popen([self_python(), stable_script(), "cycle", "--refresh"],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True,
                          env=outliving_env())
@@ -6420,7 +6461,7 @@ def schedule_reload():
     meanwhile it must not reload whichever server answers now."""
     os.makedirs(state_home(), exist_ok=True)
     write_json(reload_state_path(), {"scheduled_at": time.time(), "done": False})
-    subprocess.Popen([sys.executable, stable_script(), "update", "--reload-now"],
+    subprocess.Popen([self_python(), stable_script(), "update", "--reload-now"],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
 
@@ -7418,7 +7459,9 @@ def cmd_install_rex(args):
                 raise CrewError("rex config check already reports errors in %s, before any "
                                 "change; fix them and run install-rex again (nothing was "
                                 "changed)" % init_path)
-        python = sys.executable or None  # as is: a resolved path breaks on upgrades
+        # As is (a resolved path breaks on upgrades), except a Homebrew Python:
+        # its versioned path goes with python@3.X, so Homebrew's bin/python3.
+        python = lasting_python(sys.executable) or None
         extra = user_setup_options(current)
         check_rex_module(rex, lua_dir, python, rex.bin, extra)
         if kept and not kept.endswith("\n"):

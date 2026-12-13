@@ -1635,6 +1635,30 @@ class RelayCodeWatchTest(TempHomeCase):
         self.assertTrue(lock.closed)
         self.assertIn("restarting the relay", self.said[0])
 
+    def test_restart_with_this_python_gone(self):
+        # A Homebrew Python removed under a running relay: Homebrew's bin/python3.
+        prefix = os.path.realpath(tempfile.mkdtemp(prefix="rex-crew-hb-"))
+        self.addCleanup(shutil.rmtree, prefix, True)
+        os.makedirs(os.path.join(prefix, "bin"))
+        linked = os.path.join(prefix, "bin", "python3")
+        with open(linked, "w") as f:
+            f.write("")
+        gone = os.path.join(prefix, "opt", "python@3.15", "bin", "python3.15")
+        calls = []
+        lock = open(os.path.join(self.home, "lock"), "a")
+        with mock_attr(rc.os, "execv", lambda exe, argv: calls.append((exe, argv))), \
+                mock_attr(rc.sys, "argv", ["/x/rex-crew", "-p", "/r", "relay"]), \
+                mock_attr(rc.sys, "executable", gone):
+            rc.restart_relay(lock, self.said.append)
+            self.assertEqual(rc.self_python(), linked)
+        self.assertEqual(calls, [(linked, [linked, "/x/rex-crew", "-p", "/r", "relay"])])
+        # Neither there: python3 on PATH.
+        os.remove(linked)
+        real = sys.executable
+        with mock_attr(rc.sys, "executable", gone), \
+                mock_attr(rc.shutil, "which", lambda name: real):
+            self.assertEqual(rc.self_python(), real)
+
     def test_the_relay_restarts_between_ticks(self):
         project = self.make_project()
         os.makedirs(os.path.join(self.home, "projects"), exist_ok=True)
@@ -4586,6 +4610,32 @@ class InstallRexTest(unittest.TestCase):
             rc.user_setup_options(self.setup_line("x = 1.2.3"))
         self.assertIn("rex-crew: dropped a setup option from init.lua it can't keep: "
                       "'x = 1.2.3'", err.getvalue())
+
+    def test_a_homebrew_python_is_written_down_as_homebrews_bin_python3(self):
+        prefix = os.path.realpath(tempfile.mkdtemp(prefix="rex-crew-hb-"))
+        self.addCleanup(shutil.rmtree, prefix, True)
+        versioned = os.path.join(prefix, "opt", "python@3.15", "bin", "python3.15")
+        cellar = os.path.join(prefix, "Cellar", "python@3.15", "3.15.3", "Frameworks",
+                              "Python.framework", "Versions", "3.15", "bin", "python3.15")
+        for path in (versioned, cellar):
+            self.assertEqual(rc.homebrew_python_prefix(path), prefix)
+            self.assertEqual(rc.lasting_python(path), path)  # no bin/python3: as is
+        os.makedirs(os.path.join(prefix, "bin"))
+        linked = os.path.join(prefix, "bin", "python3")
+        with open(linked, "w") as f:
+            f.write("")
+        self.assertEqual(rc.lasting_python(versioned), linked)
+        self.assertEqual(rc.lasting_python(cellar), linked)
+        for other in ("/usr/bin/python3", "/Applications/Xcode.app/Contents/Developer/usr/bin/"
+                      "python3", sys.executable):
+            if rc.homebrew_python_prefix(other) is None:
+                self.assertEqual(rc.lasting_python(other), other)
+        self.write(self.init, USER_INIT)
+        with mock_attr(rc.sys, "executable", versioned):
+            self.install()
+        text = self.read(self.init)
+        self.assertIn("python = %s" % rc.lua_quote(linked), text)
+        self.assertNotIn("python3.15", text)
 
     def test_config_path_follows_rex(self):
         self.assertEqual(rc.rex_config_path(), self.init)
