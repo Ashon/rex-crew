@@ -592,7 +592,9 @@ itself is shown bare; `(defaults)` means it comes from the crew's
 `"defaults"`, and `(user)` from the agent's own settings file (named under
 the table), which applies to every member of that agent unless the crew sets
 one. `-` means the agent's built-in default, a plain shell, or an option the
-agent doesn't take (OpenCode has no effort).
+agent doesn't take (OpenCode has no effort). A setting changed since the pane
+started (by a re-crew, say) reads `high, low until restart`: the new value,
+then the one the running agent still has.
 
 ### Re-crew
 

@@ -6601,6 +6601,40 @@ class RecrewTest(TempHomeCase):
         relays, _ = self.recrew_cli(("session:1", "window:1"))
         self.assertEqual(relays, ["demo"])
 
+    def test_status_marks_a_setting_that_waits_for_a_restart(self):
+        slot = self.project.slot("dev")
+        argv = rc.agent_argv(self.project, self.project.member("dev"), slot)
+        self.assertTrue(argv)
+        self.assertEqual(slot["launched"], {"effort": None, "model": None})
+        self.project.config["leader"]["effort"] = "medium"
+        self.project.config["crew"][0]["effort"] = "high"   # dev, after a re-crew
+        self.project.config["crew"][1]["effort"] = "low"    # rev: running with --effort low
+        self.project.state["crew"]["rev"].pop("launched", None)
+        rex, world = RecrewRex({}), RecrewWorld(["L", "D", "R", "O", "X"])
+        commands = {"R": "claude --resume s-rev --effort low -n demo/rev"}
+        world.proc = lambda block: {"foreground": {"argv0": "claude", "name": "x", "pid": block}}
+        with mock_attr(rc, "process_command", lambda pid: commands.get(pid, "claude")), \
+                mock_attr(rc, "agent_own_default", lambda project, member, key: (
+                    ("xhigh", "~/.claude/settings.json") if key == "effort" else (None, None))):
+            rows = {r["name"]: r for r in rc.member_rows(rex, self.project, world)}
+        # The leader started before rex-crew recorded it, without --effort: the
+        # agent's own default, xhigh.
+        self.assertEqual(rows["leader"]["effort"]["running"], "xhigh")
+        self.assertEqual(rc.setting_cell(rows["leader"]["effort"]), "medium, xhigh until restart")
+        self.assertEqual(rows["dev"]["effort"]["running"], None)   # recorded at launch
+        self.assertEqual(rc.setting_cell(rows["dev"]["effort"]), "high, default until restart")
+        self.assertNotIn("running", rows["rev"]["effort"])         # --effort low, as set
+        self.assertEqual(rc.setting_cell(rows["rev"]["effort"]), "low")
+        self.assertNotIn("running", rows["docs"]["effort"])        # xhigh either way
+        self.assertNotIn("running", rows["leader"]["model"])
+
+    def test_flag_values(self):
+        self.assertEqual(rc.flag_value("claude --effort high -n x", ["--effort"]), "high")
+        self.assertEqual(rc.flag_value("claude --effort=max", ["--effort"]), "max")
+        self.assertEqual(rc.flag_value('codex -c model_reasoning_effort="low" resume',
+                                       ["model_reasoning_effort"]), "low")
+        self.assertIsNone(rc.flag_value("claude --resume x", ["--effort"]))
+
     def test_settings_files_that_arent_utf8_dont_break_anything(self):
         claude_dir = os.environ["CLAUDE_CONFIG_DIR"]
         os.makedirs(claude_dir)

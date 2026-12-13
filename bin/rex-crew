@@ -1482,6 +1482,9 @@ def agent_argv(project, member, slot, fresh=False):
                           fill([preset["rename"]], session_values(project, member))[0])
     slot["agent"] = member["agent"]
     slot["started_at"] = now_iso()
+    # What it runs with, so `status` can tell a changed setting that waits for
+    # a restart (a leader's effort after a re-crew, say).
+    slot["launched"] = {key: effective_setting(project, member, key)[0] for key in SETTINGS}
     return argv
 
 
@@ -4101,8 +4104,57 @@ def member_rows(rex, project, world):
                 row["state_reported"] = bool(st and st.get("state"))
             if st:
                 row["state"], row["msg"] = st.get("state"), st.get("msg")
+            if not plain and row["running"]:
+                for key in SETTINGS:
+                    if row[key]["source"] in ("plain shell", "not taken"):
+                        continue
+                    now = running_setting(project, m, slot, proc, key)
+                    if now is not UNKNOWN and now != row[key]["value"]:
+                        row[key]["running"] = now  # the new one applies on restart
         rows.append(row)
     return rows
+
+
+def process_command(pid):
+    """A process's command line as ps shows it, or ""."""
+    try:
+        return subprocess.run(["ps", "-o", "command=", "-p", str(int(pid))],
+                              capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""
+
+
+def flag_value(command, flags):
+    """The value a command line gives one of flags (--effort high, --effort=high,
+    -c model_reasoning_effort="high"), or None."""
+    words = command.split()
+    for i, word in enumerate(words):
+        for f in flags:
+            if word == f and i + 1 < len(words):
+                return words[i + 1].strip("'\"")
+            if word.startswith(f + "="):
+                return word[len(f) + 1:].strip("'\"")
+    return None
+
+
+def running_setting(project, member, slot, proc, key):
+    """The effort or model a running agent was started with: what rex-crew
+    recorded when it launched it, else its command line's flag, else (a
+    command line without it) the agent's own default. UNKNOWN when there is
+    no command line to read."""
+    launched = slot.get("launched")
+    if isinstance(launched, dict) and key in launched:
+        return launched[key]
+    preset = known_preset(project, member["agent"]) or {}
+    pid = ((proc or {}).get("foreground") or {}).get("pid")
+    command = process_command(pid) if pid else ""
+    if not command or not preset.get(key + "_flags"):
+        return UNKNOWN
+    value = flag_value(command, preset[key + "_flags"])
+    return value if value else agent_own_default(project, member, key)[0]
+
+
+UNKNOWN = object()
 
 
 def collect_status(rex, project):
@@ -4130,6 +4182,9 @@ SOURCE_TAGS = {"member": "", "leader": "", "defaults": "defaults", "user default
 def setting_cell(setting):
     """An effort or model for the status table: the value, and where it comes
     from unless the member set it itself."""
+    if "running" in setting:  # changed, not yet restarted
+        return "%s, %s until restart" % (setting.get("value") or "-",
+                                         setting["running"] or "default")
     if not setting.get("value"):
         return "-"
     tag = SOURCE_TAGS.get(setting.get("source"), "")
