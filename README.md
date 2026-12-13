@@ -591,7 +591,8 @@ the agent's own settings file when the crew sets nothing (`effort xhigh (from
 itself is shown bare; `(defaults)` means it comes from the crew's
 `"defaults"`, and `(user)` from the agent's own settings file (named under
 the table), which applies to every member of that agent unless the crew sets
-one. `-` means the agent's built-in default, or a plain shell.
+one. `-` means the agent's built-in default, a plain shell, or an option the
+agent doesn't take (OpenCode has no effort).
 
 ### Re-crew
 
@@ -639,6 +640,8 @@ rex-crew recrew --apply-pending              # restart now the pending members t
   its pane opens. Changing a member to a plain shell stops its old agent once
   it is idle, drops its `effort`, `model` and `args` (unless the plan gives
   them again), and types nothing into the pane.
+- **Settings an agent doesn't take are ignored.** A crew default effort means
+  nothing to OpenCode, so it doesn't restart an OpenCode member.
 - **`--close`** closes removed members' panes, each once it is idle. Without
   it the pane stays open but is no longer part of the crew.
 - **Orphaned messages.** Messages still waiting for a removed member are kept

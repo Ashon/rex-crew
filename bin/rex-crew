@@ -1146,11 +1146,14 @@ def agent_own_default(project, member, key):
 def effective_setting(project, member, key):
     """(value, source, where) of what a member's agent runs with: source is
     "member" (or "leader"), "defaults", "user default" (where = the agent's
-    own settings file), "agent default" (value None: the agent's built-in) or
-    "plain shell" (value None: no agent runs there to take one)."""
+    own settings file), "agent default" (value None: the agent's built-in),
+    "plain shell" (value None: no agent runs there to take one) or "not taken"
+    (value None: the agent has no such option, as OpenCode has no effort)."""
     preset = known_preset(project, member["agent"])
     if preset is not None and preset.get("start") is None:
         return None, "plain shell", None
+    if preset is not None and not setting_supported(preset, key):
+        return None, "not taken", None  # the agent has no such option
     value, source = member_setting(project, member, key)
     if value:
         if source == "own":
@@ -4422,15 +4425,19 @@ def project_with_config(project, cfg):
 def launch_view(project, member):
     """What a member's start command depends on, with the crew's defaults
     applied: a change in any of it needs a restart."""
-    if project.preset(member["agent"]).get("start") is None:
+    preset = project.preset(member["agent"])
+    if preset.get("start") is None:
         # A plain shell pane: no agent to pass an effort, model or args to.
         return {"agent": member["agent"], "effort": None, "model": None,
                 "cwd": project.member_cwd(member), "args": []}
-    return {"agent": member["agent"],
-            "effort": member_setting(project, member, "effort")[0],
-            "model": member_setting(project, member, "model")[0],
-            "cwd": project.member_cwd(member),
+    view = {"agent": member["agent"], "cwd": project.member_cwd(member),
             "args": list(member.get("args") or [])}
+    for key in SETTINGS:
+        # A setting the agent doesn't take (OpenCode has no effort) changes
+        # nothing it is started with: no restart for it.
+        view[key] = (member_setting(project, member, key)[0]
+                     if setting_supported(preset, key) else None)
+    return view
 
 
 def shown_setting(project, member, key, value):
@@ -4951,10 +4958,11 @@ def cmd_recrew(args):
         except CrewError as e:
             res["notes"].append("couldn't tell %s about its role: %s" % (name, e))
     res["told"] = told
-    if rex is not None:
-        ensure_relay(project, rex.bin)
-    else:
+    if rex is None:
         res["notes"].append(offline)
+    elif project_window(project, World(rex)) is not None:
+        # No tab, no panes to deliver to: a relay would only stop again.
+        ensure_relay(project, rex.bin)
     if args.json:
         print(json.dumps(dict(res, diff=diff, notes=notes + res["notes"]), indent=2,
                          ensure_ascii=False))

@@ -6557,6 +6557,50 @@ class RecrewTest(TempHomeCase):
         dev = [r for r in rows if r["name"] == "dev"][0]
         self.assertEqual(dev["effort"], {"value": "medium", "source": "defaults"})
 
+    def test_a_setting_the_agent_doesnt_take_is_no_change(self):
+        self.project.config["agents"] = {"oc": {"start": ["opencode"]}}  # no effort, no model
+        self.project.config["crew"].append({"name": "helper", "agent": "oc"})
+        self.project.state["crew"]["helper"] = {"block_id": "H", "agent": "oc"}
+        self.project.save_config()
+        self.project.save_state()
+        crew = [{"name": n} for n in ("dev", "rev", "docs", "old", "helper")]
+        cfg, _ = rc.plan_config(self.project, {"crew": crew, "defaults": {"effort": "medium",
+                                                                          "model": "opus"}})
+        d = rc.recrew_diff(self.project, cfg)
+        self.assertEqual([c["name"] for c in d["changed"]], ["dev", "rev", "docs", "old"])
+        self.assertIn("helper", d["same"])
+        new = rc.project_with_config(self.project, cfg)
+        helper = new.member("helper")
+        self.assertEqual(rc.effective_setting(new, helper, "effort"), (None, "not taken", None))
+        self.assertEqual(rc.setting_text(*rc.effective_setting(new, helper, "model")), "-")
+        self.assertEqual(rc.effective_setting(new, new.member("dev"), "effort")[:2],
+                         ("medium", "defaults"))
+        lines = "\n".join(rc.recrew_lines(new, d, {}, [], True))
+        self.assertIn("= helper       unchanged", lines)
+
+    def recrew_cli(self, window):
+        plan = os.path.join(self.home, "plan.json")
+        with open(plan, "w") as f:
+            json.dump({"crew": [{"name": n} for n in ("dev", "rev", "docs", "old")],
+                       "leader": {"effort": "low"}}, f)
+        relays = []
+        out = io.StringIO()
+        with mock_attr(rc, "Rex", lambda: RecrewRex({})), \
+                mock_attr(rc, "World", lambda rex: RecrewWorld(["L", "D", "R", "O", "X"])), \
+                mock_attr(rc, "project_window", lambda project, world: window), \
+                mock_attr(rc, "ensure_relay", lambda project, rex_bin=None: relays.append(project.name)), \
+                mock_attr(rc, "caller_identity", lambda project: "user"), \
+                contextlib.redirect_stdout(out):
+            rc.main(["-p", self.project.root, "recrew", "--plan", plan])
+        return relays, out.getvalue()
+
+    def test_no_relay_after_a_recrew_without_a_tab(self):
+        relays, out = self.recrew_cli(None)
+        self.assertEqual(relays, [])
+        self.assertIn("re-crew demo", out)
+        relays, _ = self.recrew_cli(("session:1", "window:1"))
+        self.assertEqual(relays, ["demo"])
+
     def test_settings_files_that_arent_utf8_dont_break_anything(self):
         claude_dir = os.environ["CLAUDE_CONFIG_DIR"]
         os.makedirs(claude_dir)
