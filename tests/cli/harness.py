@@ -9,7 +9,8 @@ later, the native binary.
 Isolation, by construction: a child's environment is built from nothing, not
 copied from this process, so no REX_* variable, real HOME, ~/.claude or
 ~/.config reaches it. `rex` is a guard that records the call and fails, until a
-test sets up a fake Rex (see fakerex.py, added later).
+test sets up the fake Rex (fake_rex(), crew_tab()). `ps` is always a fake that
+knows only the fake world's pids.
 
 Run: `python3 -m unittest discover -s tests` (everything), or from tests/,
 `python3 -m unittest cli.test_config_commands`.
@@ -26,8 +27,12 @@ Writing a test:
             self.fails("remove", "nobody", cwd=root)   # exit 1 (code=2 for usage)
             self.assertEqual(self.rex_calls(), [])     # it never called rex
 
+With Rex: `blocks = self.crew_tab()` gives a fake Rex tab with the crew running
+(see fakerex.py for the world it answers from); `self.fake_rex()` is that world.
+Files: snapshot()/changes()/assertUnchanged(), edit_crew(), edit_state().
+
 Assert on stdout/stderr text, exit codes, files (crew_json, state, registry,
-files) and rex_calls(); never import bin/rex-crew here.
+files) and rex_calls()/ps_calls(); never import bin/rex-crew here.
 """
 
 import atexit
@@ -40,6 +45,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+
+from cli import fakerex
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DEFAULT_BIN = os.path.join(ROOT, "bin", "rex-crew")
@@ -68,6 +75,18 @@ def session_dir():
             script = os.path.join(_SESSION, "guard_%s.py" % name)
             with open(script, "w") as f:
                 f.write(GUARD_PY % {"name": name, "what": what, "exit": GUARD_EXIT})
+            wrapper = os.path.join(bindir, name)
+            with open(wrapper, "w") as f:
+                f.write("#!/bin/sh\nexec %s %s \"$@\"\n"
+                        % (shlex.quote(sys.executable), shlex.quote(script)))
+            os.chmod(wrapper, 0o755)
+        # Fakes: ps on PATH for every test (it answers only for the fake
+        # world's pids, so no test ever reads a real process), and a rex
+        # that answers from a world file, used once a test calls fake_rex().
+        for name, body in (("rex-fake", fakerex.FAKE_REX), ("ps", fakerex.FAKE_PS)):
+            script = os.path.join(_SESSION, name.replace("-", "_") + ".py")
+            with open(script, "w") as f:
+                f.write(body)
             wrapper = os.path.join(bindir, name)
             with open(wrapper, "w") as f:
                 f.write("#!/bin/sh\nexec %s %s \"$@\"\n"
@@ -138,6 +157,7 @@ class CliCase(unittest.TestCase):
         self.config_home = self.path("config")
         self.work = self.path("work")
         self.rex_log = self.path("rex-calls.jsonl")
+        self._fake = None
         self.env = self.base_env()
         if self.mode == "python" and not python_runnable(target()):
             self.skipTest("%s isn't run by python3" % target())
@@ -227,6 +247,84 @@ class CliCase(unittest.TestCase):
     def rex_calls(self):
         return self.calls("rex")
 
+    def ps_calls(self):
+        return self.calls("ps")
+
+    # -- the fake Rex --------------------------------------------------------
+
+    def fake_rex(self):
+        """From now on rex is the fake (see fakerex.py); its world is saved
+        before every run. Returns the world to build on."""
+        if self._fake is None:
+            self._fake = fakerex.FakeRex(self.path("rex-world.json"))
+            self.env["REX_BIN"] = os.path.join(session_dir(), "bin", "rex-fake")
+            self.env["REX_CREW_TEST_REX_WORLD"] = self._fake.path
+            self._fake.save()
+        return self._fake
+
+    def crew_tab(self, name="demo", **kw):
+        """A fake Rex tab with name's leader and crew running; {name: block id}."""
+        return fakerex.crew_tab(self, self.fake_rex(), name, **kw)
+
+    # -- editing and comparing files -------------------------------------------
+
+    def state_path(self, name):
+        return os.path.join(self.state_home, "projects", name + ".json")
+
+    def write_state(self, name, data):
+        self.write_json(self.state_path(name), data)
+
+    def edit_json(self, path, change):
+        """Read path, let change(data) edit it in place (or return a new
+        value), write it back. Returns the result."""
+        data = self.read_json(path)
+        new = change(data)
+        data = data if new is None else new
+        self.write_json(path, data)
+        return data
+
+    def edit_crew(self, name, change):
+        return self.edit_json(self.registry()[name]["config"], change)
+
+    def edit_state(self, name, change):
+        if not os.path.exists(self.state_path(name)):
+            self.write_state(name, {"crew": {}})
+        return self.edit_json(self.state_path(name), change)
+
+    SNAPSHOT_SKIP = (".lock",)
+
+    def snapshot(self, *roots):
+        """Every file under roots (default: the state and config homes and
+        the work folder) as {path: text}; lock files left out."""
+        roots = roots or (self.state_home, self.config_home, self.work)
+        found = {}
+        for root in roots:
+            for d, _, names in os.walk(root):
+                for n in names:
+                    path = os.path.join(d, n)
+                    if n.endswith(self.SNAPSHOT_SKIP):
+                        continue
+                    with open(path, "rb") as f:
+                        data = f.read()
+                    try:
+                        found[path] = data.decode("utf-8")
+                    except UnicodeDecodeError:
+                        found[path] = data
+        return found
+
+    def changes(self, before, after=None):
+        """{"added": [...], "removed": [...], "changed": [...]}: paths relative
+        to the test folder, sorted, between two snapshots (after: now)."""
+        after = self.snapshot() if after is None else after
+        rel = lambda paths: sorted(os.path.relpath(p, self.base) for p in paths)
+        return {"added": rel(set(after) - set(before)),
+                "removed": rel(set(before) - set(after)),
+                "changed": rel(p for p in set(before) & set(after) if before[p] != after[p])}
+
+    def assertUnchanged(self, before, after=None):
+        self.assertEqual(self.changes(before, after),
+                         {"added": [], "removed": [], "changed": []})
+
     def ssh_calls(self):
         return self.calls("ssh")
 
@@ -238,6 +336,8 @@ class CliCase(unittest.TestCase):
         return [target()] + list(args)
 
     def run_cli(self, *args, stdin="", cwd=None, env=None, timeout=60):
+        if self._fake is not None:
+            self._fake.save()
         full_env = dict(self.env)
         full_env.update(env or {})
         full_env = {k: v for k, v in full_env.items() if v is not None}
