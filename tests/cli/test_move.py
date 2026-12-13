@@ -1,0 +1,207 @@
+"""`move --to-home` and `move --to-repo`, black-box: the files each direction
+leaves, refusals that lose nothing, and `git status` around a round trip.
+Converted from MoveTest and MoveGitTest."""
+
+import os
+import shutil
+import subprocess
+import unittest
+
+from cli.harness import CliCase, both_paths
+
+SAMPLE_CREW = [
+    {"name": "alpha", "agent": "opencode", "role": "r1"},
+    {"name": "bob", "agent": "claude", "args": ["--model", "haiku"]},
+    {"name": "term", "agent": "shell"},
+]
+
+# What rex-crew writes as .rex-crew/.gitignore: for a home crew's outbox only,
+# and for a repo crew (crew.json stays visible to git).
+OUTBOX_ONLY_IGNORE = "# rex-crew's message outbox; nothing here belongs in git\n*\n"
+REPO_CREW_IGNORE = "# Messages waiting for the rex-crew relay\noutbox/\n"
+
+
+class MoveCase(CliCase):
+    def repo_crew(self, root, name):
+        path = os.path.join(root, ".rex-crew", "crew.json")
+        self.write_json(path, {"project": name, "leader": {"agent": "claude"},
+                               "crew": SAMPLE_CREW})
+        return path
+
+    def home_crew(self, name, root):
+        path = self.home_crew_path(name)
+        self.write_json(path, {"leader": {"agent": "claude"}, "crew": SAMPLE_CREW, "root": root})
+        return path
+
+    def read(self, path):
+        with open(path) as f:
+            return f.read()
+
+    def write(self, path, text):
+        with open(path, "w") as f:
+            f.write(text)
+
+    def queue_outbox(self, project):
+        """A message the relay would deliver: with no Rex to reach, `send`
+        queues it in the project's outbox (and writes its .gitignore)."""
+        r = self.ok("-p", project, "send", "alpha", "queued")
+        self.assertIn("queued for alpha", r.out)
+
+    def kind(self, project):
+        return self.ok("-p", project, "config").err.splitlines()[0].split(",")[0]
+
+
+@both_paths
+class MoveTest(MoveCase):
+    def setUp(self):
+        super().setUp()
+        self.root = self.project_dir("proj")
+        self.cfg_path = self.repo_crew(self.root, "proj")
+        self.dot = os.path.join(self.root, ".rex-crew")
+        self.brief = os.path.join(self.dot, "brief.md")
+        self.write(self.brief, "Notes ✓ for the crew\n")
+        self.write(os.path.join(self.dot, ".gitignore"), "outbox/\n")
+        self.original = self.read_json(self.cfg_path)
+        self.home = self.home_crew_path("proj")
+
+    def test_round_trip(self):
+        r = self.ok("-p", self.root, "move", "--to-home")
+        cfg = self.read_json(self.home)
+        self.assertEqual(cfg.pop("root"), self.root)
+        self.assertEqual(cfg, self.original)
+        self.assertEqual(self.read(os.path.join(os.path.dirname(self.home), "brief.md")),
+                         "Notes ✓ for the crew\n")
+        self.assertEqual(self.files(self.root), [".rex-crew/.gitignore"])
+        self.assertEqual(self.kind(self.root), "# home crew")
+        self.assertEqual(self.registry()["proj"]["config"], self.home)
+        crews = os.path.join(self.config_home, "crews")
+        self.assertFalse([n for n in os.listdir(crews) if n.startswith(".")])
+        self.assertIn("removed %s" % self.cfg_path, r.out)
+        # And back.
+        self.ok("-p", "proj", "move", "--to-repo")
+        self.assertEqual(self.read_json(self.cfg_path), self.original)
+        self.assertEqual(self.read(self.brief), "Notes ✓ for the crew\n")
+        self.assertFalse(os.path.exists(os.path.dirname(self.home)))
+        self.assertEqual(self.kind(self.root), "# repo crew")
+        self.assertEqual(self.registry()["proj"]["config"], self.cfg_path)
+
+    def test_refuses_to_overwrite_home(self):
+        os.makedirs(os.path.dirname(self.home))
+        r = self.fails("-p", self.root, "move", "--to-home")
+        self.assertIn("already exists", r.err)
+        self.assertEqual(self.read_json(self.cfg_path), self.original)  # nothing lost
+        self.assertTrue(os.path.isfile(self.brief))
+
+    def test_refuses_to_overwrite_repo(self):
+        self.ok("-p", self.root, "move", "--to-home")
+        self.write(self.brief, "someone else's brief\n")
+        r = self.fails("-p", "proj", "move", "--to-repo")
+        self.assertIn("already exists", r.err)
+        self.assertTrue(os.path.isfile(self.home))  # nothing lost
+        self.assertFalse(os.path.exists(self.cfg_path))
+        self.assertEqual(self.read(self.brief), "someone else's brief\n")
+
+    def test_commands_follow_the_move(self):
+        # What a running relay does after a move, as far as the CLI shows it:
+        # the old selectors still find the moved crew.
+        self.ok("-p", self.root, "move", "--to-home")
+        self.assertEqual(self.ok("-p", self.root, "config", "--path").out.strip(), self.home)
+        self.assertEqual(self.ok("-p", "proj", "config", "--path").out.strip(), self.home)
+
+    def test_wrong_direction_and_flags(self):
+        r = self.fails("-p", self.root, "move", "--to-repo")
+        self.assertIn("already a repo crew", r.err)
+        self.fails("-p", self.root, "move", code=2)
+        r = self.fails("-p", self.root, "move", "--to-home", "--to-repo", code=2)
+        self.assertIn("not allowed with argument", r.err)
+        self.assertEqual(self.read_json(self.cfg_path), self.original)
+
+    def test_to_repo_keeps_crew_json_visible_to_git(self):
+        self.ok("-p", self.root, "move", "--to-home")
+        ignore = os.path.join(self.dot, ".gitignore")
+        os.remove(ignore)
+        self.queue_outbox("proj")
+        self.assertEqual(self.read(ignore), OUTBOX_ONLY_IGNORE)
+        self.ok("-p", "proj", "move", "--to-repo")
+        self.assertEqual(self.read(ignore), REPO_CREW_IGNORE)
+        # A .gitignore the user wrote is left alone.
+        self.ok("-p", "proj", "move", "--to-home")
+        self.write(ignore, "mine\n")
+        self.ok("-p", "proj", "move", "--to-repo")
+        self.assertEqual(self.read(ignore), "mine\n")
+
+    def test_to_repo_names_files_left_in_the_home_folder(self):
+        self.ok("-p", self.root, "move", "--to-home")
+        folder = os.path.dirname(self.home)
+        self.write(os.path.join(folder, "notes.txt"), "mine")
+        r = self.ok("-p", "proj", "move", "--to-repo")
+        self.assertIn("kept %s: it still holds notes.txt" % folder, r.out)
+        self.assertTrue(os.path.isfile(os.path.join(folder, "notes.txt")))
+
+    def test_without_brief(self):
+        os.remove(self.brief)
+        self.ok("-p", self.root, "move", "--to-home")
+        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(self.home), "brief.md")))
+        self.ok("-p", "proj", "move", "--to-repo")
+        self.assertFalse(os.path.exists(self.brief))
+        self.assertEqual(self.rex_calls(), [])
+
+
+@unittest.skipUnless(shutil.which("git"), "no git")
+class MoveGitTest(MoveCase):
+    """A round trip leaves `git status` as it was (a real git, in a temp repo)."""
+
+    def git(self, *args):
+        env = {"PATH": "/usr/bin:/bin", "HOME": self.home, "GIT_CONFIG_NOSYSTEM": "1"}
+        return subprocess.run(["git", "-C", self.root] + list(args), capture_output=True,
+                              text=True, check=True, env=env).stdout
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.project_dir("gitproj")
+        self.git("init", "-q")
+        self.commit("base", "--allow-empty")
+
+    def commit(self, message, *extra):
+        self.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", *extra,
+                 "-m", message)
+
+    def status(self):
+        return self.git("status", "--short", "--untracked-files=all")
+
+    def test_round_trip_from_home_is_clean(self):
+        self.home_crew("gitproj", self.root)
+        self.queue_outbox("gitproj")
+        self.assertEqual(self.status(), "")
+        self.ok("-p", "gitproj", "move", "--to-repo")
+        self.assertIn(".rex-crew/crew.json", self.status())  # committable
+        self.ok("-p", self.root, "move", "--to-home")
+        self.assertEqual(self.status(), "")
+        self.assertEqual(self.read(os.path.join(self.root, ".rex-crew", ".gitignore")),
+                         OUTBOX_ONLY_IGNORE)
+
+    def test_round_trip_without_an_outbox_is_clean(self):
+        self.home_crew("gitproj", self.root)
+        self.ok("-p", "gitproj", "move", "--to-repo")
+        self.ok("-p", self.root, "move", "--to-home")
+        self.assertEqual(self.status(), "")
+
+    def test_a_tracked_gitignore_is_left_alone(self):
+        self.repo_crew(self.root, "gitproj")
+        ignore = os.path.join(self.root, ".rex-crew", ".gitignore")
+        self.write(ignore, REPO_CREW_IGNORE)
+        self.git("add", ".rex-crew")
+        self.commit("crew")
+        self.ok("-p", self.root, "move", "--to-home")
+        self.assertEqual(self.read(ignore), REPO_CREW_IGNORE)
+        self.assertEqual(self.status(), " D .rex-crew/crew.json\n")  # for the user to commit
+
+    def test_warns_when_git_would_ignore_crew_json(self):
+        self.home_crew("gitproj", self.root)
+        self.write(os.path.join(self.root, ".gitignore"), ".rex-crew/\n")
+        r = self.ok("-p", "gitproj", "move", "--to-repo")
+        self.assertIn("warning: git ignores", r.out)
+
+
+if __name__ == "__main__":
+    unittest.main()
