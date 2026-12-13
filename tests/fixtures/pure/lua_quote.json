@@ -1,0 +1,48 @@
+{
+ "function": "lua_quote",
+ "about": "A Lua string literal: backslash, double quote and newline escaped; nothing else is.",
+ "cases": [
+  {
+   "name": "quotes, backslash and newline",
+   "args": [
+    "a \"b\" \\c\nd"
+   ],
+   "want": "\"a \\\"b\\\" \\\\c\\nd\""
+  },
+  {
+   "name": "empty",
+   "args": [
+    ""
+   ],
+   "want": "\"\""
+  },
+  {
+   "name": "plain path",
+   "args": [
+    "/Users/me/rex-crew/rex/?.lua;"
+   ],
+   "want": "\"/Users/me/rex-crew/rex/?.lua;\""
+  },
+  {
+   "name": "unicode kept",
+   "args": [
+    "프로젝트 ◆"
+   ],
+   "want": "\"프로젝트 ◆\""
+  },
+  {
+   "name": "tab and CR kept as is",
+   "args": [
+    "a\tb\rc"
+   ],
+   "want": "\"a\tb\rc\""
+  },
+  {
+   "name": "single quote kept",
+   "args": [
+    "it's"
+   ],
+   "want": "\"it's\""
+  }
+ ]
+}

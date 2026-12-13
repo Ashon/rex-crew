@@ -1,0 +1,126 @@
+{
+ "function": "user_setup_options",
+ "about": "The user's own options from the managed setup{} line ({marker} stands for the marker), and the warnings for what it drops. The adapter returns {\"found\", \"warned\"}.",
+ "cases": [
+  {
+   "name": "ours dropped, the user's kept",
+   "args": [
+    "x\n  local ok, err = pcall(function() require(\"rex_crew\").setup{ python = \"/p\", rex_bin = \"/r \\\"q\\\"\", key = \"a, b\", hosts = false } end) {marker}\n"
+   ],
+   "want": {
+    "found": [
+     "key = \"a, b\"",
+     "hosts = false"
+    ],
+    "warned": []
+   }
+  },
+  {
+   "name": "no managed lines",
+   "args": [
+    "no managed lines"
+   ],
+   "want": {
+    "found": [],
+    "warned": []
+   }
+  },
+  {
+   "name": "nothing",
+   "args": [
+    null
+   ],
+   "want": {
+    "found": [],
+    "warned": []
+   }
+  },
+  {
+   "name": "a table option",
+   "args": [
+    "  local ok, err = pcall(function() require(\"rex_crew\").setup{ python = \"/p\", rex_bin = \"/r \\\"q\\\"\", key = \"a, b\", hosts = { 1 } } end) {marker}"
+   ],
+   "want": {
+    "found": [
+     "key = \"a, b\"",
+     "hosts = { 1 }"
+    ],
+    "warned": []
+   }
+  },
+  {
+   "name": "every readable literal",
+   "args": [
+    "  local ok, err = pcall(function() require(\"rex_crew\").setup{ python = '/p', key = 'alt+cmd+o'; hosts = {\"pro\", 'air', n = 2}, timeout = 1.5, n = -3, e = 1e3, h = 0x1F, off = false, x = nil,  } end) {marker}"
+   ],
+   "want": {
+    "found": [
+     "key = 'alt+cmd+o'",
+     "hosts = {\"pro\", 'air', n = 2}",
+     "timeout = 1.5",
+     "n = -3",
+     "e = 1e3",
+     "h = 0x1F",
+     "off = false",
+     "x = nil"
+    ],
+    "warned": []
+   }
+  },
+  {
+   "name": "what it can't keep",
+   "args": [
+    "  local ok, err = pcall(function() require(\"rex_crew\").setup{ a = 1.2.3, key = 'k', b = ., c = os.getenv(\"X\"), d = {f()}, 5, e == 1, hosts = { 'x' } } end) {marker}"
+   ],
+   "want": {
+    "found": [
+     "key = 'k'",
+     "hosts = { 'x' }"
+    ],
+    "warned": [
+     "dropped a setup option from init.lua it can't keep: 'a = 1.2.3'",
+     "dropped a setup option from init.lua it can't keep: 'b = .'",
+     "dropped a setup option from init.lua it can't keep: 'c = os.getenv(\"X\")'",
+     "dropped a setup option from init.lua it can't keep: 'd = {f()}'",
+     "dropped a setup option from init.lua it can't keep: '5'",
+     "dropped a setup option from init.lua it can't keep: 'e == 1'"
+    ]
+   }
+  },
+  {
+   "name": "unbalanced",
+   "args": [
+    "  local ok, err = pcall(function() require(\"rex_crew\").setup{ key = 'open, hosts = {1 } end) {marker}"
+   ],
+   "want": {
+    "found": [],
+    "warned": [
+     "dropped the setup options in init.lua: unbalanced quotes or braces in \"key = 'open, hosts = {1\""
+    ]
+   }
+  },
+  {
+   "name": "a marked line without setup",
+   "args": [
+    "-- something {marker}\n  local ok, err = pcall(function() require(\"rex_crew\").setup{ python = \"/p\", rex_bin = \"/r \\\"q\\\"\", key = \"a, b\", hosts = false } end) {marker}"
+   ],
+   "want": {
+    "found": [
+     "key = \"a, b\"",
+     "hosts = false"
+    ],
+    "warned": []
+   }
+  },
+  {
+   "name": "setup without the marker",
+   "args": [
+    "  local ok, err = pcall(function() require(\"rex_crew\").setup{ python = \"/p\", rex_bin = \"/r \\\"q\\\"\", key = \"a, b\", hosts = false } end)"
+   ],
+   "want": {
+    "found": [],
+    "warned": []
+   }
+  }
+ ]
+}

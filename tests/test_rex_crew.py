@@ -1722,6 +1722,9 @@ class OpenTabTest(unittest.TestCase):
 
 
 class CycleCacheTest(TempHomeCase):
+    """A refresh that lands during the wait. The rest is in
+    tests/cli/test_background.CycleCacheTest."""
+
     def write_cache(self, age, rows=None):
         os.makedirs(rc.state_home(), exist_ok=True)
         rc.write_json(rc.cycle_cache_path(), {
@@ -1746,29 +1749,10 @@ class CycleCacheTest(TempHomeCase):
             self.took = time.monotonic() - t0
         return [r["label"] for r in rows], age, calls
 
-    def test_fresh_list_is_used_as_is(self):
-        self.write_cache(5)
-        labels, age, calls = self.remote()
-        self.assertEqual(labels, ["a \u00b7 pro", "b \u00b7 air"])  # `rex hosts` order
-        self.assertEqual((age, calls), (5, []))
-
-    def test_older_list_is_used_and_refreshed_in_the_background(self):
-        self.write_cache(rc.CYCLE_FRESH + 1)
-        labels, age, calls = self.remote()
-        self.assertEqual(len(labels), 2)
-        self.assertEqual(calls, ["bg"])
-        self.assertLess(self.took, 0.5)
-
     def test_no_list_waits_briefly_for_the_background_refresh(self):
         labels, age, calls = self.remote(on_refresh=lambda: self.write_cache(0))
         self.assertEqual((len(labels), age, calls), (2, 0, ["bg"]))
         self.assertLess(self.took, 1.0)
-
-    def test_the_wait_is_capped(self):
-        self.assertLessEqual(rc.CYCLE_WAIT, 2.0)
-        labels, age, calls = self.remote(wait=0.3)  # the refresh never lands
-        self.assertEqual((labels, age, calls), ([], None, ["bg"]))
-        self.assertLess(self.took, 0.6)
 
     def test_a_too_old_list_is_still_better_than_none(self):
         self.write_cache(rc.CYCLE_KEEP + 1)
@@ -1777,31 +1761,6 @@ class CycleCacheTest(TempHomeCase):
         # ...and a refresh that lands in time replaces it.
         labels, age, calls = self.remote(on_refresh=lambda: self.write_cache(0, rows={}))
         self.assertEqual((labels, age), ([], 0))
-
-    def test_refresh_skips_hosts_that_dont_answer(self):
-        seen = {}
-
-        def fake(rex_bin, hosts=None, timeout=None, fetch=None, include_local=True, tabs=False):
-            seen.update(hosts=hosts, timeout=timeout, local=include_local, tabs=tabs)
-            return ([tab_row("p", "pro.ts.net")],
-                    [{"host": "air.ts.net", "reason": "air.ts.net: no answer within 1.5s"}])
-
-        with mock_attr(rc, "all_host_rows", fake), mock_attr(time, "time", lambda: 1000.0):
-            cache = rc.refresh_cycle_cache("rex", 1.5, ["local", "pro.ts.net", "air.ts.net"])
-        self.assertEqual(seen, {"hosts": ["local", "pro.ts.net", "air.ts.net"], "timeout": 1.5,
-                                "local": False, "tabs": True})
-        self.assertEqual(cache["hosts"], ["pro.ts.net", "air.ts.net"])
-        self.assertEqual(list(cache["rows"]), ["pro.ts.net"])
-        self.assertEqual(rc.read_json(rc.cycle_cache_path(), None)["at"], 1000.0)
-        rows, _ = rc.remote_tab_rows("rex", now=1001.0)
-        self.assertEqual([r["label"] for r in rows], ["p \u00b7 pro"])
-
-    def test_one_refresh_at_a_time(self):
-        os.makedirs(rc.state_home(), exist_ok=True)
-        with open(rc.cycle_cache_path() + ".lock", "a") as held:
-            rc.fcntl.flock(held, rc.fcntl.LOCK_EX)
-            with mock_attr(rc, "all_host_rows", lambda *a, **k: self.fail("asked")):
-                self.assertIsNone(rc.refresh_cycle_cache("rex", 1, ["pro.ts.net"]))
 
 
 class CycleCommandTest(TempHomeCase):
@@ -2370,74 +2329,7 @@ class ProcessOutboxTest(TempHomeCase):
 # Codex rollout files
 
 
-class FindCodexSessionTest(TempHomeCase):
-    def setUp(self):
-        TempHomeCase.setUp(self)
-        self._saved_codex_home = os.environ.get("CODEX_HOME")
-        self.codex_home = tempfile.mkdtemp(prefix="codex-home-")
-        os.environ["CODEX_HOME"] = self.codex_home
-        self.cwd = tempfile.mkdtemp(prefix="codex-cwd-")
-        self.since = (datetime.datetime.now(datetime.timezone.utc)
-                      - datetime.timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-    def tearDown(self):
-        if self._saved_codex_home is None:
-            os.environ.pop("CODEX_HOME", None)
-        else:
-            os.environ["CODEX_HOME"] = self._saved_codex_home
-        shutil.rmtree(self.codex_home, ignore_errors=True)
-        shutil.rmtree(self.cwd, ignore_errors=True)
-        TempHomeCase.tearDown(self)
-
-    def write_rollout(self, sid, cwd, day=None, name="rollout-x.jsonl"):
-        day = day or datetime.datetime.now(datetime.timezone.utc).date()
-        directory = os.path.join(self.codex_home, "sessions", "%04d" % day.year,
-                                 "%02d" % day.month, "%02d" % day.day)
-        os.makedirs(directory, exist_ok=True)
-        path = os.path.join(directory, name)
-        meta = {"type": "session_meta", "payload": {
-            "id": sid, "cwd": cwd, "timestamp": "2026-01-01T00:00:01Z"}}
-        with open(path, "w") as f:
-            f.write(json.dumps(meta) + "\n")
-        return path
-
-    def test_finds_the_session(self):
-        self.write_rollout("A", self.cwd)
-        self.assertEqual(rc.find_codex_session(self.cwd, self.since, set()), "A")
-
-    def test_taken_session_is_skipped(self):
-        self.write_rollout("A", self.cwd)
-        self.assertIsNone(rc.find_codex_session(self.cwd, self.since, {"A"}))
-
-    def test_other_cwd_is_skipped(self):
-        other = tempfile.mkdtemp(prefix="codex-cwd-")
-        self.addCleanup(shutil.rmtree, other, True)
-        self.write_rollout("A", other)
-        self.assertIsNone(rc.find_codex_session(self.cwd, self.since, set()))
-
-    def test_bad_since(self):
-        self.write_rollout("A", self.cwd)
-        self.assertIsNone(rc.find_codex_session(self.cwd, "not-a-date", set()))
-        self.assertIsNone(rc.find_codex_session(self.cwd, None, set()))
-
-    def test_earliest_session_wins(self):
-        self.write_rollout("LATE", self.cwd, name="rollout-b.jsonl")
-        path = self.write_rollout("EARLY", self.cwd, name="rollout-a.jsonl")
-        with open(path) as f:
-            meta = json.loads(f.readline())
-        meta["payload"]["timestamp"] = "2025-01-01T00:00:01Z"
-        with open(path, "w") as f:
-            f.write(json.dumps(meta) + "\n")
-        self.assertEqual(rc.find_codex_session(self.cwd, self.since, set()), "EARLY")
-
-    def test_unreadable_file_is_skipped(self):
-        path = self.write_rollout("A", self.cwd)
-        with open(path, "w") as f:
-            f.write("not json\n")
-        self.assertIsNone(rc.find_codex_session(self.cwd, self.since, set()))
-
-    def test_no_sessions_dir(self):
-        self.assertIsNone(rc.find_codex_session(self.cwd, self.since, set()))
+# find_codex_session: tests/fixtures/pure/find_codex_session.json
 
 
 # ---------------------------------------------------------------------------
@@ -2538,13 +2430,6 @@ class ClaudeConfigDirCase(TempHomeCase):
             os.environ["CLAUDE_CONFIG_DIR"] = self._saved
         TempHomeCase.tearDown(self)
 
-    def write_settings(self, path, command):
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        rc.write_json(path, {"statusLine": {"type": "command", "command": command}})
-
-    def info(self):
-        return {"workspace": {"project_dir": self.project.root}, "cwd": self.project.root}
-
 
 class ClaudeStatuslineTest(ClaudeConfigDirCase):
 
@@ -2581,57 +2466,8 @@ class ClaudeStatuslineTest(ClaudeConfigDirCase):
         argv = rc.start_argv(project, project.member("bob"))
         self.assertEqual(argv[:3], ["claude", "--model", "opus"])
         self.assertIs(self.settings_of(argv)["promptSuggestionEnabled"], False)
-
-    def test_base_command_from_user_settings(self):
-        self.write_settings(os.path.join(self.config_dir, "settings.json"), "mine.sh")
-        self.assertEqual(rc.claude_base_command(self.info()), "mine.sh")
-
-    def test_project_settings_win_and_ours_is_skipped(self):
-        self.write_settings(os.path.join(self.config_dir, "settings.json"), "mine.sh")
-        self.write_settings(os.path.join(self.project.root, ".claude", "settings.json"),
-                            "team.sh")
-        self.write_settings(os.path.join(self.project.root, ".claude", "settings.local.json"),
-                            "rex-crew " + rc.CLAUDE_STATUSLINE_MARK)
-        self.assertEqual(rc.claude_base_command(self.info()), "team.sh")
-
-    def test_no_base_command(self):
-        self.assertIsNone(rc.claude_base_command(self.info()))
-
-    def test_install_and_remove_project_statusline(self):
-        path = rc.project_statusline_path(self.project)
-        os.makedirs(os.path.dirname(path))
-        rc.write_json(path, {"permissions": {"allow": ["Bash(ls)"]}})
-        note = rc.install_project_statusline(self.project)
-        self.assertIn("added", note)
-        settings = rc.read_json(path)
-        self.assertEqual(settings["statusLine"], rc.claude_statusline_setting())
-        self.assertEqual(settings["permissions"], {"allow": ["Bash(ls)"]})
-        self.assertIsNone(rc.install_project_statusline(self.project))  # already there
-        self.assertTrue(rc.remove_project_statusline(self.project))
-        self.assertEqual(rc.read_json(path), {"permissions": {"allow": ["Bash(ls)"]}})
-        self.assertFalse(rc.remove_project_statusline(self.project))
-
-    def test_remove_deletes_file_it_alone_made(self):
-        rc.install_project_statusline(self.project)
-        self.assertTrue(rc.remove_project_statusline(self.project))
-        self.assertFalse(os.path.exists(rc.project_statusline_path(self.project)))
-
-    def test_foreign_statusline_is_kept(self):
-        path = rc.project_statusline_path(self.project)
-        self.write_settings(path, "theirs.sh")
-        note = rc.install_project_statusline(self.project)
-        self.assertIn("kept", note)
-        self.assertEqual(rc.read_json(path)["statusLine"]["command"], "theirs.sh")
-        self.assertFalse(rc.remove_project_statusline(self.project))
-
-    def test_invalid_settings_are_left_alone(self):
-        path = rc.project_statusline_path(self.project)
-        os.makedirs(os.path.dirname(path))
-        with open(path, "w") as f:
-            f.write("{oops")
-        self.assertIn("isn't valid JSON", rc.install_project_statusline(self.project))
-        with open(path) as f:
-            self.assertEqual(f.read(), "{oops")
+    # The project status line file and the base command: tests/cli
+    # (ProjectStatuslineTest, BaseCommandTest).
 
 
 class ClaudeLinesTest(ClaudeConfigDirCase):
@@ -4356,47 +4192,9 @@ class InstallRexTest(unittest.TestCase):
         self.install()  # stable
         self.assertEqual(self.read(self.init), again)
 
-    def test_user_setup_options(self):
-        line = ('  local ok, err = pcall(function() require("rex_crew").setup{ python = "/p", '
-                'rex_bin = "/r \\"q\\"", key = "a, b", hosts = false } end) ' + rc.LUA_MARKER)
-        self.assertEqual(rc.user_setup_options("x\n" + line + "\n"),
-                         ['key = "a, b"', "hosts = false"])
-        self.assertEqual(rc.user_setup_options("no managed lines"), [])
-        odd = line.replace("hosts = false", "hosts = { 1 }")
-        self.assertEqual(rc.user_setup_options(odd), ['key = "a, b"', "hosts = { 1 }"])
-
     def setup_line(self, body):
         return ('  local ok, err = pcall(function() require("rex_crew").setup{ %s } end) %s'
                 % (body, rc.LUA_MARKER))
-
-    def options(self, body):
-        said = []
-        found = rc.user_setup_options(self.setup_line(body), warn=said.append)
-        return found, said
-
-    def test_setup_options_keep_everything_readable(self):
-        found, said = self.options(
-            "python = '/p', key = 'alt+cmd+o'; hosts = {\"pro\", 'air', n = 2}, "
-            "timeout = 1.5, n = -3, e = 1e3, h = 0x1F, off = false, x = nil, ")
-        self.assertEqual(found, ["key = 'alt+cmd+o'", "hosts = {\"pro\", 'air', n = 2}",
-                                 "timeout = 1.5", "n = -3", "e = 1e3", "h = 0x1F",
-                                 "off = false", "x = nil"])
-        self.assertEqual(said, [])
-
-    def test_setup_options_drop_and_name_what_they_cant_keep(self):
-        found, said = self.options(
-            "a = 1.2.3, key = 'k', b = ., c = os.getenv(\"X\"), d = {f()}, 5, "
-            "e == 1, hosts = { 'x' }")
-        self.assertEqual(found, ["key = 'k'", "hosts = { 'x' }"])
-        self.assertEqual(len(said), 6, said)
-        for piece in ("a = 1.2.3", "b = .", 'c = os.getenv(\"X\")', "d = {f()}", "'5'",
-                      "e == 1"):
-            self.assertTrue(any(piece.strip("'") in w for w in said), (piece, said))
-
-    def test_setup_options_unbalanced(self):
-        found, said = self.options("key = 'open, hosts = {1")
-        self.assertEqual(found, [])
-        self.assertIn("unbalanced", said[0])
 
     def test_setup_options_warn_on_stderr_by_default(self):
         err = io.StringIO()
@@ -4629,9 +4427,6 @@ class InstallRexTest(unittest.TestCase):
                       seen)
         for path in seen:
             self.assertFalse(path.lower().endswith("rex.app/contents/macos/rex"), path)
-
-    def test_lua_quote(self):
-        self.assertEqual(rc.lua_quote('a "b" \\c\nd'), '"a \\"b\\" \\\\c\\nd"')
 
 
 class VersionTest(unittest.TestCase):

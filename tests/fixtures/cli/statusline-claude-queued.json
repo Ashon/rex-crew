@@ -1,0 +1,100 @@
+{
+ "about": "The leader's crew line counts queued work: members' pending messages and the files waiting in the outbox (from ClaudeLinesTest's leader case, ' 1 queued').",
+ "crew": {
+  "name": "demo",
+  "crew": [
+   "dev:claude",
+   "rev:codex"
+  ],
+  "in_repo": true
+ },
+ "tab": {
+  "leader": "idle",
+  "dev": "working",
+  "rev": "idle"
+ },
+ "files": {
+  "{root}/.rex-crew/outbox/demo/20260102T030000-dev.json": {
+   "from": "dev",
+   "to": "leader",
+   "text": "done",
+   "at": "2026-01-02T03:00:00Z"
+  }
+ },
+ "cases": [
+  {
+   "name": "leader with one queued",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "leader"
+   ],
+   "stdin_json": {
+    "model": {
+     "display_name": "Opus 5.5"
+    },
+    "effort": {
+     "level": "high"
+    },
+    "context_window": {
+     "used_percentage": 36.4
+    },
+    "cwd": "{root}"
+   },
+   "code": 0,
+   "out": "\u001b[1m◆ demo\u001b[0m · leader\u001b[2m · repo crew\u001b[0m\u001b[2m │ \u001b[0mdev \u001b[33m● working\u001b[0m  rev \u001b[2m○\u001b[0m\u001b[2m │ \u001b[0m\u001b[33m1 queued\u001b[0m\nOpus 5.5\u001b[2m · \u001b[0meffort high\u001b[2m · \u001b[0m\u001b[32mctx 36%\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "leader with one queued at 50",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "leader"
+   ],
+   "env": {
+    "COLUMNS": "50"
+   },
+   "stdin_json": {
+    "model": {
+     "display_name": "Opus 5.5"
+    },
+    "effort": {
+     "level": "high"
+    },
+    "context_window": {
+     "used_percentage": 36.4
+    },
+    "cwd": "{root}"
+   },
+   "code": 0,
+   "out": "\u001b[1m◆ demo\u001b[0m · leader\u001b[2m │ \u001b[0mdev \u001b[33m●\u001b[0m  rev \u001b[2m○\u001b[0m\u001b[2m │ \u001b[0m\u001b[33m1 queued\u001b[0m\nOpus 5.5\u001b[2m · \u001b[0meffort high\u001b[2m · \u001b[0m\u001b[32mctx 36%\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "a member's line doesn't count it",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "dev"
+   ],
+   "stdin_json": {
+    "model": {
+     "display_name": "Haiku 5.5"
+    },
+    "context_window": {
+     "used_percentage": 3
+    }
+   },
+   "code": 0,
+   "out": "\u001b[1m◇ demo\u001b[0m · dev\u001b[2m (crew)\u001b[0m\u001b[2m │ \u001b[0mleader \u001b[2m○\u001b[0m\nHaiku 5.5\u001b[2m · \u001b[0m\u001b[32mctx 3%\u001b[0m\n",
+   "err": ""
+  }
+ ]
+}

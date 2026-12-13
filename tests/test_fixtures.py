@@ -6,8 +6,11 @@ the case passes when NAME(*args) == want. A few files need an adapter (below).
 vt/*.vt are raw `format vt` screens, read as UTF-8 with nothing translated.
 """
 
+import datetime
 import json
 import os
+import shutil
+import tempfile
 import unittest
 from importlib.machinery import SourceFileLoader
 
@@ -37,10 +40,66 @@ def program_state(answer, session):
     return rex.program_state("B", session)
 
 
+def iso_time(text):
+    return datetime.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(
+        tzinfo=datetime.timezone.utc).timestamp()
+
+
+def find_codex_session_case(case, now):
+    """Write the case's rollout files under a temporary CODEX_HOME and ask
+    find_codex_session, with the clock at `now`."""
+    base = tempfile.mkdtemp(prefix="rex-crew-codex-")
+    saved = os.environ.get("CODEX_HOME"), rc.TEST_CLOCK
+    try:
+        places = {"{work}": os.path.join(base, "work"), "{other}": os.path.join(base, "other"),
+                  "{link}": os.path.join(base, "link")}
+        os.makedirs(places["{work}"])
+        os.makedirs(places["{other}"])
+        os.symlink(places["{work}"], places["{link}"])
+
+        def fill(text):
+            for k, v in places.items():
+                text = text.replace(k, v)
+            return text
+
+        home = os.path.join(base, "codex")
+        os.makedirs(home)
+        for f in case["files"]:
+            path = os.path.join(home, f["path"])
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as out:
+                out.write(fill(f["text"]))
+            t = iso_time(f.get("mtime", now))
+            os.utime(path, (t, t))
+        clock = os.path.join(base, "clock.json")
+        with open(clock, "w") as out:
+            json.dump({"wall": iso_time(now), "mono": 0}, out)
+        os.environ["CODEX_HOME"] = home
+        rc.TEST_CLOCK = clock
+        return rc.find_codex_session(fill(case["cwd"]), case["since"], set(case["taken"]))
+    finally:
+        if saved[0] is None:
+            os.environ.pop("CODEX_HOME", None)
+        else:
+            os.environ["CODEX_HOME"] = saved[0]
+        rc.TEST_CLOCK = saved[1]
+        shutil.rmtree(base, True)
+
+
+def user_setup_options_case(text):
+    """{marker} in the text stands for LUA_MARKER; warnings are collected."""
+    warned = []
+    if text is not None:
+        text = text.replace("{marker}", rc.LUA_MARKER)
+    return {"found": rc.user_setup_options(text, warn=warned.append), "warned": warned}
+
+
 ADAPTERS = {
     "program_state": program_state,
+    "user_setup_options": user_setup_options_case,
     "prompt_input": None,  # its cases name a screen file: see test_prompt_input
     "cycle": None,         # a file of its own shape: see test_cycle
+    "find_codex_session": None,  # a tree of files per case: see test_find_codex_session
 }
 
 
@@ -96,6 +155,13 @@ class PureFixturesTest(unittest.TestCase):
                 tabs_for, direction, current = case["args"]
                 self.assertEqual(rc.cycle_target(which[tabs_for], direction, current),
                                  case["want"])
+
+    def test_find_codex_session(self):
+        fx = load("find_codex_session")
+        self.assertGreaterEqual(len(fx["cases"]), 7)
+        for case in fx["cases"]:
+            with self.subTest(case=case["name"]):
+                self.assertEqual(find_codex_session_case(case, fx["now"]), case["want"])
 
 
 if __name__ == "__main__":

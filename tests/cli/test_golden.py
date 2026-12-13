@@ -8,25 +8,29 @@ A file:
               "config": {extra crew.json keys}},
      "tab": {"leader": "idle", "dev": "working", ...},   # states; null: no tab
      "dirs": ["{root}/pkg/web"],                          # folders to make
+     "files": {"{root}/.rex-crew/outbox/demo/1.json": {...} | "text"},
      "cases": [{"name", "args": [...], "env": {...}, "stdin": "..." | null,
                 "stdin_json": {...}, "code": 0, "out": "...", "err": "..."}]}
 {root}, {state} and {config} stand for the test's paths. Before the cases
 run, `status` writes the snapshot the status line reads, under a virtual
 clock that starts at 2026-01-02T03:04:05Z and never moves by itself.
 
-To write the expected outputs from the build under test:
+To write the expected outputs from bin/rex-crew (and only from it):
     REX_CREW_TEST_WRITE_GOLDEN=1 python3 -m unittest cli.test_golden
+Such a run rewrites files and tests nothing: each test ends skipped, saying
+how many cases it rewrote.
 """
 
 import json
 import os
 import unittest
 
-from cli.harness import CliCase
+from cli.harness import DEFAULT_BIN, CliCase, target
 
 FIXTURES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                         "fixtures", "cli")
 WRITE = os.environ.get("REX_CREW_TEST_WRITE_GOLDEN") == "1"
+BIN = os.path.realpath(DEFAULT_BIN)
 
 
 class GoldenTest(CliCase):
@@ -60,6 +64,11 @@ class GoldenTest(CliCase):
             self.edit_crew(name, lambda c: c.update(self.fill(crew["config"])))
         for d in fx.get("dirs", []):
             os.makedirs(self.fill(d), exist_ok=True)
+        for path, content in (fx.get("files") or {}).items():
+            path = self.fill(path)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(content if isinstance(content, str) else json.dumps(self.fill(content)))
         self.virtual_clock()
         if fx.get("tab") is not None:
             blocks = self.crew_tab(name)
@@ -69,10 +78,13 @@ class GoldenTest(CliCase):
             self.ok("status", cwd=self.root)
 
     def run_file(self, path):
+        if WRITE and os.path.realpath(target()) != BIN:
+            self.fail("REX_CREW_TEST_WRITE_GOLDEN writes the goldens from bin/rex-crew only, "
+                      "not from %s" % target())
         with open(path, encoding="utf-8") as f:
             fx = json.load(f)
         self.set_up(fx)
-        changed = False
+        changed = 0
         for case in fx["cases"]:
             stdin = case.get("stdin")
             if "stdin_json" in case:
@@ -81,17 +93,19 @@ class GoldenTest(CliCase):
                              env=self.fill(case.get("env") or {}), cwd=self.root)
             got = {"code": r.code, "out": self.unfill(r.out), "err": self.unfill(r.err)}
             if WRITE:
-                for k, v in got.items():
-                    changed |= case.get(k) != v
-                    case[k] = v
+                changed += any(case.get(k) != v for k, v in got.items())
+                case.update(got)
                 continue
             with self.subTest(file=os.path.basename(path), case=case["name"]):
                 self.assertEqual(got, {k: case.get(k, "" if k != "code" else 0)
                                        for k in got})
-        if WRITE and changed:
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(fx, f, indent=1, ensure_ascii=False)
-                f.write("\n")
+        if WRITE:
+            if changed:
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(fx, f, indent=1, ensure_ascii=False)
+                    f.write("\n")
+            self.skipTest("rewrote %d of %d cases in %s" % (changed, len(fx["cases"]),
+                                                            os.path.basename(path)))
 
     def test_there_are_files(self):
         self.assertTrue([n for n in os.listdir(FIXTURES) if n.endswith(".json")])

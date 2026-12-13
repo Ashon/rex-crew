@@ -1,0 +1,54 @@
+{
+ "function": "rex_setup_call",
+ "about": "The require(\"rex_crew\").setup{...} call in init.lua's managed lines: python (when known), rex_bin, then the user's own options as Lua text.",
+ "cases": [
+  {
+   "name": "python and rex",
+   "args": [
+    "/usr/bin/python3",
+    "/opt/rex/bin/rex",
+    []
+   ],
+   "want": "require(\"rex_crew\").setup{ python = \"/usr/bin/python3\", rex_bin = \"/opt/rex/bin/rex\" }"
+  },
+  {
+   "name": "no python",
+   "args": [
+    null,
+    "/opt/rex/bin/rex",
+    []
+   ],
+   "want": "require(\"rex_crew\").setup{ rex_bin = \"/opt/rex/bin/rex\" }"
+  },
+  {
+   "name": "empty python",
+   "args": [
+    "",
+    "/opt/rex/bin/rex",
+    []
+   ],
+   "want": "require(\"rex_crew\").setup{ rex_bin = \"/opt/rex/bin/rex\" }"
+  },
+  {
+   "name": "user options kept after ours",
+   "args": [
+    "/p",
+    "/r",
+    [
+     "key = \"alt+cmd+o\"",
+     "hosts = false"
+    ]
+   ],
+   "want": "require(\"rex_crew\").setup{ python = \"/p\", rex_bin = \"/r\", key = \"alt+cmd+o\", hosts = false }"
+  },
+  {
+   "name": "quotes in paths",
+   "args": [
+    "/p \"q\"",
+    "/r\\x",
+    []
+   ],
+   "want": "require(\"rex_crew\").setup{ python = \"/p \\\"q\\\"\", rex_bin = \"/r\\\\x\" }"
+  }
+ ]
+}

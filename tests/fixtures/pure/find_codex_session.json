@@ -1,0 +1,268 @@
+{
+ "function": "find_codex_session",
+ "about": "The Codex session a pane started: the first rollout (by its session_meta timestamp) in CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl for since's day, today's UTC day and today's local day, whose cwd is the pane's (real paths compared), not taken, and written no more than 5 s before since. Files are written under CODEX_HOME; mtime defaults to now. {work} is the pane's folder, {link} a symlink to it, {other} another folder.",
+ "now": "2026-01-02T03:04:05Z",
+ "cases": [
+  {
+   "name": "finds the session",
+   "files": [
+    {
+     "path": "sessions/2026/01/02/rollout-a.jsonl",
+     "text": "{\"type\": \"session_meta\", \"payload\": {\"id\": \"A\", \"cwd\": \"{work}\", \"timestamp\": \"2026-01-02T03:00:00Z\"}}\n"
+    }
+   ],
+   "cwd": "{work}",
+   "since": "2026-01-02T03:03:05Z",
+   "taken": [],
+   "want": "A"
+  },
+  {
+   "name": "taken session skipped",
+   "files": [
+    {
+     "path": "sessions/2026/01/02/rollout-a.jsonl",
+     "text": "{\"type\": \"session_meta\", \"payload\": {\"id\": \"A\", \"cwd\": \"{work}\", \"timestamp\": \"2026-01-02T03:00:00Z\"}}\n"
+    }
+   ],
+   "cwd": "{work}",
+   "since": "2026-01-02T03:03:05Z",
+   "taken": [
+    "A"
+   ],
+   "want": null
+  },
+  {
+   "name": "taken one skipped, the next found",
+   "files": [
+    {
+     "path": "sessions/2026/01/02/rollout-a.jsonl",
+     "text": "{\"type\": \"session_meta\", \"payload\": {\"id\": \"A\", \"cwd\": \"{work}\", \"timestamp\": \"2026-01-02T03:00:00Z\"}}\n"
+    },
+    {
+     "path": "sessions/2026/01/02/rollout-b.jsonl",
+     "text": "{\"type\": \"session_meta\", \"payload\": {\"id\": \"B\", \"cwd\": \"{work}\", \"timestamp\": \"2026-01-02T03:01:00Z\"}}\n"
+    }
+   ],
+   "cwd": "{work}",
+   "since": "2026-01-02T03:03:05Z",
+   "taken": [
+    "A"
+   ],
+   "want": "B"
+  },
+  {
+   "name": "other cwd skipped",
+   "files": [
+    {
+     "path": "sessions/2026/01/02/rollout-a.jsonl",
+     "text": "{\"type\": \"session_meta\", \"payload\": {\"id\": \"A\", \"cwd\": \"{other}\", \"timestamp\": \"2026-01-02T03:00:00Z\"}}\n"
+    }
+   ],
+   "cwd": "{work}",
+   "since": "2026-01-02T03:03:05Z",
+   "taken": [],
+   "want": null
+  },
+  {
+   "name": "cwd through a symlink",
+   "files": [
+    {
+     "path": "sessions/2026/01/02/rollout-a.jsonl",
+     "text": "{\"type\": \"session_meta\", \"payload\": {\"id\": \"A\", \"cwd\": \"{link}\", \"timestamp\": \"2026-01-02T03:00:00Z\"}}\n"
+    }
+   ],
+   "cwd": "{work}",
+   "since": "2026-01-02T03:03:05Z",
+   "taken": [],
+   "want": "A"
+  },
+  {
+   "name": "bad since",
+   "files": [
+    {
+     "path": "sessions/2026/01/02/rollout-a.jsonl",
+     "text": "{\"type\": \"session_meta\", \"payload\": {\"id\": \"A\", \"cwd\": \"{work}\", \"timestamp\": \"2026-01-02T03:00:00Z\"}}\n"
+    }
+   ],
+   "cwd": "{work}",
+   "since": "not-a-date",
+   "taken": [],
+   "want": null
+  },
+  {
+   "name": "no since",
+   "files": [
+    {
+     "path": "sessions/2026/01/02/rollout-a.jsonl",
+     "text": "{\"type\": \"session_meta\", \"payload\": {\"id\": \"A\", \"cwd\": \"{work}\", \"timestamp\": \"2026-01-02T03:00:00Z\"}}\n"
+    }
+   ],
+   "cwd": "{work}",
+   "since": null,
+   "taken": [],
+   "want": null
+  },
+  {
+   "name": "earliest timestamp wins",
+   "files": [
+    {
+     "path": "sessions/2026/01/02/rollout-b.jsonl",
+     "text": "{\"type\": \"session_meta\", \"payload\": {\"id\": \"LATE\", \"cwd\": \"{work}\", \"timestamp\": \"2026-01-02T03:02:00Z\"}}\n"
+    },
+    {
+     "path": "sessions/2026/01/02/rollout-a.jsonl",
+     "text": "{\"type\": \"session_meta\", \"payload\": {\"id\": \"EARLY\", \"cwd\": \"{work}\", \"timestamp\": \"2025-01-01T00:00:01Z\"}}\n"
+    }
+   ],
+   "cwd": "{work}",
+   "since": "2026-01-02T03:03:05Z",
+   "taken": [],
+   "want": "EARLY"
+  },
+  {
+   "name": "not JSON",
+   "files": [
+    {
+     "path": "sessions/2026/01/02/rollout-a.jsonl",
+     "text": "not json\n"
+    }
+   ],
+   "cwd": "{work}",
+   "since": "2026-01-02T03:03:05Z",
+   "taken": [],
+   "want": null
+  },
+  {
+   "name": "empty file",
+   "files": [
+    {
+     "path": "sessions/2026/01/02/rollout-a.jsonl",
+     "text": ""
+    }
+   ],
+   "cwd": "{work}",
+   "since": "2026-01-02T03:03:05Z",
+   "taken": [],
+   "want": null
+  },
+  {
+   "name": "no sessions folder",
+   "files": [],
+   "cwd": "{work}",
+   "since": "2026-01-02T03:03:05Z",
+   "taken": [],
+   "want": null
+  },
+  {
+   "name": "session_id instead of id",
+   "files": [
+    {
+     "path": "sessions/2026/01/02/rollout-a.jsonl",
+     "text": "{\"type\": \"session_meta\", \"payload\": {\"session_id\": \"S\", \"cwd\": \"{work}\", \"timestamp\": \"2026-01-02T03:00:00Z\"}}\n"
+    }
+   ],
+   "cwd": "{work}",
+   "since": "2026-01-02T03:03:05Z",
+   "taken": [],
+   "want": "S"
+  },
+  {
+   "name": "not a session_meta line",
+   "files": [
+    {
+     "path": "sessions/2026/01/02/rollout-a.jsonl",
+     "text": "{\"type\": \"response_item\", \"payload\": {\"id\": \"A\", \"cwd\": \"{work}\", \"timestamp\": \"2026-01-02T03:00:00Z\"}}\n"
+    }
+   ],
+   "cwd": "{work}",
+   "since": "2026-01-02T03:03:05Z",
+   "taken": [],
+   "want": null
+  },
+  {
+   "name": "no id",
+   "files": [
+    {
+     "path": "sessions/2026/01/02/rollout-a.jsonl",
+     "text": "{\"type\": \"session_meta\", \"payload\": {\"id\": \"\", \"cwd\": \"{work}\", \"timestamp\": \"2026-01-02T03:00:00Z\"}}\n"
+    }
+   ],
+   "cwd": "{work}",
+   "since": "2026-01-02T03:03:05Z",
+   "taken": [],
+   "want": null
+  },
+  {
+   "name": "written well before since",
+   "files": [
+    {
+     "path": "sessions/2026/01/02/rollout-a.jsonl",
+     "text": "{\"type\": \"session_meta\", \"payload\": {\"id\": \"A\", \"cwd\": \"{work}\", \"timestamp\": \"2026-01-02T03:00:00Z\"}}\n",
+     "mtime": "2026-01-02T03:02:59Z"
+    }
+   ],
+   "cwd": "{work}",
+   "since": "2026-01-02T03:03:05Z",
+   "taken": [],
+   "want": null
+  },
+  {
+   "name": "written just before since (5 s grace)",
+   "files": [
+    {
+     "path": "sessions/2026/01/02/rollout-a.jsonl",
+     "text": "{\"type\": \"session_meta\", \"payload\": {\"id\": \"A\", \"cwd\": \"{work}\", \"timestamp\": \"2026-01-02T03:00:00Z\"}}\n",
+     "mtime": "2026-01-02T03:03:01Z"
+    }
+   ],
+   "cwd": "{work}",
+   "since": "2026-01-02T03:03:05Z",
+   "taken": [],
+   "want": "A"
+  },
+  {
+   "name": "since's own day folder",
+   "files": [
+    {
+     "path": "sessions/2026/01/01/rollout-a.jsonl",
+     "text": "{\"type\": \"session_meta\", \"payload\": {\"id\": \"A\", \"cwd\": \"{work}\", \"timestamp\": \"2026-01-02T03:00:00Z\"}}\n",
+     "mtime": "2026-01-01T23:59:30Z"
+    }
+   ],
+   "cwd": "{work}",
+   "since": "2026-01-01T23:59:00Z",
+   "taken": [],
+   "want": "A"
+  },
+  {
+   "name": "another day's folder isn't read",
+   "files": [
+    {
+     "path": "sessions/2025/12/30/rollout-a.jsonl",
+     "text": "{\"type\": \"session_meta\", \"payload\": {\"id\": \"A\", \"cwd\": \"{work}\", \"timestamp\": \"2026-01-02T03:00:00Z\"}}\n"
+    }
+   ],
+   "cwd": "{work}",
+   "since": "2026-01-02T03:03:05Z",
+   "taken": [],
+   "want": null
+  },
+  {
+   "name": "only rollout-*.jsonl",
+   "files": [
+    {
+     "path": "sessions/2026/01/02/session-a.jsonl",
+     "text": "{\"type\": \"session_meta\", \"payload\": {\"id\": \"A\", \"cwd\": \"{work}\", \"timestamp\": \"2026-01-02T03:00:00Z\"}}\n"
+    },
+    {
+     "path": "sessions/2026/01/02/rollout-a.json",
+     "text": "{\"type\": \"session_meta\", \"payload\": {\"id\": \"B\", \"cwd\": \"{work}\", \"timestamp\": \"2026-01-02T03:00:00Z\"}}\n"
+    }
+   ],
+   "cwd": "{work}",
+   "since": "2026-01-02T03:03:05Z",
+   "taken": [],
+   "want": null
+  }
+ ]
+}

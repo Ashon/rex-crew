@@ -225,5 +225,67 @@ class RelayFollowsMoveTest(FakeTabCase):
         self.assertIsNone(relay.poll(), self.background_output(relay))
 
 
+class ProjectStatuslineTest(FakeTabCase):
+    """The crew status line `up` puts in .claude/settings.local.json when a
+    member runs Claude Code, and `statusline --remove`."""
+
+    def settings(self):
+        return os.path.join(self.root, ".claude", "settings.local.json")
+
+    def setUp(self):
+        FakeTabCase.setUp(self)
+        self.root = self.init_crew()
+
+    def note(self, r):
+        found = [l for l in r.lines() if ".claude/settings.local.json" in l]
+        return found[0] if found else None
+
+    def remove(self):
+        return self.ok("statusline", "--remove", cwd=self.root).out
+
+    def test_added_beside_other_settings_then_removed(self):
+        self.write_json(self.settings(), {"permissions": {"allow": ["Bash(ls)"]}})
+        self.assertEqual(self.note(self.up()),
+                         "  crew status line: added to .claude/settings.local.json")
+        line = self.read_json(self.settings())["statusLine"]
+        self.assertEqual(line["type"], "command")
+        self.assertIn("statusline --claude", line["command"])
+        self.assertEqual(self.read_json(self.settings())["permissions"], {"allow": ["Bash(ls)"]})
+        self.assertIsNone(self.note(self.up()))  # already there
+        self.assertEqual(self.remove(), "removed the crew status line from %s\n" % self.settings())
+        self.assertEqual(self.read_json(self.settings()), {"permissions": {"allow": ["Bash(ls)"]}})
+        self.assertEqual(self.remove(), "no crew status line to remove\n")
+
+    def test_remove_deletes_a_file_it_alone_made(self):
+        self.up()
+        self.remove()
+        self.assertFalse(os.path.exists(self.settings()))
+        self.assertTrue(os.path.isdir(os.path.dirname(self.settings())))
+
+    def test_a_foreign_status_line_is_kept(self):
+        self.write_json(self.settings(), {"statusLine": {"type": "command", "command": "theirs.sh"}})
+        self.assertIn("kept", self.note(self.up()))
+        self.assertEqual(self.read_json(self.settings())["statusLine"]["command"], "theirs.sh")
+        self.assertEqual(self.remove(), "no crew status line to remove\n")
+        self.assertEqual(self.read_json(self.settings())["statusLine"]["command"], "theirs.sh")
+
+    def test_invalid_settings_are_left_alone(self):
+        os.makedirs(os.path.dirname(self.settings()))
+        with open(self.settings(), "w") as f:
+            f.write("{oops")
+        self.assertIn("isn't valid JSON", self.note(self.up()))
+        with open(self.settings()) as f:
+            self.assertEqual(f.read(), "{oops")
+
+    def test_no_claude_member_no_status_line(self):
+        def codex_only(cfg):
+            cfg["leader"]["agent"] = "codex"
+            for m in cfg["crew"]:
+                m["agent"] = "codex"
+        self.edit_crew("demo", codex_only)
+        self.assertIsNone(self.note(self.up()))
+        self.assertFalse(os.path.exists(self.settings()))
+
+
 if __name__ == "__main__":
     unittest.main()

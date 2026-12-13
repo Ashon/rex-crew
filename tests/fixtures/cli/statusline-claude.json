@@ -15,7 +15,8 @@
  },
  "dirs": [
   "{root}/pkg/web",
-  "{root}/문서/설계"
+  "{root}/문서/설계",
+  "{root}/ｆｕｌｌ/ｗｉｄｔｈ"
  ],
  "cases": [
   {
@@ -359,6 +360,66 @@
    "err": ""
   },
   {
+   "name": "wide folder at 48 (44 columns: fits)",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "leader"
+   ],
+   "env": {
+    "COLUMNS": "48"
+   },
+   "stdin_json": {
+    "model": {
+     "display_name": "Opus 5.5"
+    },
+    "effort": {
+     "level": "high"
+    },
+    "workspace": {
+     "current_dir": "{root}/문서/설계"
+    },
+    "context_window": {
+     "used_percentage": 36.4
+    }
+   },
+   "code": 0,
+   "out": "\u001b[1m◆ demo\u001b[0m · leader\u001b[2m │ \u001b[0mdev \u001b[33m● working\u001b[0m  rev \u001b[2m○\u001b[0m\nOpus 5.5\u001b[2m · \u001b[0meffort high\u001b[2m · \u001b[0m\u001b[32mctx 36%\u001b[0m\u001b[2m · \u001b[0m\u001b[36m문서/설계\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "wide folder at 47 (44 columns: dropped)",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "leader"
+   ],
+   "env": {
+    "COLUMNS": "47"
+   },
+   "stdin_json": {
+    "model": {
+     "display_name": "Opus 5.5"
+    },
+    "effort": {
+     "level": "high"
+    },
+    "workspace": {
+     "current_dir": "{root}/문서/설계"
+    },
+    "context_window": {
+     "used_percentage": 36.4
+    }
+   },
+   "code": 0,
+   "out": "\u001b[1m◆ demo\u001b[0m · leader\u001b[2m │ \u001b[0mdev \u001b[33m● working\u001b[0m  rev \u001b[2m○\u001b[0m\nOpus 5.5\u001b[2m · \u001b[0meffort high\u001b[2m · \u001b[0m\u001b[32mctx 36%\u001b[0m\n",
+   "err": ""
+  },
+  {
    "name": "wide characters at 30",
    "args": [
     "-p",
@@ -386,6 +447,180 @@
    },
    "code": 0,
    "out": "\u001b[1m◆ demo\u001b[0m\u001b[2m │ \u001b[0mdev \u001b[33m●\u001b[0m rev \u001b[2m○\u001b[0m\nOpus 5.5\u001b[2m · \u001b[0mhigh\u001b[2m · \u001b[0m\u001b[32mctx 36%\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "full-width Latin at 80",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "leader"
+   ],
+   "env": {
+    "COLUMNS": "80"
+   },
+   "stdin_json": {
+    "model": {
+     "display_name": "Opus 5.5"
+    },
+    "effort": {
+     "level": "high"
+    },
+    "workspace": {
+     "current_dir": "{root}/ｆｕｌｌ/ｗｉｄｔｈ"
+    },
+    "context_window": {
+     "used_percentage": 36.4
+    }
+   },
+   "code": 0,
+   "out": "\u001b[1m◆ demo\u001b[0m · leader\u001b[2m · repo crew\u001b[0m\u001b[2m │ \u001b[0mdev \u001b[33m● working\u001b[0m  rev \u001b[2m○\u001b[0m\nOpus 5.5\u001b[2m · \u001b[0meffort high\u001b[2m · \u001b[0m\u001b[32mctx 36%\u001b[0m\u001b[2m · \u001b[0m\u001b[36mｆｕｌｌ/ｗｉｄｔｈ\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "full-width folder at 58 (54 columns: fits)",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "leader"
+   ],
+   "env": {
+    "COLUMNS": "58"
+   },
+   "stdin_json": {
+    "model": {
+     "display_name": "Opus 5.5"
+    },
+    "effort": {
+     "level": "high"
+    },
+    "workspace": {
+     "current_dir": "{root}/ｆｕｌｌ/ｗｉｄｔｈ"
+    },
+    "context_window": {
+     "used_percentage": 36.4
+    }
+   },
+   "code": 0,
+   "out": "\u001b[1m◆ demo\u001b[0m · leader\u001b[2m · repo crew\u001b[0m\u001b[2m │ \u001b[0mdev \u001b[33m● working\u001b[0m  rev \u001b[2m○\u001b[0m\nOpus 5.5\u001b[2m · \u001b[0meffort high\u001b[2m · \u001b[0m\u001b[32mctx 36%\u001b[0m\u001b[2m · \u001b[0m\u001b[36mｆｕｌｌ/ｗｉｄｔｈ\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "full-width folder at 57 (54 columns: dropped)",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "leader"
+   ],
+   "env": {
+    "COLUMNS": "57"
+   },
+   "stdin_json": {
+    "model": {
+     "display_name": "Opus 5.5"
+    },
+    "effort": {
+     "level": "high"
+    },
+    "workspace": {
+     "current_dir": "{root}/ｆｕｌｌ/ｗｉｄｔｈ"
+    },
+    "context_window": {
+     "used_percentage": 36.4
+    }
+   },
+   "code": 0,
+   "out": "\u001b[1m◆ demo\u001b[0m · leader\u001b[2m · repo crew\u001b[0m\u001b[2m │ \u001b[0mdev \u001b[33m● working\u001b[0m  rev \u001b[2m○\u001b[0m\nOpus 5.5\u001b[2m · \u001b[0meffort high\u001b[2m · \u001b[0m\u001b[32mctx 36%\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "crew line cut at 17",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "leader"
+   ],
+   "env": {
+    "COLUMNS": "17"
+   },
+   "stdin_json": {
+    "model": {
+     "display_name": "Opus 5.5"
+    },
+    "effort": {
+     "level": "high"
+    },
+    "context_window": {
+     "used_percentage": 36.4
+    },
+    "cwd": "{root}"
+   },
+   "code": 0,
+   "out": "◆ demo · lea…\n\u001b[32mctx 36%\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "crew line cut at 16",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "leader"
+   ],
+   "env": {
+    "COLUMNS": "16"
+   },
+   "stdin_json": {
+    "model": {
+     "display_name": "Opus 5.5"
+    },
+    "effort": {
+     "level": "high"
+    },
+    "context_window": {
+     "used_percentage": 36.4
+    },
+    "cwd": "{root}"
+   },
+   "code": 0,
+   "out": "◆ demo · le…\n\u001b[32mctx 36%\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "everything cut at the 10-column floor",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "leader"
+   ],
+   "env": {
+    "COLUMNS": "8"
+   },
+   "stdin_json": {
+    "model": {
+     "display_name": "Opus 5.5"
+    },
+    "effort": {
+     "level": "high"
+    },
+    "context_window": {
+     "used_percentage": 36.4
+    },
+    "cwd": "{root}"
+   },
+   "code": 0,
+   "out": "◆ demo · …\n\u001b[32mctx 36%\u001b[0m\n",
    "err": ""
   },
   {

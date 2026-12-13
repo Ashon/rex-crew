@@ -1,0 +1,77 @@
+{
+ "function": "rex_loader_lines",
+ "about": "The managed init.lua lines that load rex_crew.lua from lua_dir, each ending with the marker.",
+ "cases": [
+  {
+   "name": "in place",
+   "args": [
+    "/Users/me/rex-crew/rex",
+    "/usr/bin/python3",
+    "/opt/rex/bin/rex",
+    []
+   ],
+   "want": [
+    "do -- rex-crew: managed line",
+    "  local path = package.path -- rex-crew: managed line",
+    "  package.path = \"/Users/me/rex-crew/rex/?.lua;\" .. path -- rex-crew: managed line",
+    "  local ok, err = pcall(function() require(\"rex_crew\").setup{ python = \"/usr/bin/python3\", rex_bin = \"/opt/rex/bin/rex\" } end) -- rex-crew: managed line",
+    "  package.path = path -- rex-crew: managed line",
+    "  if not ok and not package.loaded[\"rex_crew.setup\"] then -- rex-crew: managed line",
+    "    rex.action{ name = \"crew_open\", title = \"Crew: Open Project…\", category = \"Crew\", -- rex-crew: managed line",
+    "      args = { project = \"string?\" }, run = function() -- rex-crew: managed line",
+    "        error(\"rex-crew did not load (\" .. tostring(err):match(\"^[^\\n]*\") .. \"); run install.sh --rex in your rex-crew checkout\", 0) -- rex-crew: managed line",
+    "      end } -- rex-crew: managed line",
+    "  end -- rex-crew: managed line",
+    "end -- rex-crew: managed line"
+   ]
+  },
+  {
+   "name": "with user options and no python",
+   "args": [
+    "/share/rex-crew/rex",
+    null,
+    "/opt/rex/bin/rex",
+    [
+     "key = \"k\""
+    ]
+   ],
+   "want": [
+    "do -- rex-crew: managed line",
+    "  local path = package.path -- rex-crew: managed line",
+    "  package.path = \"/share/rex-crew/rex/?.lua;\" .. path -- rex-crew: managed line",
+    "  local ok, err = pcall(function() require(\"rex_crew\").setup{ rex_bin = \"/opt/rex/bin/rex\", key = \"k\" } end) -- rex-crew: managed line",
+    "  package.path = path -- rex-crew: managed line",
+    "  if not ok and not package.loaded[\"rex_crew.setup\"] then -- rex-crew: managed line",
+    "    rex.action{ name = \"crew_open\", title = \"Crew: Open Project…\", category = \"Crew\", -- rex-crew: managed line",
+    "      args = { project = \"string?\" }, run = function() -- rex-crew: managed line",
+    "        error(\"rex-crew did not load (\" .. tostring(err):match(\"^[^\\n]*\") .. \"); run install.sh --rex in your rex-crew checkout\", 0) -- rex-crew: managed line",
+    "      end } -- rex-crew: managed line",
+    "  end -- rex-crew: managed line",
+    "end -- rex-crew: managed line"
+   ]
+  },
+  {
+   "name": "a quote in the folder",
+   "args": [
+    "/w/a \"b\"/rex",
+    "/p",
+    "/r",
+    []
+   ],
+   "want": [
+    "do -- rex-crew: managed line",
+    "  local path = package.path -- rex-crew: managed line",
+    "  package.path = \"/w/a \\\"b\\\"/rex/?.lua;\" .. path -- rex-crew: managed line",
+    "  local ok, err = pcall(function() require(\"rex_crew\").setup{ python = \"/p\", rex_bin = \"/r\" } end) -- rex-crew: managed line",
+    "  package.path = path -- rex-crew: managed line",
+    "  if not ok and not package.loaded[\"rex_crew.setup\"] then -- rex-crew: managed line",
+    "    rex.action{ name = \"crew_open\", title = \"Crew: Open Project…\", category = \"Crew\", -- rex-crew: managed line",
+    "      args = { project = \"string?\" }, run = function() -- rex-crew: managed line",
+    "        error(\"rex-crew did not load (\" .. tostring(err):match(\"^[^\\n]*\") .. \"); run install.sh --rex in your rex-crew checkout\", 0) -- rex-crew: managed line",
+    "      end } -- rex-crew: managed line",
+    "  end -- rex-crew: managed line",
+    "end -- rex-crew: managed line"
+   ]
+  }
+ ]
+}

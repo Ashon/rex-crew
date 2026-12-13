@@ -1,0 +1,97 @@
+{
+ "function": "text_width",
+ "about": "Terminal columns: East Asian Wide (W) and Fullwidth (F) characters take two, everything else one: ambiguous ones, and combining marks too (e + U+0301 is two columns).",
+ "cases": [
+  {
+   "name": "ascii",
+   "args": [
+    "ab"
+   ],
+   "want": 2
+  },
+  {
+   "name": "empty",
+   "args": [
+    ""
+   ],
+   "want": 0
+  },
+  {
+   "name": "hangul",
+   "args": [
+    "프로젝트"
+   ],
+   "want": 8
+  },
+  {
+   "name": "fullwidth Latin",
+   "args": [
+    "ｆｕｌｌ"
+   ],
+   "want": 8
+  },
+  {
+   "name": "narrow or ambiguous symbols",
+   "args": [
+    "◆ ● ✓"
+   ],
+   "want": 5
+  },
+  {
+   "name": "halfwidth katakana",
+   "args": [
+    "ｶﾀｶﾅ"
+   ],
+   "want": 4
+  },
+  {
+   "name": "CJK ideographs",
+   "args": [
+    "漢字"
+   ],
+   "want": 4
+  },
+  {
+   "name": "hiragana",
+   "args": [
+    "ひらがな"
+   ],
+   "want": 8
+  },
+  {
+   "name": "ellipsis and box line",
+   "args": [
+    "…│"
+   ],
+   "want": 2
+  },
+  {
+   "name": "emoji",
+   "args": [
+    "🙂"
+   ],
+   "want": 2
+  },
+  {
+   "name": "precomposed accent",
+   "args": [
+    "é"
+   ],
+   "want": 1
+  },
+  {
+   "name": "combining accent counts its own column",
+   "args": [
+    "é"
+   ],
+   "want": 2
+  },
+  {
+   "name": "mixed",
+   "args": [
+    "a가ｂ◆"
+   ],
+   "want": 6
+  }
+ ]
+}

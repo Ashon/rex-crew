@@ -1,0 +1,94 @@
+{
+ "function": "cut_to_width",
+ "about": "Text cut to at most `limit` columns, ending in … (one column) when cut; a wide character that would cross the limit is left out whole.",
+ "cases": [
+  {
+   "name": "hangul, odd limit",
+   "args": [
+    "가나다라마바",
+    7
+   ],
+   "want": "가나다…"
+  },
+  {
+   "name": "hangul, even limit",
+   "args": [
+    "가나다라마바",
+    8
+   ],
+   "want": "가나다…"
+  },
+  {
+   "name": "fits exactly",
+   "args": [
+    "가나다",
+    6
+   ],
+   "want": "가나다"
+  },
+  {
+   "name": "ascii",
+   "args": [
+    "abcdefghij",
+    5
+   ],
+   "want": "abcd…"
+  },
+  {
+   "name": "fits",
+   "args": [
+    "abc",
+    3
+   ],
+   "want": "abc"
+  },
+  {
+   "name": "limit 1",
+   "args": [
+    "abc",
+    1
+   ],
+   "want": "…"
+  },
+  {
+   "name": "limit 1, wide",
+   "args": [
+    "가나",
+    1
+   ],
+   "want": "…"
+  },
+  {
+   "name": "limit 2, wide",
+   "args": [
+    "가나",
+    2
+   ],
+   "want": "…"
+  },
+  {
+   "name": "fullwidth Latin",
+   "args": [
+    "ｆｕｌｌ ｗｉｄｔｈ",
+    9
+   ],
+   "want": "ｆｕｌｌ…"
+  },
+  {
+   "name": "mixed",
+   "args": [
+    "a가b나c다",
+    6
+   ],
+   "want": "a가b…"
+  },
+  {
+   "name": "empty",
+   "args": [
+    "",
+    3
+   ],
+   "want": ""
+  }
+ ]
+}
