@@ -4914,13 +4914,13 @@ class OverviewTest(TempHomeCase):
         rows = rc.overview_rows()
         self.assertEqual([r["name"] for r in rows], ["mail", "stuck", "busy", "calm", "shut"])
         self.assertEqual([r["group"] for r in rows],
-                         ["attention", "attention", "working", "idle", "not open"])
+                         ["attention", "attention", "working", "idle", "closed"])
         text = {r["name"]: r["text"] for r in rows}
         self.assertEqual(text["stuck"], "1 working \u00b7 1 blocked")
         self.assertEqual(text["busy"], "1 working \u00b7 1 idle")
         self.assertEqual(text["calm"], "2 idle")
         self.assertEqual(text["mail"], "1 done \u00b7 1 idle \u00b7 \u2709 2")
-        self.assertEqual(text["shut"], "not open")
+        self.assertEqual(text["shut"], "closed")
         self.assertTrue(all(r["host"] is None and r["host_name"] == "local" for r in rows))
         self.assertEqual(rows[0]["crew"], ["a", "b"])
 
@@ -4932,13 +4932,13 @@ class OverviewTest(TempHomeCase):
         self.assertEqual([(r["name"], r["group"]) for r in rows][:3],
                          [("mail", "attention"), ("shut", "attention"), ("stuck", "attention")])
         shut = [r for r in rows if r["name"] == "shut"][0]
-        self.assertEqual(shut["text"], "not open \u00b7 \u2709 1")
+        self.assertEqual(shut["text"], "closed \u00b7 \u2709 1")
         # Without mail a closed tab stays last.
         rows = rc.overview_rows()
         self.assertEqual(rows[-1]["name"], "shut")
         # A remote row says the same.
         row = rc.overview_finish({"name": "p", "tab": False, "mail": 3, "counts": {}})
-        self.assertEqual((row["group"], row["text"]), ("attention", "not open \u00b7 \u2709 3"))
+        self.assertEqual((row["group"], row["text"]), ("attention", "closed \u00b7 \u2709 3"))
 
     def test_a_blocked_leader_needs_attention(self):
         project = self.projects["calm"]
@@ -5038,7 +5038,7 @@ class OverviewTest(TempHomeCase):
             rows = rc.overview_rows("rex", ["old.ts.net"])
         self.assertEqual(calls, [("crew_overview", None), ("crew_projects", {"tabs": True})])
         far = [(r["name"], r["group"], r["text"]) for r in rows if r["host"]]
-        self.assertEqual(far, [("up", "open", "open"), ("down", "not open", "not open")])
+        self.assertEqual(far, [("up", "open", "open"), ("down", "closed", "closed")])
         names = [r["name"] for r in rows]
         self.assertLess(names.index("calm"), names.index("up"))  # after the idle crews
         self.assertLess(names.index("up"), names.index("shut"))

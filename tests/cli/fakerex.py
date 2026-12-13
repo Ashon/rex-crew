@@ -23,12 +23,14 @@ The world (REX_CREW_TEST_REX_WORLD) is plain JSON, shaped like what Rex holds:
     answers   {"whoami" | "hosts" | "client ls" | "actions" | "config check" |
                "config reload" | "do ACTION": a JSON value, or {"code", "out", "err"}}
     remotes   {host: a world}           what `rex -S HOST ...` reaches
-    focused, selected, closed, remote_do, next_pid: what the writes left behind
+    focused, selected, closed, closed_windows, remote_do, next_pid: what the
+                                        writes left behind
 
 Reads: session.list, session.list_blocks, block call process / format /
 program_status / program_resume_records, capture, and the answers above.
 Writes: session.create, new_window and new_split (panes from the layout's
 leaves, in order), set_block_label, set_window_label, focus_window,
+close_window (the window and its blocks go; its id is added to "closed_windows"),
 block.event (paste), send, send-key, block close, -C CLIENT do session.select
 and -S HOST do ACTION. Enter at a shell runs the typed line: its first word
 becomes the pane's program with a new pid (its ps line is the whole line),
@@ -240,6 +242,15 @@ if args[:2] == ["api", "call"]:
         if payload.get("window_id") not in windows:
             done(code=1, err="error: window not found: %s" % payload.get("window_id"))
         windows[payload["window_id"]]["label"] = payload.get("label")
+        done({})
+    if method == "session.close_window":
+        wid = payload.get("window_id")
+        if wid not in windows:
+            done(code=1, err="error: window not found: %s" % wid)
+        del windows[wid]
+        for b in [b for b, info in blocks.items() if info.get("window_id") == wid]:
+            del blocks[b]
+        world.setdefault("closed_windows", []).append(wid)
         done({})
     if method == "session.focus_window":
         if payload.get("window_id") not in windows:

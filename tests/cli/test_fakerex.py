@@ -65,6 +65,20 @@ class FakeRexTest(CliCase):
         sid = rex.sessions[1]["session_id"]
         self.assertEqual(self.rex("block", "call", "-s", sid, "-b", b, "process")[0], 1)
 
+    def test_close_window(self):
+        rex = self.fake_rex()
+        sid = rex.session()
+        wid, other = rex.window(sid, "demo"), rex.window(sid, "web")
+        a, b = rex.block(wid, "leader"), rex.block(wid, "dev")
+        keep = rex.block(other, "x")
+        payload = json.dumps({"session_id": sid, "window_id": wid})
+        self.assertEqual(self.rex("api", "call", "-s", sid, "session.close_window", payload)[0], 0)
+        rex.load()
+        self.assertEqual((list(rex.windows), list(rex.blocks)), ([other], [keep]))
+        self.assertEqual(rex.get("closed_windows"), [wid])
+        code, _, err = self.rex("api", "call", "-s", sid, "session.close_window", payload)
+        self.assertEqual((code, err), (1, "error: window not found: %s\n" % wid))
+
     def test_fake_pids_are_never_real(self):
         self.init_crew()
         b = self.crew_tab()

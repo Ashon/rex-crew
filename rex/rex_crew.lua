@@ -9,6 +9,8 @@
 --     here or on another host, without opening or repairing anything
 --   * "Crew: Update rex-crew" (`rex -S HOST do crew_update`), which
 --     `rex-crew update --host` calls to update another host
+--   * "Crew: Close Quiet Projects" (`rex -S HOST do crew_close`), which
+--     `rex-crew close --idle --all-hosts` calls on other hosts
 --   * the "Crew: List Projects" action (`rex -S HOST do crew_projects`), which
 --     other machines call to list this host's projects
 --   * resume rules so OpenCode and Codex crew members come back after Rex restarts
@@ -402,6 +404,24 @@ local function define_actions(crew, cfg)
       end
       -- Kept as JSON text, like crew_projects.
       return { result = crew(argv, 220, true) }
+    end,
+  }
+
+  -- `rex-crew close --idle --all-hosts` runs this on each other host: it
+  -- closes that host's quiet project tabs (no pane runs it, so none is its own).
+  rex.action{
+    name = "crew_close",
+    title = "Crew: Close Quiet Projects",
+    description = "Close this host's quiet rex-crew project tabs; `rex-crew open` brings each "
+      .. "back with its sessions resumed (used by `rex-crew close --idle --all-hosts`)",
+    category = "Crew",
+    keywords = "rex-crew crew close park idle quiet tabs host",
+    args = { dry_run = "boolean?" },
+    run = function(ctx, args)
+      local argv = { "close", "--idle", "--json" }
+      if args and args.dry_run then argv[#argv + 1] = "--dry-run" end
+      -- Kept as JSON text, like crew_update; under the caller's 60 s.
+      return { result = crew(argv, 50, true) }
     end,
   }
 

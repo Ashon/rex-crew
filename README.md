@@ -270,13 +270,15 @@ To get a project's tab in shape, or rebuild it if it is gone:
 - a terminal: `rex-crew open myapp` (`rex-crew projects` lists them).
 
 The picker lists every crew project, this machine's and other hosts', with
-how each is doing: `2 working · 1 blocked`, `not open`, the leader's unread
-mail as `✉ N`. Projects that need you (a blocked or failed member or leader,
-or unread mail) come first, then working, idle and not open ones. The filter
+how each is doing: `2 working · 1 blocked`, `closed` (no tab: closed with
+`rex-crew close`, after a Rex restart, or never opened; picking it opens it),
+the leader's unread mail as `✉ N`. Projects that need you (a blocked or failed
+member or leader, or unread mail) come first, then working, idle and closed
+ones. The filter
 matches the project, the host or a member's name. A host that doesn't answer
 within 1.5 seconds shows its last answer, marked `(stale)`, or one row saying
 it isn't answering. A host with an older rex-crew shows its projects without
-their state (`open` or `not open`). From a terminal:
+their state (`open` or `closed`). From a terminal:
 
 ```sh
 rex-crew overview                 # this machine's crews and their state
@@ -285,6 +287,32 @@ rex-crew overview --all-hosts     # and every host in `rex hosts` (--budget SECO
 
 Panes that are missing are created, agents that aren't running are started
 again with their previous session, and the tab is brought to the front.
+
+### Closing a quiet project
+
+A project you aren't using can give its tab back and come back later as it
+was. `rex-crew close` closes the project's whole tab (the leader and the crew
+panes) and stops its relay. Each agent's session id stays recorded, so
+`rex-crew open PROJECT`, or picking it in the crew picker, brings everything
+back with the sessions resumed, as after a Rex restart.
+
+It closes only a quiet project: every member idle, done, stopped or a plain
+shell, the leader idle, no unread mail, no message waiting for delivery, no
+pending re-crew step, and every agent's session id known. Otherwise it says
+what is busy, one line each, and closes nothing; `--force` closes anyway.
+
+```sh
+rex-crew close                    # this pane's project
+rex-crew close myapp              # another one (--force, --dry-run, --json)
+rex-crew close --idle             # every quiet project tab on this machine
+rex-crew close --idle --all-hosts # and on every host in `rex hosts`
+```
+
+`--idle` prints what it closed and what it skipped, and why. It skips the
+project of the pane it runs in unless you name it (`rex-crew close --idle
+myapp ...` closes only the projects named). A host whose rex-crew has no
+`close` yet is skipped with a note. When the leader closes its own project,
+everything else happens first and its own tab closes last.
 
 ### Projects on other hosts
 
@@ -399,6 +427,7 @@ The commands:
 | `rex-crew log` | Messages so far; `--pending` for ones not delivered yet |
 | `rex-crew restart NAME` | Restarts a member's agent (`--fresh` for a new session) |
 | `rex-crew down` | Closes the crew panes (or just `NAME …`); the leader and the relay keep running |
+| `rex-crew close [PROJECT]` | Parks a quiet project: closes its whole tab and stops its relay; see [Closing a quiet project](#closing-a-quiet-project) |
 | `rex-crew add` / `remove` | Changes the crew; run `up` or `open` afterwards |
 | `rex-crew recrew --plan FILE` | Re-plans the whole crew at once; see [Re-crew](#re-crew) |
 | `rex-crew set effort\|model VALUE` | Sets the crew default (a model per agent: `--agent`), or one member's with `--for NAME` (`--for leader`); see [Effort and model](#effort-and-model) |

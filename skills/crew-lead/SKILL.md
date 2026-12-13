@@ -52,8 +52,16 @@ stop and delegate it instead.
 | Change a member's effort (or model) | `rex-crew set effort LEVEL --for NAME`, then `rex-crew restart NAME` |
 | Update rex-crew (the user asks) | `rex-crew update --restart-idle` (`--check` first to see what changes); then tell the user to restart the leader by hand |
 | Bring the tab back in shape | `rex-crew open` |
+| Park the project when the user is done for now | `rex-crew close` (only when quiet; see below) |
 
 For a long task, pipe it in: `rex-crew send NAME < task.md`.
+
+When the user is done with the project for now and asks to park it, make sure
+every task is finished or reported, and your mail is read (`rex-crew mail`).
+Then run `rex-crew close`. It closes the whole tab, this pane included, as its
+last step, and `rex-crew open PROJECT` (or the crew picker) brings everyone
+back with their sessions. If it refuses, it lists who is busy and why: wait for
+them or tell the user. Use `--force` only when the user says so.
 
 ## How to lead
 

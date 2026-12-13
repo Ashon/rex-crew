@@ -2566,6 +2566,43 @@ def relay_lock_path(project):
     return os.path.join(state_home(), "projects", project.name + ".relay.lock")
 
 
+def relay_stop_path(project):
+    """While this file exists, the project's relay stops (see stop_relay)."""
+    return os.path.join(state_home(), "projects", project.name + ".relay.stop")
+
+
+def drop_relay_stop(project):
+    try:
+        os.remove(relay_stop_path(project))
+    except OSError:
+        pass
+
+
+RELAY_STOP_WAIT = 5.0   # seconds `close` waits for the relay to stop
+CLOSE_IDLE_RELAY_BUDGET = 20.0  # seconds `close --idle` waits for relays in all; it
+                                # runs under crew_close's 50 s on other hosts
+
+
+def stop_relay(project, wait=RELAY_STOP_WAIT):
+    """Ask the project's relay to stop and wait for it: True once none runs.
+    A relay that doesn't stop in time finds the request later, or stops by
+    itself once the panes are gone; open and up clear the request. So does
+    any send or report meanwhile (send_message ends with ensure_relay): then
+    this times out, and close's second quiet check sees the new message. That
+    is on purpose; a request that outlives its purpose leaves a crew unserved."""
+    if not relay_running(project):
+        drop_relay_stop(project)
+        return True
+    write_json(relay_stop_path(project), {"at": now_iso(), "by": os.getpid()})
+    deadline = mono() + wait
+    while relay_running(project) and mono() < deadline:
+        nap(0.2)
+    if relay_running(project):
+        return False
+    drop_relay_stop(project)
+    return True
+
+
 def relay_running(project):
     path = relay_lock_path(project)
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -2670,6 +2707,10 @@ def self_python():
 
 def ensure_relay(project, rex_bin=None):
     """Start the project's relay unless one is running. Returns True if started."""
+    # Whoever calls this wants the project served: a stop request from `close`
+    # goes, even while the relay it was meant for still runs (it may not have
+    # seen it yet, and would quit right after a reopen).
+    drop_relay_stop(project)
     if os.environ.get("REX_CREW_NO_RELAY") or relay_running(project):
         return False
     env = outliving_env()
@@ -2792,6 +2833,10 @@ def cmd_relay(args):
     wait = 1.0
     code = CodeWatch()
     while True:
+        if not args.once and os.path.exists(relay_stop_path(project)):
+            say("stopping: `rex-crew close` asked")
+            drop_relay_stop(project)
+            return
         now = wall()
         if not args.once and now - last_code >= RELAY_CODE_CHECK:
             last_code = now
@@ -5355,6 +5400,255 @@ def cmd_down(args):
         raise CrewError("%s still open" % ", ".join(failed))
 
 
+# ---------------------------------------------------------------------------
+# close: park a quiet project. Its tab closes, the agents' session ids stay in
+# its state, and `rex-crew open` brings it back with the sessions resumed, as
+# after a Rex restart.
+
+QUIET_STATES = ("idle", "done")
+CLOSE_HOST_TIMEOUT = 60.0   # seconds for `close --idle` on another host
+
+
+def caller_block_in(world, where):
+    """This pane's block when it is in the tab where = (session, window)."""
+    block = os.environ.get("REX_BLOCK")
+    if block and world.alive(block) and \
+            (world.blocks[block]["session_id"], world.blocks[block]["window_id"]) == where:
+        return block
+    return None
+
+
+def quiet_reasons(rex, project, world, me=None):
+    """Why the project isn't quiet, one line each; [] when it is. me, the
+    member running this command, is left out (it is busy running it)."""
+    reasons = []
+    for row in member_rows(rex, project, world):
+        name = row["name"]
+        if name == me:
+            continue
+        state = row_state(row)
+        if not (row.get("shell") or state in QUIET_STATES + ("shell", "stopped", "-")):
+            msg = short(row.get("msg") or "", 60)
+            reasons.append("%s: %s%s" % (name, state, " (%s)" % msg if msg else ""))
+        elif row["running"] and not row.get("shell") and not row.get("session") and \
+                project.preset(row["agent"]).get("session") in ("reported", "codex", "assigned"):
+            reasons.append("%s: no session id recorded yet, so it would start fresh" % name)
+        if row["pending"]:
+            reasons.append("%s: %d message(s) waiting for delivery" % (name, row["pending"]))
+        if row.get("recrew_pending"):
+            reasons.append("%s: re-crew pending (%s)" % (name, row["recrew_pending"]))
+    known = {m["name"] for m in [project.leader_cfg()] + project.members()}
+    for name in sorted(set(project.state.get("recrew_pending") or {}) - known):
+        reasons.append("%s: re-crew pending" % name)
+    unread = unread_mail_count(project)
+    if unread:
+        reasons.append("leader: %d unread mail (`rex-crew mail`)" % unread)
+    queued = len(outbox_files(project))
+    if queued:
+        reasons.append("%d message(s) in the outbox, not yet delivered" % queued)
+    return reasons
+
+
+def close_window(rex, where, world, last=None):
+    """Close the tab where = (session, window); None when it closed, else why
+    not. Without session.close_window (an older Rex), close its panes one by
+    one, last (this pane) at the end."""
+    session_id, window_id = where
+    try:
+        rex.api("session.close_window", {"session_id": session_id, "window_id": window_id},
+                session=session_id)
+        return None
+    except CrewError as e:
+        first_error = str(e)
+    blocks = sorted(b for b, info in world.blocks.items()
+                    if (info["session_id"], info["window_id"]) == where)
+    blocks.sort(key=lambda b: b == last)
+    errors = [err for err in (rex.close_block(b) for b in blocks) if err]
+    return "%s; %s" % (first_error, errors[0]) if errors else None
+
+
+def close_project(rex, project, world, force=False, dry_run=False, explicit=True,
+                  relay_wait=RELAY_STOP_WAIT):
+    """Close one project's tab if it is quiet (or forced). Returns a dict:
+    status closed / would close / skipped / not open / failed, reasons, and
+    own_tab = (session, window) when the tab holding this pane is still to be
+    closed (finish_close does it, after everything else)."""
+    res = {"name": project.name, "status": None, "reasons": []}
+    with project.lock():
+        if sync_sessions(rex, project, world):
+            project.save_state()
+    where = project_window(project, world)
+    if where is None:
+        res["status"] = "not open"
+        if not dry_run:
+            stop_relay(project)
+        return res
+    own = caller_block_in(world, where)
+    me = caller_identity(project) if own else None
+    if own and not explicit:
+        res["status"] = "skipped"
+        res["reasons"] = ["this pane's project (name it to close it)"]
+        return res
+    if not force:
+        res["reasons"] = quiet_reasons(rex, project, world, me)
+        if res["reasons"]:
+            res["status"] = "skipped"
+            return res
+    if dry_run:
+        res["status"] = "would close"
+        return res
+    # The relay takes the project lock: wait for it outside the lock.
+    if not stop_relay(project, relay_wait):
+        res["reasons"].append("its relay didn't stop yet (one from an older rex-crew doesn't "
+                              "know how); it stops by itself once the panes are gone")
+    with project.lock():
+        if not force:
+            # The relay may have delivered something meanwhile: ask again.
+            world = World(rex)
+            again = quiet_reasons(rex, project, world, me)
+            if again:
+                res["status"], res["reasons"] = "skipped", again
+                ensure_relay(project, rex.bin)
+                return res
+        project.state["closed_at"] = now_iso()
+        project.save_state()
+        if own:
+            res["status"], res["own_tab"] = "closed", where
+            res["own_block"] = own
+            return res
+        err = close_window(rex, where, world)
+        if err:
+            res["status"] = "failed"
+            res["reasons"].append(err)
+            return res
+    res["status"] = "closed"
+    return res
+
+
+def finish_close(rex, results):
+    """Close the tab holding this pane, the last thing this command does."""
+    for res in results:
+        if res.get("own_tab"):
+            sys.stdout.flush()
+            sys.stderr.flush()
+            err = close_window(rex, res.pop("own_tab"), World(rex), last=res.pop("own_block"))
+            if err:  # still here: say so
+                raise CrewError("couldn't close %s's tab: %s" % (res["name"], err))
+
+
+def close_line(res, host=None):
+    where = " on %s" % host if host else ""
+    if res["status"] in ("closed", "would close"):
+        line = "%s %s%s" % (res["status"], res["name"], where)
+        if res["status"] == "closed":
+            line += "; `rex-crew open %s` brings it back" % res["name"]
+        for note in res["reasons"]:
+            line += "\n  note: %s" % note
+        return line
+    if res["status"] == "not open":
+        return "%s%s has no open tab" % (res["name"], where)
+    word = "not closed" if res["status"] == "failed" else "skipped"
+    return "%s %s%s: %s" % (word, res["name"], where, "; ".join(res["reasons"]))
+
+
+def close_idle(rex, names, force=False, dry_run=False):
+    """close_project for each project with an open tab here (or each named)."""
+    world = World(rex)
+    results = []
+    budget_end = mono() + CLOSE_IDLE_RELAY_BUDGET
+    for name in names or sorted(set(load_registry()) | set(home_crews())):
+        try:
+            project = load_project_by_name(name)
+        except CrewError as e:
+            if names:
+                results.append({"name": name, "status": "failed", "reasons": [str(e)]})
+            continue
+        if not names and project_window(project, world) is None:
+            continue
+        try:
+            wait = max(0.5, min(RELAY_STOP_WAIT, budget_end - mono()))
+            results.append(close_project(rex, project, world, force=force, dry_run=dry_run,
+                                         explicit=bool(names), relay_wait=wait))
+        except CrewError as e:
+            results.append({"name": name, "status": "failed", "reasons": [str(e)]})
+    # This pane's tab goes last, after the others.
+    results.sort(key=lambda r: bool(r.get("own_tab")))
+    return results
+
+
+def close_on_host(rex_bin, host, dry_run, timeout=CLOSE_HOST_TIMEOUT):
+    """`rex-crew close --idle` on another host, through its crew_close action."""
+    try:
+        quick = min(timeout, HOST_TIMEOUT)
+        there = server_host_id(rex_bin, host, quick)
+        if there is not None and there == server_host_id(rex_bin, None, quick):
+            raise CrewError("it answered as this machine's own Rex server (its address may not "
+                            "answer); this machine's tabs are above")
+        raw = host_action(rex_bin, host, "crew_close", {"dry_run": bool(dry_run)},
+                          timeout=timeout)
+        res = json.loads(raw.get("result")) if isinstance(raw, dict) else None
+        if not isinstance(res, dict):
+            raise ValueError
+    except CrewError as e:
+        why = str(e)
+        return {"host": host, "error": why[len(host) + 2:] if why.startswith(host + ": ") else why}
+    except (TypeError, ValueError):
+        return {"host": host, "error": "crew_close's answer isn't JSON"}
+    res["host"] = host
+    return res
+
+
+def cmd_close(args):
+    if args.all_hosts and not args.idle:
+        raise CrewError("--all-hosts goes with --idle")
+    rex = Rex()
+    if args.idle:
+        results = close_idle(rex, args.names, force=args.force, dry_run=args.dry_run)
+    else:
+        if len(args.names) > 1:
+            raise CrewError("name one project, or pass --idle to close several")
+        project = resolve_project(args.names[0] if args.names else args.project)
+        results = [close_project(rex, project, World(rex), force=args.force,
+                                 dry_run=args.dry_run)]
+    hosts = []
+    if args.all_hosts:
+        rex_bin = rex.bin
+        hosts = [close_on_host(rex_bin, h, args.dry_run, args.timeout)
+                 for h in rex_hosts(rex_bin) if not is_local_host(h)]
+    refused = not args.idle and results[0]["status"] == "skipped"
+    if refused and not args.json:
+        r = results[0]
+        raise CrewError("not closing %s: it isn't quiet (`rex-crew close --force %s` closes "
+                        "it anyway)\n%s" % (r["name"], r["name"],
+                                            "\n".join("  " + why for why in r["reasons"])))
+    if args.json:
+        out = {"dry_run": bool(args.dry_run),
+               "projects": [{k: v for k, v in r.items() if k not in ("own_tab", "own_block")}
+                            for r in results]}
+        if args.all_hosts:
+            out["hosts"] = hosts
+        print(json.dumps(out, indent=2, ensure_ascii=False))
+    else:
+        lines = [close_line(r) for r in results]
+        if args.idle and not results:
+            lines.append("no open crew tabs here")
+        for h in hosts:
+            if h.get("error"):
+                lines.append("skipped host %s: %s" % (h["host"], h["error"]))
+                continue
+            got = h.get("projects") or []
+            lines += [close_line(r, host_short(h["host"])) for r in got]
+            if not got:
+                lines.append("no open crew tabs on %s" % host_short(h["host"]))
+        print("\n".join(lines))
+    failed = [r for r in results if r["status"] == "failed"]
+    if refused:
+        raise CrewError("%s isn't quiet" % results[0]["name"])
+    finish_close(rex, results)
+    if failed:
+        raise CrewError("%d tab(s) not closed" % len(failed))
+
+
 def cmd_brief(args):
     project = resolve_project(args.project)
     name = args.name or caller_identity(project)
@@ -5806,7 +6100,7 @@ def all_host_rows(rex_bin, hosts=None, timeout=HOST_TIMEOUT, fetch=None, include
 OVERVIEW_BUDGET = 1.5        # seconds the other hosts share
 OVERVIEW_KEEP = 7 * 86400    # seconds a host's last answer is kept to show as stale
 OVERVIEW_ORDER = ("working", "blocked", "done", "idle", "stopped", "error")
-OVERVIEW_GROUPS = ("attention", "working", "idle", "open", "not open", "host")
+OVERVIEW_GROUPS = ("attention", "working", "idle", "open", "closed", "host")
 
 
 def overview_counts(states):
@@ -5827,11 +6121,12 @@ def overview_finish(row):
     elif row.get("plain"):
         # An older rex-crew there: its projects, without their state.
         tab = row.get("tab")
-        group = "not open" if tab is False else "open"
-        text = {True: "open", False: "not open"}.get(tab, "tab unknown")
+        group = "closed" if tab is False else "open"
+        text = {True: "open", False: "closed"}.get(tab, "tab unknown")
     elif not row.get("tab"):
-        # Unread mail waits for the user whether the tab is open or not.
-        group, text = ("attention" if mail else "not open"), "not open"
+        # No tab: closed (`rex-crew close`, a Rex restart, or never opened);
+        # picking it opens it. Unread mail waits for the user either way.
+        group, text = ("attention" if mail else "closed"), "closed"
     else:
         if counts.get("blocked") or counts.get("error") or mail or \
                 row.get("leader") in ("blocked", "error"):
@@ -5935,7 +6230,7 @@ def overview_rows(rex_bin=None, hosts=None, budget=None, fetch=None, now=None):
     """Every crew's overview row: this machine's, then each host's that answers
     within the budget (they share it), else its last answer marked stale, or
     one row saying the host isn't answering. Sorted: attention first, then
-    working, idle, not open; this machine before the hosts."""
+    working, idle, closed; this machine before the hosts."""
     budget = OVERVIEW_BUDGET if budget is None else budget
     now = wall() if now is None else now
     hosts = [h for h in (hosts or []) if not is_local_host(h)]
@@ -7921,6 +8216,21 @@ def build_parser():
 
     sp = add("down", cmd_down, "close crew panes (the leader pane stays)")
     sp.add_argument("names", nargs="*", help="crew names (default: all)")
+
+    sp = add("close", cmd_close, "close a quiet project's tab; `rex-crew open` brings it back "
+             "with the agents' sessions resumed")
+    sp.add_argument("names", nargs="*", metavar="PROJECT",
+                    help="the project (default: this pane's); with --idle, only these")
+    sp.add_argument("--force", action="store_true", help="close even if it isn't quiet")
+    sp.add_argument("--idle", action="store_true",
+                    help="close every quiet project tab on this machine (this pane's own "
+                    "project only when named)")
+    sp.add_argument("--all-hosts", action="store_true",
+                    help="with --idle, also on every host in `rex hosts`")
+    sp.add_argument("--dry-run", action="store_true", help="only say what would close")
+    sp.add_argument("--json", action="store_true")
+    sp.add_argument("--timeout", type=positive_seconds, default=CLOSE_HOST_TIMEOUT,
+                    help="seconds to wait for each other host (default: %(default)g)")
 
     sp = add("brief", cmd_brief, "print the role and protocol for this pane's member")
     sp.add_argument("name", nargs="?", help="member name (default: this pane's)")

@@ -100,6 +100,8 @@ What this means:
       - snapshot: `NAME.status.json`;
       - relay log: `NAME.relay.log`;
       - locks: `NAME.lock`, `NAME.mail.lock`, `NAME.relay.lock`;
+      - relay stop request: `NAME.relay.stop` (`close` writes it; `ensure_relay` removes
+        it, even while a relay runs, since its callers want the project served);
     - outbox files: `.rex-crew/outbox/SENDER/%020d-ID.json`;
     - `statusline/SID.json` with its `.lock` and `.in`;
     - `overview-hosts.json`, `cycle-hosts.json` with its `.lock`, `cycle-slow-hosts.json`;
@@ -174,6 +176,7 @@ Legend:
 | `peek` | `NAME -n/--lines --compact` | – | – | `capture --trim --unwrap` | yes | – |
 | `restart` | `NAME --fresh` | state | L R | yes | – | ctrl+c ×3, then SIGTERM/SIGKILL to the pid, then the launch command |
 | `down` | `NAMES...` | state | L | yes | – | closes panes |
+| `close` | `PROJECT... --force --idle --all-hosts --dry-run --json --timeout` | state (`sync_sessions`, `closed_at`), `NAME.relay.stop` (waits on R) | L R | `session.close_window` (else `block close`), `-S HOST do crew_close` | yes | – (closes the tab; its own last) |
 | `brief` | `NAME?` | reads | – | – | – | – |
 | `whoami` | `--json` | reads | – | – | – | – |
 | `overview` | `--json --all-hosts --budget` | reads states and snapshots, `overview-hosts.json` | – | `-S HOST do crew_overview` | `program_state` | – |
@@ -209,7 +212,8 @@ They are all started detached (`start_new_session=True`) with `outliving_env()`,
         (`remember_launched` takes L for that write).
 
     All pane typing happens under L. That matters for stopping a relay safely (section 6.3).
-  - It exits when the project's panes are gone.
+  - It exits when the project's panes are gone, or at once when `NAME.relay.stop` exists
+    (`close` asks; checked at the top of every loop pass).
   - It logs to `NAME.relay.log`.
 - **The status line base refresh** (`statusline --claude-refresh`). It runs the user's own
   status line command with `sh -c`, with a 60 s timeout. The output is cached for 120 s
@@ -322,7 +326,7 @@ rust/src/
   relay.rs codewatch.rs                   the relay loop and the binary swap
   statusline.rs width.rs (+ width_table.rs, generated)
   hosts.rs overview.rs cycle.rs projects.rs
-  lifecycle.rs    up/open/restart/down, launch, stop_agent, agent_argv
+  lifecycle.rs    up/open/restart/down/close, launch, stop_agent, agent_argv
   recrew.rs  update.rs (git, brew, plugin, reload, lua fingerprint)  install_rex.rs
 ```
 
