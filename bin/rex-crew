@@ -2419,41 +2419,81 @@ def outliving_env(env=None):
 
 # A Homebrew Python: PREFIX/Cellar/python@3.X/VERSION/... or PREFIX/opt/python@3.X/...
 # The formula needs none, so it can go (brew autoremove, a move to python@3.Y).
-HOMEBREW_PYTHON_RE = re.compile(r"^(?P<prefix>.+?)/(?:Cellar|opt)/python@[0-9.]+/")
+HOMEBREW_PYTHON_RE = re.compile(
+    r"^(?P<prefix>.+?)/(?P<kind>Cellar|opt)/(?P<formula>python@[0-9.]+)/")
+
+
+def homebrew_python_match(path):
+    """The HOMEBREW_PYTHON_RE match for a Homebrew Python's path (as given,
+    else resolved), or None."""
+    for p in (path or "", os.path.realpath(path or "")):
+        m = HOMEBREW_PYTHON_RE.match(p)
+        if m:
+            return m
+    return None
 
 
 def homebrew_python_prefix(path):
     """The Homebrew prefix of a Homebrew Python's path, else None."""
-    for p in (path or "", os.path.realpath(path or "")):
-        m = HOMEBREW_PYTHON_RE.match(p)
-        if m:
-            return m.group("prefix")
-    return None
+    m = homebrew_python_match(path)
+    return m.group("prefix") if m else None
 
 
 def lasting_python(path):
     """An interpreter path to write down for later runs (init.lua): a Homebrew
     Python becomes the prefix's bin/python3, which follows whichever python@3
-    Homebrew links; anything else stays as it is."""
-    prefix = homebrew_python_prefix(path)
-    if prefix:
-        linked = os.path.join(prefix, "bin", "python3")
-        if os.path.exists(linked):
-            return linked
+    Homebrew links; a keg-only one (not linked) its opt/python@3.X path, which
+    outlasts its patch upgrades; anything else stays as it is."""
+    m = homebrew_python_match(path)
+    if not m:
+        return path
+    linked = os.path.join(m.group("prefix"), "bin", "python3")
+    if os.path.exists(linked):
+        return linked
+    opt_bin = os.path.join(m.group("prefix"), "opt", m.group("formula"), "bin")
+    for name in (os.path.basename(path), "python3"):
+        candidate = os.path.join(opt_bin, name)
+        if os.path.exists(candidate):
+            return candidate
     return path
+
+
+def usable_python(path):
+    """True when path runs a Python rex-crew can use (3.8 or later). macOS's
+    /usr/bin/python3 counts only with developer tools installed: without them
+    running it opens an install dialog instead."""
+    if not path or not os.path.exists(path):
+        return False
+    if path == "/usr/bin/python3" and sys.platform == "darwin":
+        try:
+            if subprocess.run(["xcode-select", "-p"], capture_output=True,
+                              timeout=5).returncode != 0:
+                return False
+        except (OSError, subprocess.SubprocessError):
+            return False
+    try:
+        p = subprocess.run([path, "-c", "import sys; sys.exit(sys.version_info < (3, 8))"],
+                           capture_output=True, timeout=10, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return p.returncode == 0
 
 
 def self_python():
     """The interpreter to start rex-crew with again (a relay, its re-exec, a
     background refresh): this one while it is there; when it is gone (a
-    Homebrew Python removed under a running relay), Homebrew's bin/python3,
-    then python3 on PATH."""
+    Homebrew Python removed under a running relay), the first usable one of
+    Homebrew's bin/python3 (or opt/python@3.X), /usr/bin/python3 and python3
+    on PATH."""
     exe = sys.executable or ""
     if exe and os.path.exists(exe):
         return exe
-    for candidate in (lasting_python(exe), shutil.which("python3"), "/usr/bin/python3"):
-        if candidate and os.path.exists(candidate):
-            return candidate
+    seen = set()
+    for candidate in (lasting_python(exe), "/usr/bin/python3", shutil.which("python3")):
+        if candidate and candidate not in seen:
+            seen.add(candidate)
+            if usable_python(candidate):
+                return candidate
     return exe or "python3"
 
 

@@ -1641,8 +1641,8 @@ class RelayCodeWatchTest(TempHomeCase):
         self.addCleanup(shutil.rmtree, prefix, True)
         os.makedirs(os.path.join(prefix, "bin"))
         linked = os.path.join(prefix, "bin", "python3")
-        with open(linked, "w") as f:
-            f.write("")
+        real = sys.executable
+        os.symlink(real, linked)
         gone = os.path.join(prefix, "opt", "python@3.15", "bin", "python3.15")
         calls = []
         lock = open(os.path.join(self.home, "lock"), "a")
@@ -1652,12 +1652,62 @@ class RelayCodeWatchTest(TempHomeCase):
             rc.restart_relay(lock, self.said.append)
             self.assertEqual(rc.self_python(), linked)
         self.assertEqual(calls, [(linked, [linked, "/x/rex-crew", "-p", "/r", "relay"])])
-        # Neither there: python3 on PATH.
+        # Neither there: /usr/bin/python3, then python3 on PATH, each only if
+        # it runs Python 3.8 or later.
         os.remove(linked)
-        real = sys.executable
-        with mock_attr(rc.sys, "executable", gone), \
-                mock_attr(rc.shutil, "which", lambda name: real):
-            self.assertEqual(rc.self_python(), real)
+        tried = []
+
+        def usable(path):
+            tried.append(path)
+            return path == ok[0]
+
+        with mock_attr(rc.sys, "executable", gone), mock_attr(rc, "usable_python", usable), \
+                mock_attr(rc.shutil, "which", lambda name: "/path/python3"):
+            ok = ["/usr/bin/python3"]
+            self.assertEqual(rc.self_python(), "/usr/bin/python3")
+            ok = ["/path/python3"]
+            tried[:] = []
+            self.assertEqual(rc.self_python(), "/path/python3")
+            self.assertEqual(tried, [gone, "/usr/bin/python3", "/path/python3"])
+            ok = [None]
+            self.assertEqual(rc.self_python(), gone)  # nothing better: as it was
+
+    def test_usable_python_wants_3_8(self):
+        self.assertTrue(rc.usable_python(sys.executable))
+        self.assertFalse(rc.usable_python(os.path.join(self.home, "missing")))
+        old = os.path.join(self.home, "python2")
+        with open(old, "w") as f:
+            f.write("#!/bin/sh\nexit 1\n")  # what an old Python's version check exits with
+        os.chmod(old, 0o755)
+        self.assertFalse(rc.usable_python(old))
+        # macOS without developer tools: /usr/bin/python3 would open an
+        # install dialog, so it isn't even run.
+        ran = []
+
+        def run(argv, **kw):
+            ran.append(argv[0])
+            return subprocess.CompletedProcess(argv, 2 if argv[0] == "xcode-select" else 0)
+
+        with mock_attr(rc.sys, "platform", "darwin"), mock_attr(rc.os.path, "exists", lambda p: True), \
+                mock_attr(rc.subprocess, "run", run):
+            self.assertFalse(rc.usable_python("/usr/bin/python3"))
+        self.assertEqual(ran, ["xcode-select"])
+
+    def test_a_keg_only_python_is_written_down_as_its_opt_path(self):
+        prefix = os.path.realpath(tempfile.mkdtemp(prefix="rex-crew-hb-"))
+        self.addCleanup(shutil.rmtree, prefix, True)
+        cellar = os.path.join(prefix, "Cellar", "python@3.12", "3.12.9", "bin")
+        opt = os.path.join(prefix, "opt", "python@3.12", "bin")
+        for d in (cellar, opt):
+            os.makedirs(d)
+            open(os.path.join(d, "python3.12"), "w").close()
+        # Not linked into bin/: the opt path, which outlives patch upgrades.
+        self.assertEqual(rc.lasting_python(os.path.join(cellar, "python3.12")),
+                         os.path.join(opt, "python3.12"))
+        os.makedirs(os.path.join(prefix, "bin"))
+        open(os.path.join(prefix, "bin", "python3"), "w").close()
+        self.assertEqual(rc.lasting_python(os.path.join(cellar, "python3.12")),
+                         os.path.join(prefix, "bin", "python3"))
 
     def test_the_relay_restarts_between_ticks(self):
         project = self.make_project()
