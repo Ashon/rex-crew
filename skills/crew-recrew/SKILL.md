@@ -7,9 +7,10 @@ description: Re-plan a running rex-crew crew from the leader pane - read where t
 
 You are the leader. Re-crewing changes who is in the crew and how each member
 runs; it never interrupts a member mid-task. Members whose agent, effort, model
-or folder changes restart once they are idle (busy ones wait as "restart
-pending"); a member whose role alone changes is told in one message; new members
-open in the tab; removed members' panes close only if you ask, and only when idle.
+or folder changes restart once they are idle with no background tasks running
+(busy ones wait as "restart pending"); a member whose role alone changes is
+told in one message; new members open in the tab; removed members' panes close
+only if you ask, and only when idle.
 
 Nothing changes until the user approves the plan.
 
@@ -112,8 +113,9 @@ unchanged. If it differs from what the user approved, stop and ask.
 ## 5. Afterwards
 
 - Report to the user what happened: restarted, pending, opened, closed, told.
-- Members listed as "restart pending" restart by themselves once idle (the
-  relay does it); `rex-crew recrew --apply-pending` does it now for those idle.
+- Members listed as "restart pending" restart by themselves once idle with
+  no background tasks running (the relay does it); `rex-crew recrew
+  --apply-pending` does it now for those idle.
 - A removed member's undelivered messages are kept in the log as "orphaned"
   and listed; hand that work to someone else.
 - Removed without `--close`: its pane stays open, no longer part of the crew

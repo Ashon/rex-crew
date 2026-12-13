@@ -157,7 +157,7 @@ restarts members only once they are idle. For a single quick change:
 - Add or change a member: `rex-crew add NAME ...`, then `rex-crew up`.
 - Remove one: `rex-crew remove NAME --close`.
 - Change effort or model: `rex-crew set effort LEVEL --for NAME` (or `model`),
-  then `rex-crew restart NAME`.
+  then `rex-crew restart NAME` once it's idle (`--force` cuts it off).
 - Close every crew pane but keep yours: `rex-crew down`. The relay keeps
   running and stops by itself about a minute after the tab is closed.
 - Start a member over in a new session: `rex-crew restart NAME --fresh`.

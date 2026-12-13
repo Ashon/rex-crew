@@ -304,8 +304,9 @@ panes) and stops its relay. Each agent's session id stays recorded, so
 back with the sessions resumed, as after a Rex restart.
 
 It closes only a quiet project: every member idle, done, stopped or a plain
-shell, the leader idle, no unread mail, no message waiting for delivery, no
-pending re-crew step, and every agent's session id known. Otherwise it says
+shell, with no background tasks running, the leader idle, no unread mail, no
+message waiting for delivery, no pending re-crew step, and every agent's
+session id known. Otherwise it says
 what is busy, one line each, and closes nothing; `--force` closes anyway.
 
 ```sh
@@ -432,7 +433,7 @@ The commands:
 | `rex-crew mail` | The leader's unread mail; `mail next` reads the oldest, see [The leader's mailbox](#the-leaders-mailbox) |
 | `rex-crew peek NAME` | The end of a member's pane |
 | `rex-crew log` | Messages so far; `--pending` for ones not delivered yet |
-| `rex-crew restart NAME` | Restarts a member's agent (`--fresh` for a new session) |
+| `rex-crew restart NAME` | Restarts a member's agent (`--fresh` for a new session); refuses one that is working or has background tasks running unless `--force` |
 | `rex-crew down` | Closes the crew panes (or just `NAME …`); the leader and the relay keep running |
 | `rex-crew close [PROJECT]` | Parks a quiet project: closes its whole tab and stops its relay; see [Closing a quiet project](#closing-a-quiet-project) |
 | `rex-crew add` / `remove` | Changes the crew; run `up` or `open` afterwards |
@@ -668,11 +669,12 @@ rex-crew recrew --apply-pending              # restart now the pending members t
   (restart now or pending, session resumed or new), `r` role only, or `=`
   unchanged, with a note for an `xhigh` or `max` effort.
 - **Nobody is interrupted.** A member whose agent, effort, model or folder
-  changes restarts once it is idle; a busy one waits as "restart pending"
-  (`status` shows it), and the relay restarts it when it's free, or
-  `--apply-pending` does for those idle now. It keeps its session unless its
-  agent or folder changes. A member whose role alone changes is told in one
-  message. New members open in the tab. The leader is never restarted.
+  changes restarts once it is idle and its background tasks are done; a busy
+  one waits as "restart pending" (`status` shows it), and the relay restarts
+  it when it's free, or `--apply-pending` does for those idle now. It keeps
+  its session unless its agent or folder changes. A member whose role alone
+  changes is told in one message. New members open in the tab. The leader is
+  never restarted.
 - **Plain shell panes are never typed into.** A `shell` member gets no role
   message, no `cd` and no effort or model; a new folder applies the next time
   its pane opens. Changing a member to a plain shell stops its old agent once
