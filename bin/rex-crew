@@ -3887,6 +3887,15 @@ def cmd_add(args):
     if created:
         print("added crew member %s (%s). Run `rex-crew up` to start it."
               % (args.name, member["agent"]))
+        # Agent members: any preset that starts a program (the shell starts none).
+        agents = [m for m in project.config["crew"]
+                  if project.preset(m.get("agent") or "claude").get("start") is not None]
+        if len(agents) > CREW_HINT_SIZE:
+            notes.append(
+                "%d agents in the crew now. Past %d, coordination usually costs more than it "
+                "adds on coding work: give each extra one its own parallel area (a directory or "
+                "a worktree with --cwd), or keep the work with fewer members"
+                % (len(agents), CREW_HINT_SIZE))
     else:
         print("updated crew member %s (%s). It takes effect on `rex-crew restart %s`."
               % (args.name, member["agent"], args.name))
@@ -3895,6 +3904,9 @@ def cmd_add(args):
 
 
 CLEAR_VALUES = ("", "default")
+# `add` notes it past this many agent members (not the leader, not plain
+# shells); see docs/research/multi-agent-crews.md.
+CREW_HINT_SIZE = 3
 
 
 def apply_setting(project, target, key, value):

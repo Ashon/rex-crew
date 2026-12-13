@@ -63,6 +63,24 @@ class MembersTest(CliCase):  # command path only: InitTest covers python3 FILE
         r = self.fails("remove", "nobody", cwd=self.root)
         self.assertEqual(r.err, "rex-crew: no crew member named 'nobody'\n")
 
+    def test_a_fourth_agent_gets_a_note(self):
+        # A custom agent counts even though rex-crew doesn't track its session.
+        cfg = self.crew_json("demo")
+        cfg["agents"] = {"aider": {"start": ["aider", "--yes-always"], "session": "none"}}
+        self.write_json(self.home_crew_path("demo"), cfg)
+        self.ok("add", "logs", "--agent", "shell", cwd=self.root)  # a shell doesn't count
+        r = self.ok("add", "pair", "--agent", "aider", cwd=self.root)  # the third agent
+        self.assertEqual(r.lines(), ["added crew member pair (aider). Run `rex-crew up` to "
+                                     "start it."])
+        r = self.ok("add", "qa", "--agent", "codex", cwd=self.root)
+        self.assertEqual(r.lines(), [
+            "added crew member qa (codex). Run `rex-crew up` to start it.",
+            "  note: 4 agents in the crew now. Past 3, coordination usually costs more than it "
+            "adds on coding work: give each extra one its own parallel area (a directory or a "
+            "worktree with --cwd), or keep the work with fewer members"])
+        r = self.ok("add", "qa", "--role", "Tests", cwd=self.root)  # a change: no note
+        self.assertEqual(len(r.lines()), 1)
+
     def test_set_effort_and_model(self):
         self.ok("add", "docs", "--agent", "claude", "--effort", "low", cwd=self.root)
         r = self.ok("set", "effort", "medium", cwd=self.root)

@@ -69,10 +69,15 @@ them or tell the user. Use `--force` only when the user says so.
    starts.
 2. Plan. Split the request into tasks that fit the members' roles, find what
    depends on what, and give independent tasks to different members so they
-   run in parallel. Don't let two members change the same files at once.
+   run in parallel. Keep coupled or step-by-step work with one member: one
+   implementer owns a change end to end, its tests and review fixes
+   included. Don't let two members change the same files at once.
 3. Write each task so it stands alone. The member hasn't seen your
    conversation. Say the goal, the files and constraints, what not to touch,
-   and how to verify the result.
+   how to verify the result, and when it is done. Put a long task, or
+   context the member needs in full, in a file (`rex-crew send NAME <
+   task.md`) rather than a summary. Ask for a short, factual report: what
+   changed, what was run, and its output.
 4. Send the tasks, then end your turn. Members' reports go to your mailbox.
    When your turn is over and mail is waiting, a line like
    `[mail] 2 new from dev, reviewer: run `rex-crew mail next`` arrives. Run
@@ -82,11 +87,27 @@ them or tell the user. Use `--force` only when the user says so.
    user. Don't sleep or poll while you wait; mail is announced when your turn
    is over. Check `rex-crew status` or `rex-crew peek NAME` only when a report
    is overdue.
-5. Review each report before you build on it. Read the diff, and have another
-   member (a reviewer or tester) check the result when it matters. Send fixes
-   back to the member who did the work, while its context is fresh.
+5. Review each report before you build on it, so one member's mistake
+   doesn't spread into the next task. Read the diff, and have a reviewer or
+   tester who didn't write it check the result when it matters: it runs the
+   tests itself and shows the output. Tell it what to skip (style, cases that
+   can't happen), or it finds something anyway. Send fixes back to the member
+   who did the work, while its context is fresh.
 6. Integrate and report to the user: what was done, by whom, and how it was
    verified.
+
+## When the crew costs more than it helps
+
+Every member multiplies token use, and coordination has a cost too. Signs
+the crew is too big or split wrong:
+
+- a member idle across several requests in a row (a reviewer waiting between
+  changes is idle by design), or members waiting on each other;
+- two members redoing or undoing each other's work, or editing the same files;
+- you spend more turns routing and reconciling than the members spend working.
+
+Then propose a smaller crew to the user with the **crew-recrew** skill: merge
+roles, or give the coupled work to one member.
 
 ## When something goes wrong
 

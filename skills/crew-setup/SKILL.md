@@ -33,16 +33,33 @@ rex-crew config 2>/dev/null || echo "no crew yet"
 ```
 
 If there is none, agree on the crew with the user unless their request already
-says it. A good default is two or three members with distinct roles. For each
-member decide a short name (a-z, 0-9, `-`, `_`), the agent, and a one-line
-role. Then, from the project root:
+says it. For each member decide a short name (a-z, 0-9, `-`, `_`), the agent,
+a one-line role, and an effort. Then, from the project root:
 
 ```sh
 rex-crew init --leader claude          # use your own agent: claude, codex or opencode
-rex-crew add backend  --agent codex    --role "Implements API and database changes"
-rex-crew add frontend --agent claude   --role "Builds UI components and pages"
-rex-crew add reviewer --agent opencode --role "Reviews diffs and runs the tests"
+rex-crew add dev      --agent claude --effort high   --role "Implements features and fixes, with their tests"
+rex-crew add reviewer --agent codex  --effort high   --role "Reviews each change cold: reads the diff, runs the tests, reports what it ran"
 ```
+
+Size and shape the crew by what works for coding agents (sources:
+[multi-agent-crews.md](https://github.com/Ashon/rex-crew/blob/main/docs/research/multi-agent-crews.md)):
+
+- **Start small.** Leader, one implementer and one reviewer or tester. Every
+  agent multiplies token use, and on coding tasks extra agents mostly add
+  coordination, not accuracy.
+- **Add a member only for parallel, independent work** with its own area:
+  a service, a directory, or a git worktree (`--cwd`). Past three agent
+  members (not counting you or plain shells), coordination usually costs
+  more than it adds; `add` says so.
+- **One writer per change.** Don't split tightly coupled or step-by-step work
+  across members. One implementer owns a change end to end, tests and
+  review fixes included.
+- **A reviewer with fresh context pays off most.** It runs the checks itself
+  (tests, an E2E) and shows the output.
+- **Effort by judgment needed:** high for review and hard implementation,
+  medium for routine coding, low for mechanical work (docs, renames,
+  chores).
 
 - Agents: `claude`, `codex`, `opencode`, `shell` (a plain terminal for servers
   or logs), or a custom one defined under `"agents"` in crew.json.
@@ -128,8 +145,8 @@ crew-lead skill describes. From now on you are the orchestrator: you delegate
 every piece of work to the crew and don't do it yourself.
 
 When you plan the crew, cover the roles the work will need (for example
-implementation, review or testing, research), because the leader won't fill
-the gaps by doing the work itself.
+implementation and review), because the leader won't fill the gaps by doing
+the work itself. Cover them with as few members as the work allows.
 
 ## Changing the crew later
 

@@ -241,8 +241,8 @@ does nothing.
 
 Ask your agent, in a Rex pane in the project:
 
-> Set up a crew: a codex member for the backend, a claude member for the UI,
-> and an opencode reviewer.
+> Set up a crew: a claude member to implement, and a codex reviewer that runs
+> the tests.
 
 The agent runs the **crew-setup** skill (`/rex-crew:crew-setup` in Claude
 Code). Or do it yourself:
@@ -250,11 +250,16 @@ Code). Or do it yourself:
 ```sh
 cd ~/src/myapp
 rex-crew init --leader claude      # a home crew; --in-repo puts it in .rex-crew/
-rex-crew add backend  --agent codex    --role "Implements API and database changes"
-rex-crew add frontend --agent claude   --role "Builds UI components and pages"
-rex-crew add reviewer --agent opencode --role "Reviews diffs and runs the tests"
+rex-crew add dev      --agent claude --effort high --role "Implements features and fixes, with their tests"
+rex-crew add reviewer --agent codex  --effort high --role "Reviews each change cold and runs the tests"
 rex-crew up --lead      # from a plain shell: open the crew, then start the leader here
 ```
+
+Start small, as above. On coding work extra agents mostly add coordination
+and tokens, not accuracy; add a member for work that runs in parallel in its
+own area, and expect `add` to say so past three agent members (the leader
+and plain shells don't count). The evidence is in
+[docs/research/multi-agent-crews.md](docs/research/multi-agent-crews.md).
 
 From an agent already running in the pane, `rex-crew up` without `--lead`
 makes that agent the leader.

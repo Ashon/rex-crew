@@ -53,7 +53,13 @@ Effort guidance, unless the user said otherwise:
 - Never set **xhigh** or **max** unless the user asks for it. A plan that does
   gets a note from `--dry-run`.
 
-Prefer a small crew: one member per distinct kind of work running in parallel.
+Prefer a small crew: one member per distinct kind of work running in
+parallel, usually an implementer and a reviewer. On coding work, extra agents
+mostly add coordination: shrink a crew whose members sit idle across several
+requests in a row, wait on each other, or touch the same files, and keep
+coupled work with one member. Keep a review loop that works (implementer ->
+reviewer -> committer); it is the check work passes before more builds on it
+([evidence](https://github.com/Ashon/rex-crew/blob/main/docs/research/multi-agent-crews.md)).
 Name a model only when it matters (leave it out to use the crew default or the
 agent's own). Keep agents the members already use unless there's a reason: a
 changed agent starts a new session and loses the member's context.
