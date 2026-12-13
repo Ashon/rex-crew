@@ -591,7 +591,7 @@ the agent's own settings file when the crew sets nothing (`effort xhigh (from
 itself is shown bare; `(defaults)` means it comes from the crew's
 `"defaults"`, and `(user)` from the agent's own settings file (named under
 the table), which applies to every member of that agent unless the crew sets
-one. `-` means the agent's built-in default.
+one. `-` means the agent's built-in default, or a plain shell.
 
 ### Re-crew
 
@@ -636,7 +636,9 @@ rex-crew recrew --apply-pending              # restart now the pending members t
   message. New members open in the tab. The leader is never restarted.
 - **Plain shell panes are never typed into.** A `shell` member gets no role
   message, no `cd` and no effort or model; a new folder applies the next time
-  its pane opens.
+  its pane opens. Changing a member to a plain shell stops its old agent once
+  it is idle, drops its `effort`, `model` and `args` (unless the plan gives
+  them again), and types nothing into the pane.
 - **`--close`** closes removed members' panes, each once it is idle. Without
   it the pane stays open but is no longer part of the crew.
 - **Orphaned messages.** Messages still waiting for a removed member are kept

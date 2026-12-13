@@ -6379,9 +6379,10 @@ class RecrewTest(TempHomeCase):
         cfg["crew"].append({"name": "term", "agent": "shell", "role": "runs `make`"})
         self.project = self.make_project(cfg)
         self.project.state["leader"] = {"block_id": "L"}
-        for name, block in (("dev", "D"), ("rev", "R"), ("docs", "O"), ("old", "X"),
-                            ("term", "T")):
+        for name, block in (("dev", "D"), ("rev", "R"), ("docs", "O"), ("old", "X")):
             self.project.state["crew"][name] = {"block_id": block, "agent": "claude"}
+        # A shell pane's slot records no agent: launch never starts one there.
+        self.project.state["crew"]["term"] = {"block_id": "T"}
         self.project.save_state()
 
     def test_a_plain_shell_member_is_never_typed_into(self):
@@ -6420,6 +6421,141 @@ class RecrewTest(TempHomeCase):
         self.assertEqual(res["tell"], [])
         lines = "\n".join(rc.recrew_lines(self.project, d, {}, [], True))
         self.assertIn("a plain shell pane: no message", lines)
+
+    def to_shell(self, states, procs=None):
+        """Re-crew dev (claude) into a plain shell pane; (rex, res, dry-run text)."""
+        crew = [{"name": "dev", "agent": "shell"}] + [{"name": n} for n in ("rev", "docs", "old")]
+        rex = RecrewRex(states)
+        world = RecrewWorld(["L", "D", "R", "O", "X"], procs)
+        stopped = []
+        with self.project.lock():
+            cfg, _ = rc.plan_config(self.project, {"crew": crew})
+            d = rc.recrew_diff(self.project, cfg)
+            dry = {n: rc.recrew_state(rex, world, self.project, n) for n in ["dev"]}
+            text = "\n".join(rc.recrew_lines(self.project, d, dry, [], True))
+            with mock_attr(rc, "learn_session", lambda *a: False), \
+                    mock_attr(rc, "stop_agent", lambda r, b, p: stopped.append(b) or True):
+                res = rc.apply_recrew(rex, self.project, world, cfg, d)
+            self.project.save_state()
+        res["_stopped_blocks"] = stopped
+        res["_dry"] = dry
+        return rex, world, res, text
+
+    def test_an_agent_made_a_shell_is_stopped_once_idle(self):
+        rex, world, res, text = self.to_shell({"D": "idle"})
+        self.assertIn("its agent stops now, then it stays a plain shell", text)
+        self.assertEqual(res["stopped"], ["dev"])
+        self.assertEqual(res["_stopped_blocks"], ["D"])
+        self.assertEqual(res["pending"], [])
+        self.assertNotIn("D", [b for b, _ in rex.typed + rex.pastes])  # nothing typed
+        slot = self.project.slot("dev")
+        self.assertEqual(slot["agent"], "shell")
+        self.assertNotIn("session", slot)
+        # From now on it's a plain shell pane like any other.
+        self.assertIsNone(rc.old_agent_in_pane(self.project, "dev"))
+        world.procs["D"] = "make"
+        self.assertEqual(rc.recrew_state(rex, world, self.project, "dev"), "working")
+
+    def test_a_busy_agent_made_a_shell_stops_later(self):
+        rex, world, res, text = self.to_shell({"D": "working"})
+        self.assertEqual(res["_dry"], {"dev": "working"})
+        self.assertIn("its agent stops once idle (now working)", text)
+        self.assertEqual(res["pending"], [{"name": "dev", "action": "restart", "state": "working"}])
+        # The apply judges the pane as the dry run did.
+        self.assertEqual(rc.recrew_state(rex, world, self.project, "dev"), "working")
+        rex.states["D"] = "idle"
+        stopped = []
+        with self.project.lock(), mock_attr(rc, "learn_session", lambda *a: False), \
+                mock_attr(rc, "stop_agent", lambda r, b, p: stopped.append(b) or True):
+            done, waiting, tell = rc.apply_recrew_pending(rex, self.project, world)
+        self.assertEqual((done, waiting, tell), ([{"name": "dev", "action": "stop"}], [], []))
+        self.assertEqual(stopped, ["D"])
+        self.assertEqual(rc.recrew_done_text(done[0]), "stopped the old agent of dev")
+        self.assertEqual(rc.recrew_done_text({"name": "dev", "action": "exited"}),
+                         "the old agent of dev has exited")
+
+    def test_a_pane_that_reports_nothing_is_left_to_the_user(self):
+        # The old agent reports no state (or something else runs there now).
+        rex, world, res, text = self.to_shell({}, procs={"D": "vim"})
+        self.assertIn("reports no state: stop it yourself", text)
+        self.assertEqual(res["pending"], [{"name": "dev", "action": "restart", "state": "unknown"}])
+        self.assertTrue(any("stop it yourself" in n for n in res["notes"]))
+        self.assertEqual(res["_stopped_blocks"], [])
+        # Once the user stops it, the pane is a shell and the entry clears.
+        world.procs["D"] = "zsh"
+        with self.project.lock():
+            done, waiting, _ = rc.apply_recrew_pending(rex, self.project, world)
+        self.assertEqual((done, waiting), ([{"name": "dev", "action": "exited"}], []))
+        self.assertEqual(self.project.slot("dev")["agent"], "shell")
+        # An agent the user starts there later is theirs: never stopped.
+        world.procs["D"], rex.states["D"] = "claude", "idle"
+        self.assertEqual(rc.recrew_state(rex, world, self.project, "dev"), "working")
+        self.assertNotIn("recrew_pending", self.project.state)
+
+    def test_a_member_made_a_shell_drops_its_agents_settings(self):
+        self.project.config["crew"][0].update(effort="high", model="opus", args=["--x"])
+        cfg, notes = rc.plan_config(self.project, {"crew": [{"name": "dev", "agent": "shell"}]})
+        dev = cfg["crew"][0]
+        self.assertEqual((dev["agent"], dev["role"], dev["x-mine"]), ("shell", "builds things", 1))
+        for key in ("effort", "model", "args"):
+            self.assertNotIn(key, dev)
+        self.assertEqual(notes, ["dev is a plain shell pane now: its effort, model and args "
+                                 "were dropped"])
+        # Another agent keeps them.
+        cfg, notes = rc.plan_config(self.project, {"crew": [{"name": "dev", "agent": "codex"}]})
+        self.assertEqual(cfg["crew"][0]["model"], "opus")
+
+    def test_an_agent_that_already_exited(self):
+        rex, world, res, text = self.to_shell({}, procs={"D": "zsh"})
+        self.assertIn("its agent has exited already", text)
+        self.assertEqual((res["exited"], res["stopped"], res["_stopped_blocks"]),
+                         (["dev"], [], []))
+
+    def test_once_the_shell_prompt_is_seen_the_slot_forgets_the_agent(self):
+        rex, world, res, text = self.to_shell({"D": "working"})
+        self.assertEqual(rc.recrew_pending_label(self.project, "dev", "restart"), "agent stop")
+        rows = rc.member_rows(rex, self.project, world)
+        self.assertEqual([r["recrew_pending"] for r in rows if r["name"] == "dev"], ["agent stop"])
+        # The agent exits; any look at the pane (a relay tick) sees the prompt.
+        world.procs["D"] = "zsh"
+        with self.project.lock():
+            self.assertEqual(rc.recrew_state(rex, world, self.project, "dev"), "shell")
+            self.project.save_state()  # as apply-pending and the relay do
+        self.assertEqual(self.project.slot("dev")["agent"], "shell")
+        self.assertIsNone(rc.old_agent_in_pane(self.project, "dev"))
+        # The user starts an agent before the pending entry is handled: left alone.
+        world.procs["D"], rex.states["D"] = "claude", "idle"
+        stopped = []
+        with self.project.lock(), mock_attr(rc, "stop_agent",
+                                            lambda r, b, p: stopped.append(b) or True):
+            done, waiting, _ = rc.apply_recrew_pending(rex, self.project, world)
+        self.assertEqual((done, stopped), ([], []))
+        self.assertEqual(waiting, [{"name": "dev", "action": "restart", "state": "working"}])
+
+    def test_the_dry_run_says_will_be_dropped(self):
+        self.project.config["crew"][0].update(effort="high")
+        plan = {"crew": [{"name": "dev", "agent": "shell"}]}
+        _, notes = rc.plan_config(self.project, plan, dry_run=True)
+        self.assertEqual(notes, ["dev is a plain shell pane now: its effort will be dropped"])
+        _, notes = rc.plan_config(self.project, plan)
+        self.assertEqual(notes, ["dev is a plain shell pane now: its effort was dropped"])
+
+    def test_plain_shell_members_show_no_effort_or_model(self):
+        self.shell_project()
+        self.project.config["defaults"] = {"effort": "medium", "model": "opus"}
+        term = self.project.member("term")
+        for key in ("effort", "model"):
+            self.assertEqual(rc.effective_setting(self.project, term, key),
+                             (None, "plain shell", None))
+            self.assertEqual(rc.setting_text(*rc.effective_setting(self.project, term, key)), "-")
+        line = [l for l in rc.settings_summary(self.project) if l.startswith("term")][0]
+        self.assertTrue(line.rstrip().endswith("effort -, model -"), line)
+        rows = rc.member_rows(RecrewRex({}), self.project,
+                              RecrewWorld(["L", "D", "R", "O", "X", "T"], {"T": "zsh"}))
+        row = [r for r in rows if r["name"] == "term"][0]
+        self.assertEqual((row["effort"]["value"], row["model"]["value"]), (None, None))
+        dev = [r for r in rows if r["name"] == "dev"][0]
+        self.assertEqual(dev["effort"], {"value": "medium", "source": "defaults"})
 
     def test_settings_files_that_arent_utf8_dont_break_anything(self):
         claude_dir = os.environ["CLAUDE_CONFIG_DIR"]

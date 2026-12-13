@@ -1146,7 +1146,11 @@ def agent_own_default(project, member, key):
 def effective_setting(project, member, key):
     """(value, source, where) of what a member's agent runs with: source is
     "member" (or "leader"), "defaults", "user default" (where = the agent's
-    own settings file) or "agent default" (value None: the agent's built-in)."""
+    own settings file), "agent default" (value None: the agent's built-in) or
+    "plain shell" (value None: no agent runs there to take one)."""
+    preset = known_preset(project, member["agent"])
+    if preset is not None and preset.get("start") is None:
+        return None, "plain shell", None
     value, source = member_setting(project, member, key)
     if value:
         if source == "own":
@@ -1177,6 +1181,9 @@ def settings_summary(project):
         preset = known_preset(project, member["agent"])
         parts = []
         for key in SETTINGS:
+            if preset is not None and preset.get("start") is None:
+                parts.append("%s -" % key)  # a plain shell: nothing to pass it to
+                continue
             value, source = member_setting(project, member, key)
             if not value:
                 own, where = agent_own_default(project, member, key)
@@ -2547,8 +2554,7 @@ def cmd_relay(args):
                     if project.state.get("recrew_pending"):
                         done, _, tell = apply_recrew_pending(rex, project, world)
                         for d in done:
-                            say("re-crew: %s %s" % ("restarted" if d["action"] == "restart"
-                                                    else "closed", d["name"]))
+                            say("re-crew: %s" % recrew_done_text(d))
                         if done:
                             project.save_state()
                     if now - last_sync >= 10:
@@ -4078,7 +4084,8 @@ def member_rows(rex, project, world):
             if where:
                 row[key]["from"] = where
         if m["name"] in (project.state.get("recrew_pending") or {}):
-            row["recrew_pending"] = project.state["recrew_pending"][m["name"]].get("action")
+            row["recrew_pending"] = recrew_pending_label(
+                project, m["name"], project.state["recrew_pending"][m["name"]].get("action"))
         if world.alive(block):
             proc = world.proc(block)
             plain = project.preset(m["agent"]).get("start") is None
@@ -4313,13 +4320,13 @@ def read_plan(path):
     return plan
 
 
-def plan_config(project, plan):
+def plan_config(project, plan, dry_run=False):
     """(the crew.json the plan asks for, notes). A copy of the current one with
     the plan's changes; keys the plan doesn't know are kept. Raises CrewError
     for a bad plan, before anything changes."""
     cfg = copy.deepcopy(project.config)
     old = {m["name"]: m for m in cfg.get("crew") or []}
-    crew, seen = [], set()
+    crew, seen, dropped = [], set(), []
     for spec in plan["crew"]:
         name = spec.get("name") if isinstance(spec, dict) else None
         if not name or not NAME_RE.match(name) or name in RESERVED_NAMES:
@@ -4349,6 +4356,19 @@ def plan_config(project, plan):
             else:
                 member[key] = value
         member.setdefault("agent", "claude")
+        if name in old and spec.get("agent") and spec["agent"] != old[name].get("agent"):
+            # Another agent: the old one's effort, model and args (those the
+            # plan doesn't give again) mean nothing to a plain shell pane.
+            preset = known_preset(project, spec["agent"])
+            if preset is not None and preset.get("start") is None:
+                gone = [k for k in ("effort", "model", "args")
+                        if k not in spec and member.pop(k, None) is not None]
+                if gone:
+                    listed = " and ".join([", ".join(gone[:-1]), gone[-1]] if len(gone) > 1
+                                          else gone)
+                    dropped.append("%s is a plain shell pane now: its %s %s dropped"
+                                   % (name, listed, "will be" if dry_run else
+                                      "was" if len(gone) == 1 else "were"))
         crew.append(member)
     cfg["crew"] = crew
     for section, keys in PLAN_SECTION_KEYS.items():
@@ -4371,7 +4391,7 @@ def plan_config(project, plan):
             cfg.pop("defaults", None)
     validate_config(cfg, project.config_path)
     new = project_with_config(project, cfg)
-    notes = []
+    notes = list(dropped)
     for m in [new.leader_cfg()] + new.members():
         new.preset(m["agent"])  # an agent nobody defined
         for key in SETTINGS:
@@ -4461,6 +4481,23 @@ def recrew_diff(project, cfg):
     return diff
 
 
+RECREW_DONE = {"restart": "restarted {}", "close": "closed {}",
+               # now a plain shell pane: its agent was stopped, or had exited
+               "stop": "stopped the old agent of {}", "exited": "the old agent of {} has exited"}
+
+
+def recrew_done_text(d):
+    return RECREW_DONE[d["action"]].format(d["name"])
+
+
+def recrew_pending_label(project, name, action):
+    """How a pending re-crew action reads: a restart of a member that is a
+    plain shell pane now only stops its old agent."""
+    if action == "restart" and project.member(name) and is_plain_shell(project, name):
+        return "agent stop"
+    return action
+
+
 def recrew_state(rex, world, project, name):
     """Whether a member can be restarted or closed now: idle, done, shell (no
     agent runs), missing (no pane), or what it's doing (working, blocked,
@@ -4475,11 +4512,39 @@ def recrew_state(rex, world, project, name):
     if proc is None:
         return "unknown"
     if is_shell_process(proc):
+        if old_agent_in_pane(project, name):
+            # The old agent has exited: from now on this is a plain shell pane,
+            # and an agent the user starts in it is theirs, never stopped.
+            slot["agent"] = project.member(name)["agent"]
+            slot.pop("session", None)
+            slot.pop("started_at", None)
         return "shell"
     member = project.member(name)
     if member and is_plain_shell(project, name):
-        return "working"  # a plain shell pane running a command: never type into it
+        if not old_agent_in_pane(project, name):
+            return "working"  # a plain shell pane running a command: never type into it
+        # It was an agent until this re-crew: what runs there is that agent,
+        # judged by its own report; with none, it may be anything (the user
+        # left it, or ran something else): "unknown", stop it yourself.
     return (rex.program_state(block, slot.get("session")) or {}).get("state") or "unknown"
+
+
+OLD_AGENT_UNKNOWN = ("%s is a plain shell pane now, but what runs in it reports no state: "
+                     "stop it yourself (re-crew types nothing there); the pane then stays a "
+                     "plain shell")
+
+
+def old_agent_in_pane(project, name):
+    """The agent a member's pane was started with, when the crew now makes it
+    a plain shell pane (a re-crew changed it) and that agent wasn't stopped
+    yet; else None."""
+    if not is_plain_shell(project, name):
+        return None
+    was = project.slot(name).get("agent")
+    if not was or was == (project.member(name) or {}).get("agent"):
+        return None
+    preset = known_preset(project, was)
+    return was if preset is not None and preset.get("start") else None
 
 
 def recrew_restart(rex, project, world, member, fresh=False, cd=None):
@@ -4498,6 +4563,13 @@ def recrew_restart(rex, project, world, member, fresh=False, cd=None):
     if fresh:
         slot.pop("session", None)
         slot.pop("started_at", None)
+    if project.preset(member["agent"]).get("start") is None:
+        # Now a plain shell pane: the old agent is stopped and nothing is typed
+        # (a cd typed there would be the only command; it opens there next time).
+        slot["agent"] = member["agent"]
+        slot.pop("session", None)
+        slot.pop("started_at", None)
+        return None
     if cd:
         rex.key(block, "ctrl+e")
         rex.key(block, "ctrl+u")
@@ -4515,7 +4587,7 @@ def apply_recrew(rex, project, world, cfg, diff, close=False):
     project.lock(); rex None when Rex is out of reach: only the config
     changes). Returns what happened; "tell" lists (name, text) to send once the
     lock is released."""
-    res = {"restarted": [], "pending": [], "opened": [], "started": [], "tell": [],
+    res = {"restarted": [], "stopped": [], "exited": [], "pending": [], "opened": [], "started": [], "tell": [],
            "closed": [], "left_open": [], "orphaned": [], "notes": []}
     project.config = cfg
     project.save_config()  # written whole and renamed into place
@@ -4620,6 +4692,9 @@ def apply_recrew(rex, project, world, cfg, diff, close=False):
         if state in READY_STATES:
             try:
                 argv = recrew_restart(rex, project, world, project.member(name), fresh, cd)
+                if argv is None and is_plain_shell(project, name):
+                    res["exited" if state == "shell" else "stopped"].append(name)
+                    continue
                 res["restarted"].append({"name": name, "fresh": fresh,
                                          "command": shell_join(argv) if argv else "(shell)"})
                 if "role" in ch and not fresh:
@@ -4630,6 +4705,8 @@ def apply_recrew(rex, project, world, cfg, diff, close=False):
         pend[name] = {"action": "restart", "since": old.get("since") or now_iso(),
                       "fresh": fresh, "cd": cd, "role": "role" in ch or old.get("role")}
         res["pending"].append({"name": name, "action": "restart", "state": state})
+        if is_plain_shell(project, name) and state == "unknown":
+            res["notes"].append(OLD_AGENT_UNKNOWN % name)
     for ch in diff["role"]:
         tell_role(project, ch["name"], res["tell"], res["notes"])
     if not pend:
@@ -4743,6 +4820,8 @@ def recrew_pending_step(rex, project, world, name, p, tell):
         argv = recrew_restart(rex, project, world, member, bool(p.get("fresh")), p.get("cd"))
     except CrewError as e:
         return ("wait", str(e))
+    if argv is None and is_plain_shell(project, name):
+        return ("done", {"name": name, "action": "exited" if state == "shell" else "stop"})
     if p.get("role") and not p.get("fresh"):
         tell_role(project, name, tell, [])
     return ("done", {"name": name, "action": "restart", "fresh": bool(p.get("fresh")),
@@ -4751,6 +4830,10 @@ def recrew_pending_step(rex, project, world, name, p, tell):
 
 def recrew_lines(project, diff, states, notes, dry_run):
     """The plan's effect, as text."""
+    def new_shell(ch):
+        agent = (ch["fields"].get("agent") or [None, None])[1]
+        preset = known_preset(project, agent) if agent else None
+        return preset is not None and preset.get("start") is None
     new_crew = {m["name"]: m for m in project.members()}
     lines = []
     show = lambda pair: "%s (%s)" % tuple(pair) if pair[0] else "- (%s)" % pair[1]
@@ -4777,6 +4860,16 @@ def recrew_lines(project, diff, states, notes, dry_run):
         if set(ch["fields"]) == {"cwd"} and is_plain_shell(project, ch["name"]):
             lines.append("  ~ %-12s %s; a plain shell pane: opens there next time, nothing "
                          "typed" % (ch["name"], "; ".join(parts)))
+            continue
+        if new_shell(ch):
+            # An agent member made a plain shell pane: its agent stops, nothing starts.
+            stop = ("its agent has exited already" if state == "shell" else
+                    "its agent stops now" if state in READY_STATES else
+                    "no pane" if state == "missing" else
+                    "what runs there reports no state: stop it yourself" if state == "unknown"
+                    else "its agent stops once idle (now %s)" % state)
+            lines.append("  ~ %-12s %s; %s, then it stays a plain shell (nothing typed)"
+                         % (ch["name"], "; ".join(parts), stop))
             continue
         lines.append("  ~ %-12s %s; %s%s" % (ch["name"], "; ".join(parts), when,
                                              ", new session" if ch["fresh"] else
@@ -4819,10 +4912,11 @@ def cmd_recrew(args):
             print(json.dumps({"done": done, "pending": waiting}, indent=2, ensure_ascii=False))
             return
         for d in done:
-            print("%s %s%s" % ("restarted" if d["action"] == "restart" else "closed", d["name"],
+            print("%s%s" % (recrew_done_text(d),
                                " (new session)" if d.get("fresh") else ""))
         for w in waiting:
-            print("still pending: %s %s (now %s)" % (w["action"], w["name"], w["state"]))
+            print("still pending: %s %s (now %s)" % (recrew_pending_label(
+                project, w["name"], w["action"]), w["name"], w["state"]))
         if not done and not waiting:
             print("nothing pending")
         return
@@ -4834,7 +4928,7 @@ def cmd_recrew(args):
         # written it since this command started): the plan goes on top of that.
         fresh = reload_project(project)
         project.config, project.config_path = fresh.config, fresh.config_path
-        cfg, notes = plan_config(project, plan)
+        cfg, notes = plan_config(project, plan, dry_run=args.dry_run)
         diff = recrew_diff(project, cfg)
         world = World(rex) if rex else None
         states = {n: recrew_state(rex, world, project, n)
@@ -4869,6 +4963,10 @@ def cmd_recrew(args):
         print(line)
     for r in res["restarted"]:
         print("  restarted %s%s" % (r["name"], " (new session)" if r["fresh"] else ""))
+    for name in res["stopped"]:
+        print("  stopped %s's agent: a plain shell pane now" % name)
+    for name in res["exited"]:
+        print("  the old agent of %s has exited: a plain shell pane now" % name)
     for name in res["opened"]:
         print("  opened %s" % name)
     for t in told:
@@ -4878,8 +4976,9 @@ def cmd_recrew(args):
     for lo in res["left_open"]:
         print("  %s's pane %s is left open: %s" % (lo["name"], lo["block_id"], lo["why"]))
     for p in res["pending"]:
+        action = recrew_pending_label(project, p["name"], p["action"])
         print("  %s pending: %s (now %s); `%s recrew --apply-pending` or the relay does it "
-              "once idle" % (p["action"], p["name"], p["state"], project.cli()))
+              "once idle" % (action, p["name"], p["state"], project.cli()))
     for o in res["orphaned"]:
         print("  held for %s (removed), from %s: %s" % (o["to"], o["from"], o["text"]))
     for n in notes + res["notes"]:
