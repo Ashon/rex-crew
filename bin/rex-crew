@@ -3630,27 +3630,26 @@ def same_app_on_host(apps, app):
     return same[0] if len(same) == 1 else None
 
 
-def switch_app(rex_bin, host, session_id, window_id, client=None, timeout=10.0):
-    """Ask this machine's Rex app to show a tab on another host.
+def rex_apps(rex_bin, prefix, timeout):
+    """(the Rex apps a server lists, None and why when it can't list them)."""
+    code, out, err = run_rex(rex_bin, prefix + ["client", "ls", "--json"], timeout)
+    if code != 0:
+        return None, first_line(err) or "no answer"
+    try:
+        return app_clients(json.loads(out or "{}")), None
+    except ValueError:
+        return None, "unreadable client list"
 
-    Returns None on success, else a sentence saying why it didn't. Client
-    actions need Remote Control on in the app. The app is asked through this
-    machine's server first, then through its own connection to the host.
-    """
-    def ls(prefix):
-        code, out, err = run_rex(rex_bin, prefix + ["client", "ls", "--json"], timeout)
-        if code != 0:
-            return None, first_line(err)
-        try:
-            return app_clients(json.loads(out or "{}")), None
-        except ValueError:
-            return None, "unreadable client list"
 
-    apps, err = ls([])
+def local_app(rex_bin, client=None, session=None, timeout=10.0):
+    """(this machine's Rex app to switch, None and why). client names it (an
+    action passes the app that ran it); else the one showing session (or this
+    pane's), else the only one."""
+    apps, err = rex_apps(rex_bin, [], timeout)
     if apps is None:
-        return "could not list Rex apps: %s" % err
-    my_session = None
-    if os.environ.get("REX_BLOCK") and not client:
+        return None, "could not list Rex apps: %s" % err
+    my_session = session
+    if my_session is None and os.environ.get("REX_BLOCK") and not client:
         code, out, _ = run_rex(rex_bin, ["whoami", "--json"], timeout)
         if code == 0:
             try:
@@ -3660,26 +3659,61 @@ def switch_app(rex_bin, host, session_id, window_id, client=None, timeout=10.0):
     app = pick_local_app(apps, my_session, client)
     if app is None:
         if client:
-            return "no Rex app %r here (see `rex client ls`)" % client
-        return ("%d Rex apps are connected; pass --client to choose one" % len(apps)
-                if apps else "no Rex app is connected")
+            return None, "no Rex app %s here" % (
+                "…" + client[-6:] if client.startswith("client:") else repr(client))
+        return None, ("%d Rex apps are connected; pass --client to choose one" % len(apps)
+                      if apps else "no Rex app is connected")
+    return app, None
+
+
+def show_tab(rex_bin, app, host, session_id, window_id, timeout=10.0):
+    """Ask app (this machine's Rex app) to show a tab. (None, False) when it
+    did, else (why, slow): slow when the host didn't answer or couldn't list
+    its apps, as opposed to a quick refusal. A tab on another host is asked for
+    only through the app's own connection to that host: this machine's server
+    doesn't have that session, and the app answers a session.select for it
+    with "Go to Session could not be completed"."""
     select = ["do", "session.select", "--args",
               json.dumps({"session_id": session_id, "window_id": window_id})]
-    code, _, err1 = run_rex(rex_bin, ["-C", app["client_id"]] + select, timeout)
-    if code == 0:
-        return None
-    remote_apps, err = ls(["-S", host]) if host else ([], None)
-    remote = same_app_on_host(remote_apps or [], app)
-    if remote is not None:
-        code, _, err2 = run_rex(rex_bin, ["-S", host, "-C", remote["client_id"]] + select,
-                                timeout)
+    deadline = time.monotonic() + timeout
+    left = lambda: max(0.5, deadline - time.monotonic())
+    if host is None:
+        code, _, err1 = run_rex(rex_bin, ["-C", app["client_id"]] + select, timeout)
         if code == 0:
-            return None
-        err1 = err2 or err1
+            return None, False
+    else:
+        remote_apps, err = rex_apps(rex_bin, ["-S", host], timeout)
+        if remote_apps is None:
+            return "could not list the Rex apps on %s: %s" % (host_short(host), err), True
+        remote = same_app_on_host(remote_apps, app)
+        if remote is None:
+            return ("this Rex app isn't connected to %s; connect to it in the app"
+                    % host_short(host)), False
+        code, _, err1 = run_rex(rex_bin, ["-S", host, "-C", remote["client_id"]] + select,
+                                left())
+        if code == 0:
+            return None, False
+        if code is None:  # no answer in time
+            return "%s didn't answer: %s" % (host_short(host), err1), True
     why = re.sub(r"^error:\s*", "", first_line(err1), flags=re.I) or "it refused"
     if "remote control" not in why.lower():
         why += "; switching from the CLI needs Remote Control on in the app"
-    return "opened, but the Rex app didn't switch to it: %s" % why
+    return "the Rex app didn't switch to it: %s" % why, False
+
+
+def switch_app(rex_bin, host, session_id, window_id, client=None, timeout=10.0,
+               session=None):
+    """Ask this machine's Rex app to show a tab, here or on another host.
+    Returns None on success, else a sentence saying why it didn't. Client
+    actions need Remote Control on in the app. session names the session the
+    caller looks at, to pick the app when several are connected. timeout is
+    for the whole of it."""
+    deadline = time.monotonic() + timeout
+    app, why = local_app(rex_bin, client, session, min(2.0, timeout))
+    if app is None:
+        return why
+    return show_tab(rex_bin, app, host, session_id, window_id,
+                    max(0.5, deadline - time.monotonic()))[0]
 
 
 def check_not_this_machine(rex_bin, host, timeout):
@@ -3732,8 +3766,10 @@ def cmd_open_remote(args):
                         "on that host instead")
     rex_bin = find_rex()
     timeout = OPEN_TIMEOUT if args.timeout is None else args.timeout
+    deadline = time.monotonic() + timeout  # for the host's part; the switch adds 5 s at most
     check_not_this_machine(rex_bin, args.host, min(timeout, HOST_TIMEOUT * 2))
-    result = host_action(rex_bin, args.host, "crew_open", {"project": name}, timeout=timeout)
+    result = host_action(rex_bin, args.host, "crew_open", {"project": name},
+                         timeout=max(1.0, deadline - time.monotonic()))
     if not isinstance(result, dict) or not result.get("session_id"):
         raise CrewError("%s: crew_open returned no tab" % args.host)
     result = normalize_lua_lists(result)
@@ -3741,9 +3777,14 @@ def cmd_open_remote(args):
     note = None
     if not args.no_focus:
         note = switch_app(rex_bin, args.host, result["session_id"], result.get("window_id"),
-                          args.client)
+                          args.client, timeout=5.0)
     result["switched"] = (not args.no_focus) and note is None
+    if result["switched"]:
+        mark_slow(args.host, None)  # it answers: the cycle keys may ask it again
     if note:
+        result["switch_why"] = short_switch_why(note)
+        result["host_name"] = host_short(args.host)
+        note = "opened, but " + note
         result["switch_error"] = note
         print("rex-crew: %s" % note, file=sys.stderr)
     report_up(result, args.json)
@@ -4243,7 +4284,7 @@ def run_rex(rex_bin, argv, timeout, env=None):
         p = subprocess.run([rex_bin] + list(argv), capture_output=True, text=True,
                            timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
-        return None, "", "no answer within %gs" % timeout
+        return None, "", "no answer within %ds" % max(1, round(timeout))
     except OSError as e:
         return None, "", str(e)
     err = (p.stderr or "").strip() or (p.stdout or "").strip() or "exit status %d" % p.returncode
@@ -4537,6 +4578,111 @@ def current_tab(tabs, block=None, session=None):
     return None
 
 
+CYCLE_SLOW_KEEP = 120       # seconds a host that didn't answer is skipped by the keys
+CYCLE_BUDGET = 3.0          # seconds a keypress may spend asking other hosts
+
+
+def cycle_slow_path():
+    return os.path.join(state_home(), "cycle-slow-hosts.json")
+
+
+def cycle_slow(host, now=None):
+    """Why host was skipped lately for not answering (only slow failures are
+    kept: a refusal takes a fraction of a second and may be lifted any time)."""
+    now = time.time() if now is None else now
+    try:
+        entry = (read_json(cycle_slow_path(), {}) or {}).get(host) or {}
+    except CrewError:
+        return None
+    if 0 <= now - float(entry.get("at") or 0) < CYCLE_SLOW_KEEP:
+        return entry.get("why")
+    return None
+
+
+def mark_slow(host, why=None, now=None):
+    """Remember a host that didn't answer, or (why None) forget it."""
+    try:
+        data = read_json(cycle_slow_path(), {}) or {}
+    except CrewError:
+        data = {}
+    if why is None:
+        if host not in data:
+            return
+        data.pop(host)
+    else:
+        data[host] = {"at": time.time() if now is None else now, "why": why}
+    try:
+        os.makedirs(state_home(), exist_ok=True)
+        write_json(cycle_slow_path(), data)
+    except OSError:
+        pass  # it is asked again next time
+
+
+def app_cycle(rex_bin, tabs, direction, cur, client=None, session=None, budget=None):
+    """For an action: the tab the Rex app that ran it can show, going round from
+    cur. A tab here, it shows itself (the action asks it); a tab on another host
+    only if the app switches to it through its own connection to that host,
+    which needs Remote Control. A host that refuses is skipped for this round;
+    one that doesn't answer for a while; past the time budget, the rest are.
+    Returns (index or None, switched, {host: why} for the hosts skipped)."""
+    n = len(tabs)
+    if not n:
+        return None, False, {}
+    step = 1 if direction == "next" else -1
+    start = (0 if step == 1 else n - 1) if cur is None else (cur + step) % n
+    refused = {}
+    app, app_why = None, None
+    budget = CYCLE_BUDGET if budget is None else budget
+    deadline = time.monotonic() + budget
+    for k in range(n):
+        j = (start + k * step) % n
+        if j == cur:
+            continue
+        t = tabs[j]
+        host = t["host"]
+        if host is None:
+            return j, False, refused
+        if host in refused:
+            continue
+        why = cycle_slow(host)
+        if why is None and app is None and app_why is None:
+            app, app_why = local_app(rex_bin, client, session, timeout=min(2.0, budget))
+        if why is None and app is None:
+            why = app_why
+        if why is None:
+            left = deadline - time.monotonic()
+            if left < 0.5:
+                why = "no time left to ask (%ds per key press)" % round(budget)
+            else:
+                why, slow = show_tab(rex_bin, app, host, t["tab"]["session_id"],
+                                     t["tab"]["window_id"], timeout=left)
+                if why is None:
+                    mark_slow(host, None)
+                    return j, True, refused
+                if slow:
+                    mark_slow(host, why)
+        refused[host] = why
+    return None, False, refused
+
+
+def short_switch_why(why):
+    why = re.sub(r"^the Rex app didn't switch to it: ", "", why)
+    return re.sub(r"; switching from the CLI needs Remote Control on in the app$",
+                  " (needs Remote Control)", why)
+
+
+def skipped_notice(tabs, refused, found):
+    """What to tell the user about the other hosts' tabs the app couldn't show:
+    "can't show pro's tabs (a, b): Remote Control is off"."""
+    parts = []
+    for host, why in refused.items():
+        names = [t["name"] for t in tabs if t["host"] == host]
+        why = short_switch_why(why)
+        parts.append("%s's tab%s (%s): %s" % (host_short(host), "" if len(names) == 1 else "s",
+                                             ", ".join(names), why))
+    return ("skipped " if found else "can't show ") + "; ".join(parts)
+
+
 def cycle_target(tabs, direction, current):
     """The tab to go to: the next or previous one, wrapping around; from no
     current tab, next is the first and prev the last."""
@@ -4560,9 +4706,19 @@ def cmd_cycle(args):
     tabs = tab_order(local, remote)
     block = args.block or (None if args.session else os.environ.get("REX_BLOCK"))
     cur = current_tab(tabs, block, args.session)
-    i = cycle_target(tabs, args.direction, cur)
+    switched, refused = False, {}
+    if args.app:
+        i, switched, refused = app_cycle(rex_bin, tabs, args.direction, cur, args.client,
+                                         args.session)
+    else:
+        i = cycle_target(tabs, args.direction, cur)
     result = {"target": None, "from": None, "index": i, "count": len(tabs),
               "hosts_age": None if age is None else round(age, 1)}
+    if args.app:
+        result["switched"] = switched
+        if refused:
+            result["skipped"] = {host_short(h): w for h, w in refused.items()}
+            result["notice"] = skipped_notice(tabs, refused, i is not None)
     if cur is not None:
         result["from"] = tabs[cur]["label"]
     if i is not None:
@@ -4571,7 +4727,7 @@ def cmd_cycle(args):
                             "label": t["label"], "session_id": t["tab"]["session_id"],
                             "window_id": t["tab"]["window_id"]}
     note = None
-    if result["target"] and not args.no_focus:
+    if result["target"] and not args.no_focus and not args.app:
         t = result["target"]
         if t["host"] is None:
             focus(Rex(), t["session_id"], t["window_id"], args.client)
@@ -4580,13 +4736,18 @@ def cmd_cycle(args):
         result["switched"] = note is None
         if note:
             result["switch_error"] = note
+    if args.app and i is None and cur is not None and not refused:
+        result["stay"] = True  # the only crew tab is this one: nothing to do
     if args.json:
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return
     if result["target"] is None:
-        print("no crew project tab is open")
+        print(result.get("notice") or ("this is the only crew tab" if result.get("stay")
+                                       else "no crew project tab is open"))
         return
     print("%s (%d of %d)" % (result["target"]["label"], i + 1, len(tabs)))
+    if result.get("notice"):
+        print("rex-crew: %s" % result["notice"], file=sys.stderr)
     if note:
         print("rex-crew: %s" % note, file=sys.stderr)
 
@@ -5948,6 +6109,10 @@ def build_parser():
     sp.add_argument("--no-focus", action="store_true",
                     help="only print the target; don't switch to it")
     sp.add_argument("--client", help="the Rex app to switch (see `rex client ls`)")
+    sp.add_argument("--app", action="store_true",
+                    help="for shift+cmd+k/j: go only to a tab the Rex app can show, switching "
+                    "it to another host's tab itself when it allows that (Remote Control), "
+                    "and say which tabs it skipped")
     sp.add_argument("--refresh", action="store_true",
                     help="refresh the other hosts' list of open tabs and exit")
     sp.add_argument("--json", action="store_true")

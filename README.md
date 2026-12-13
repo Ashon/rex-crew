@@ -241,7 +241,9 @@ again with their previous session, and the tab is brought to the front.
 
 The picker also lists the projects of every host in `rex hosts`, each labeled
 `name · host`, this machine's first. Picking one opens it on that host and
-switches this Rex app to its tab. From a terminal:
+switches this Rex app to its tab when it can (that needs Remote Control on in
+the app); otherwise it opens there and says the app didn't switch. From a
+terminal:
 
 ```sh
 rex-crew projects --all-hosts        # this machine, then every host in `rex hosts`
@@ -275,9 +277,12 @@ config on both machines (`rex config reload`).
 ### Cycling through open projects
 
 **Crew: Next Project** (shift+cmd+k) and **Crew: Previous Project**
-(shift+cmd+j) go to the next or previous crew project whose tab is open, on
-this Mac and on other hosts. The order is this Mac's projects by name, then
-each host's in `rex hosts` order, and it wraps around. The current tab is the
+(shift+cmd+j) go to the next or previous crew project whose tab is open and
+that this Rex app can show: this Mac's, and another host's only when Remote
+Control is on in the app. Other hosts' tabs are skipped otherwise; with
+nothing left to go to, the key shows an error naming the skipped tabs (pick
+one in the sidebar, or use **Crew: Open Project…**). The order is this Mac's
+projects by name, then each host's in `rex hosts` order, and it wraps around. The current tab is the
 one with the focused pane; from a tab that isn't a crew project's tab (even
 one in a crew project's session), next goes to the first project and
 previous to the last. Cycling never opens a tab.

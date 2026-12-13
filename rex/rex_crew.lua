@@ -226,9 +226,24 @@ end
 -- Shows the next or previous open crew project tab. `rex-crew cycle` works out
 -- which: the other hosts' tabs come from a cache it keeps fresh in the
 -- background, so a keypress doesn't wait on a slow host.
+--
+-- The app that ran the action can be asked (rex.client.queue) to show only a
+-- session of this server: it answers a session.select for another host's
+-- session with "Go to Session could not be completed". With --app, rex-crew
+-- switches the app to another host's tab itself, through the app's own
+-- connection to that host (it needs Remote Control), and otherwise skips that
+-- host's tabs and says so; with no tab left to go to, that becomes an error,
+-- which the app shows.
 local function cycle(crew, cfg, direction)
   return function(ctx, args)
     local argv = { "cycle", direction, "--json", "--no-focus" }
+    if ctx.origin ~= "api" then
+      argv[#argv + 1] = "--app"
+      if ctx.client_id then  -- the app that ran this, when several are connected
+        argv[#argv + 1] = "--client"
+        argv[#argv + 1] = ctx.client_id
+      end
+    end
     if ctx.block_id then
       argv[#argv + 1] = "--block"
       argv[#argv + 1] = ctx.block_id
@@ -241,16 +256,23 @@ local function cycle(crew, cfg, direction)
     local res = rex.json.decode(crew(argv, 20))
     local t = type(res) == "table" and res.target or nil
     if type(t) ~= "table" then
-      error("rex-crew: no crew project tab is open", 0)
+      if type(res) == "table" and res.stay then return res end  -- the only crew tab
+      local notice = type(res) == "table" and res.notice or nil
+      error("rex-crew: " .. (notice or "no crew project tab is open"), 0)
     end
     if type(t.host) ~= "string" or t.host == "" then
       pcall(rex.session.focus_window, { session_id = t.session_id, window_id = t.window_id })
+      -- From the CLI there is no app to switch, so don't wait on one.
+      if ctx.origin ~= "api" then
+        local ok, err = pcall(rex.client.queue, "session.select",
+          { session_id = t.session_id, window_id = t.window_id })
+        if not ok then
+          error("rex-crew: couldn't show " .. tostring(t.label) .. ": " .. tostring(err), 0)
+        end
+      end
     end
-    -- From the CLI there is no app to switch, so don't wait on one.
-    if ctx.origin ~= "api" then
-      pcall(rex.client.queue, "session.select",
-        { session_id = t.session_id, window_id = t.window_id })
-    end
+    -- Another host's tab: rex-crew switched the app already (res.switched).
+    -- Never queue it here, where that session doesn't exist.
     return res
   end
 end
@@ -277,9 +299,24 @@ local function define_actions(crew, cfg)
 
       local res
       if host then
-        -- Rex runs crew_open on that host, from its own config.
-        res = rex.json.decode(crew({ "open", "--host", host, name, "--json", "--no-focus",
-                                     "--timeout", "45" }, 55))
+        -- Rex runs crew_open on that host, from its own config. rex-crew then
+        -- switches the app to it through the app's own connection to that host
+        -- (Remote Control); this server doesn't have that session.
+        local argv = { "open", "--host", host, name, "--json", "--timeout", "35" }
+        if ctx.origin == "api" then
+          argv[#argv + 1] = "--no-focus"
+        elseif ctx.client_id then
+          argv[#argv + 1] = "--client"
+          argv[#argv + 1] = ctx.client_id
+        end
+        -- 35 s for the host (its check included), at most 5 s to switch the app:
+        -- 40 s and the start-up, well under the 55 s limit.
+        res = rex.json.decode(crew(argv, 55))
+        if ctx.origin ~= "api" and res.switch_why then
+          error("rex-crew: opened " .. tostring(res.project or name) .. " on "
+                .. tostring(res.host_name or host) .. ", but can't show it: "
+                .. tostring(res.switch_why), 0)
+        end
       else
         local argv = { "open", name, "--json", "--no-focus" }
         if ctx.session_id and not ctx.server then
@@ -292,7 +329,7 @@ local function define_actions(crew, cfg)
       -- The tab may be in another session, or on another host. Ask the app
       -- that ran the action to show it. From the CLI there is no such app, so
       -- don't wait on one.
-      if ctx.origin ~= "api" and (host or res.session_id ~= ctx.session_id) then
+      if ctx.origin ~= "api" and not host and res.session_id ~= ctx.session_id then
         pcall(rex.client.queue, "session.select",
           { session_id = res.session_id, window_id = res.window_id })
       end

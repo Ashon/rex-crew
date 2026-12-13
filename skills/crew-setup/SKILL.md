@@ -113,11 +113,15 @@ here after Rex or the computer restarts:
 
 Both open this project's tab, or rebuild it, and resume each agent's session.
 shift+cmd+k / shift+cmd+j (**Crew: Next/Previous Project**) cycle through
-crew tabs that are already open, on this Mac and other hosts.
+crew tabs that are already open: this Mac's, and other hosts' only when
+Remote Control is on in the Rex app (otherwise they are skipped, and with
+nothing to go to the key says which, so pick one in the sidebar or use
+**Crew: Open Project…**).
 The picker also lists projects on the other hosts in `rex hosts`, labeled by
 host. From a terminal, `rex-crew projects --all-hosts` lists them and
 `rex-crew open --host HOST PROJECT` opens one there and switches the Rex app
-to it (that needs Remote Control on in Rex).
+to it (that needs Remote Control on in Rex). Picking another host's project
+in the picker does the same, and says so when the app can't switch.
 
 Then read your own brief with `rex-crew brief leader` and lead the crew as the
 crew-lead skill describes. From now on you are the orchestrator: you delegate

@@ -1906,6 +1906,120 @@ class CycleCommandTest(TempHomeCase):
         self.assertEqual((res["index"], res["count"], res["hosts_age"]), (1, 2, 3.0))
         self.assertEqual(calls, [])
 
+    APP = {"client_id": "client:air", "info": {"kind": "app", "label": "Air"}}
+
+    def run_app(self, argv, local, remote, answers=None, slow=False, app=APP):
+        """answers: host -> why (None: it switched). Returns (code, result,
+        hosts asked, local app lookups)."""
+        asked, looked = [], []
+
+        def find_app(rex_bin, client=None, session=None, timeout=10.0):
+            looked.append((client, session))
+            return (app, None) if app else (None, "no Rex app is connected")
+
+        def show(rex_bin, the_app, host, sid, wid, timeout=10.0):
+            asked.append((host, sid, wid, the_app["client_id"]))
+            why = (answers or {}).get(host)
+            return why, bool(why and slow)
+
+        out = io.StringIO()
+        with mock_attr(rc, "find_rex", lambda: "rex"), \
+                mock_attr(rc, "local_project_rows", lambda tabs=False: local), \
+                mock_attr(rc, "remote_tab_rows", lambda rex_bin: (remote, 1.0)), \
+                mock_attr(rc, "focus", lambda *a: self.fail("focused from the CLI")), \
+                mock_attr(rc, "local_app", find_app), mock_attr(rc, "show_tab", show), \
+                contextlib.redirect_stdout(out):
+            code = rc.main(["cycle"] + argv + ["--json", "--no-focus", "--app"])
+        return code, json.loads(out.getvalue()), asked, looked
+
+    def one_here(self):
+        return [{"name": "b", "crew": [], "config": True,
+                 "tab": {"session_id": "s1", "window_id": "w1", "blocks": ["blk-b"]}}]
+
+    def two_on_pro(self):
+        return [tab_row("p", "pro.ts.net", "rs", "rw", ["blk-p"]),
+                tab_row("q", "pro.ts.net", "rs", "rq", ["blk-q"])]
+
+    def test_app_skips_a_host_that_refuses_and_says_so_briefly(self):
+        why = "the Rex app didn't switch to it: Remote Control is off"
+        code, res, asked, looked = self.run_app(
+            ["next", "--block", "blk-b", "--session", "s1", "--client", "client:air"],
+            self.one_here(), self.two_on_pro(), {"pro.ts.net": why})
+        self.assertEqual(code, 0)
+        self.assertIsNone(res["target"])
+        self.assertEqual(asked, [("pro.ts.net", "rs", "rw", "client:air")])  # once per host
+        self.assertEqual(looked, [("client:air", "s1")])  # the action's app, looked up once
+        self.assertEqual(res["notice"], "can't show pro's tabs (p, q): Remote Control is off")
+        self.assertNotIn("stay", res)
+        # A refusal is quick and may be lifted any moment: asked again next time.
+        code, res, asked, _ = self.run_app(["prev", "--block", "blk-b"], self.one_here(),
+                                           self.two_on_pro(), {})
+        self.assertEqual(len(asked), 1)
+        self.assertEqual((res["target"]["name"], res["switched"]), ("q", True))
+
+    def test_app_remembers_only_a_host_that_doesnt_answer(self):
+        why = "could not list the Rex apps on pro: no answer within 3s"
+        code, res, asked, _ = self.run_app(["next", "--block", "blk-b"], self.one_here(),
+                                           self.two_on_pro(), {"pro.ts.net": why}, slow=True)
+        self.assertEqual(len(asked), 1)
+        code, res, asked, looked = self.run_app(["next", "--block", "blk-b"], self.one_here(),
+                                                self.two_on_pro(), {})
+        self.assertEqual((asked, looked), ([], []))  # skipped without asking
+        self.assertIn("no answer", res["notice"])
+        with mock_attr(rc.time, "time", lambda: 10 ** 10):  # long after: asked again
+            code, res, asked, _ = self.run_app(["next", "--block", "blk-b"], self.one_here(),
+                                               self.two_on_pro(), {})
+        self.assertEqual(res["target"]["name"], "p")
+        # A switch that works forgets the host's entry.
+        rc.mark_slow("pro.ts.net", "slow")
+        self.assertIsNotNone(rc.cycle_slow("pro.ts.net"))
+        with mock_attr(rc, "cycle_slow", lambda h, now=None: None):
+            self.run_app(["next", "--block", "blk-b"], self.one_here(), self.two_on_pro(), {})
+        self.assertIsNone(rc.cycle_slow("pro"))  # it answered: the keys ask it again
+
+    def test_app_stops_asking_when_the_time_is_up(self):
+        remote = self.two_on_pro() + [tab_row("r", "far.ts.net", "fs", "fw", ["blk-r"])]
+        with mock_attr(rc, "CYCLE_BUDGET", 0.0):
+            code, res, asked, _ = self.run_app(["next", "--block", "blk-b"], self.one_here(),
+                                               remote, {})
+        self.assertEqual(asked, [])
+        self.assertIn("no time left", res["notice"])
+        self.assertIn("far's tab (r)", res["notice"])
+
+    def test_app_stays_put_on_the_only_crew_tab(self):
+        code, res, asked, _ = self.run_app(["next", "--block", "blk-b"], self.one_here(), [])
+        self.assertEqual((res["target"], res.get("stay"), asked), (None, True, []))
+        self.assertNotIn("notice", res)
+
+    def test_app_goes_on_to_a_tab_here(self):
+        local = [{"name": "a", "crew": [], "config": True,
+                  "tab": {"session_id": "s0", "window_id": "w0", "blocks": ["blk-a"]}}] + \
+            self.one_here()
+        remote = [tab_row("p", "pro.ts.net", "rs", "rw", ["blk-p"])]
+        code, res, asked, _ = self.run_app(["next", "--block", "blk-b"], local, remote,
+                                           {"pro.ts.net": "Remote Control is off"})
+        self.assertEqual(res["target"]["name"], "a")  # past pro's tab, round to a
+        self.assertFalse(res["switched"])
+        self.assertEqual(res["notice"], "skipped pro's tab (p): Remote Control is off")
+
+    def test_app_switches_to_another_hosts_tab_when_it_may(self):
+        remote = [tab_row("p", "pro.ts.net", "rs", "rw", ["blk-p"])]
+        code, res, asked, _ = self.run_app(["next", "--block", "blk-b"], self.one_here(),
+                                           remote, {})
+        self.assertEqual((res["target"]["name"], res["switched"]), ("p", True))
+        self.assertNotIn("notice", res)
+        # A tab here needs no asking: the action shows it.
+        code, res, asked, looked = self.run_app(["next", "--block", "blk-p"], self.one_here(),
+                                                remote, {"pro.ts.net": "x"})
+        self.assertEqual((res["target"]["name"], res["switched"], asked, looked),
+                         ("b", False, [], []))
+
+    def test_app_without_an_app_says_why(self):
+        code, res, asked, _ = self.run_app(["next", "--block", "blk-b"], self.one_here(),
+                                           self.two_on_pro(), {}, app=None)
+        self.assertEqual(asked, [])
+        self.assertEqual(res["notice"], "can't show pro's tabs (p, q): no Rex app is connected")
+
     def test_wraps_to_this_machine_and_focuses_it(self):
         local, remote = self.rows()
         env = dict(os.environ, REX_BLOCK="blk-p")  # this pane is the Pro's tab
@@ -5144,7 +5258,7 @@ class AppSwitchTest(unittest.TestCase):
         self.assertIs(rc.same_app_on_host([self.OTHER, remote_air], self.AIR), remote_air)
         self.assertIsNone(rc.same_app_on_host([self.OTHER], self.AIR))
 
-    def switch(self, answers, client=None):
+    def switch(self, answers, client=None, host="pro", session=None):
         calls = []
 
         def fake(rex_bin, argv, timeout):
@@ -5157,41 +5271,63 @@ class AppSwitchTest(unittest.TestCase):
         env = dict(os.environ)
         env.pop("REX_BLOCK", None)
         with mock_attr(rc, "run_rex", fake), mock_env(env):
-            return rc.switch_app("rex", "pro", "session:r", "window:r", client), calls
+            return rc.switch_app("rex", host, "session:r", "window:r", client,
+                                 session=session), calls
 
     def ls(self, *clients):
         return (0, json.dumps({"clients": list(clients)}), "")
 
     def test_local_server_switches(self):
         note, calls = self.switch([
-            (["-S", "client"], self.ls()),
             (["client", "ls"], self.ls(self.AIR, self.CLI)),
             (["session.select"], (0, "", "")),
-        ])
+        ], host=None)
         self.assertIsNone(note)
         select = calls[-1]
         self.assertEqual(select[:2], ["-C", "client:air-local"])
         self.assertEqual(json.loads(select[select.index("--args") + 1]),
                          {"session_id": "session:r", "window_id": "window:r"})
 
-    def test_falls_back_to_the_apps_connection_on_the_host(self):
+    def test_another_hosts_tab_goes_only_through_the_apps_connection_there(self):
+        # This server doesn't have that session: the app would answer "Go to
+        # Session could not be completed".
         remote_air = dict(self.AIR, client_id="client:air-remote")
         note, calls = self.switch([
             (["-S", "pro", "client", "ls"], self.ls(remote_air)),
             (["client", "ls"], self.ls(self.AIR)),
             (["-S", "pro", "-C", "client:air-remote"], (0, "", "")),
-            (["-C", "client:air-local"], (1, "", "remote control is off")),
         ])
         self.assertIsNone(note)
         self.assertEqual(calls[-1][:4], ["-S", "pro", "-C", "client:air-remote"])
+        self.assertFalse([c for c in calls if "session.select" in c and "-S" not in c])
+
+    def test_picks_the_app_by_the_callers_session(self):
+        both = [dict(self.AIR, session_ids=["session:mine"]), self.OTHER]
+        note, calls = self.switch([
+            (["client", "ls"], self.ls(*both)),
+            (["session.select"], (0, "", "")),
+        ], host=None, session="session:mine")
+        self.assertIsNone(note)
+        self.assertEqual(calls[-1][:2], ["-C", "client:air-local"])
 
     def test_reports_why_it_did_not_switch(self):
+        remote_air = dict(self.AIR, client_id="client:air-remote")
         note, _ = self.switch([
-            (["-S", "pro", "client", "ls"], self.ls()),
+            (["-S", "pro", "client", "ls"], self.ls(remote_air)),
             (["client", "ls"], self.ls(self.AIR)),
             (["session.select"], (1, "", "Error: Remote Control is off")),
         ])
-        self.assertIn("Remote Control", note)
+        self.assertEqual(note, "the Rex app didn't switch to it: Remote Control is off")
+        note, _ = self.switch([
+            (["-S", "pro", "client", "ls"], self.ls()),
+            (["client", "ls"], self.ls(self.AIR)),
+        ])
+        self.assertIn("isn't connected to pro", note)
+        note, _ = self.switch([
+            (["-S", "pro", "client", "ls"], (1, "", "Error: host unreachable")),
+            (["client", "ls"], self.ls(self.AIR)),
+        ])
+        self.assertIn("could not list the Rex apps on pro", note)
         note, _ = self.switch([(["client", "ls"], self.ls(self.AIR, self.OTHER))])
         self.assertIn("--client", note)
         note, _ = self.switch([(["client", "ls"], self.ls())])
@@ -5208,7 +5344,7 @@ class OpenRemoteTest(TempHomeCase):
             calls["action"] = (host, name, args, timeout)
             return result
 
-        def switch(rex_bin, host, sid, wid, client=None):
+        def switch(rex_bin, host, sid, wid, client=None, timeout=10.0):
             calls["switch"] = (host, sid, wid, client)
             return note
 
@@ -5229,11 +5365,13 @@ class OpenRemoteTest(TempHomeCase):
               "created_window": False, "added": {}, "started": {}}
 
     def test_opens_and_switches(self):
+        rc.mark_slow("pro", "no answer within 3s")  # an earlier key press timed out
         code, out, err, calls = self.run_cli(["open", "--host", "pro", "p", "--json"],
                                              self.RESULT)
         self.assertEqual(code, 0, err)
         self.assertEqual(calls["action"][:3], ("pro", "crew_open", {"project": "p"}))
-        self.assertEqual(calls["action"][3], rc.OPEN_TIMEOUT)
+        self.assertAlmostEqual(calls["action"][3], rc.OPEN_TIMEOUT, delta=0.5)
+        self.assertIsNone(rc.cycle_slow("pro"))  # it answered: the keys ask it again
         self.assertEqual(calls["switch"], ("pro", "session:r", "window:r", None))
         data = json.loads(out)
         self.assertEqual((data["host"], data["switched"]), ("pro", True))
@@ -5260,7 +5398,7 @@ class OpenRemoteTest(TempHomeCase):
             ["open", "--host", "pro", "p", "--no-focus", "--timeout", "9"], self.RESULT)
         self.assertEqual(code, 0)
         self.assertNotIn("switch", calls)
-        self.assertEqual(calls["action"][3], 9.0)
+        self.assertAlmostEqual(calls["action"][3], 9.0, delta=0.5)
         self.assertIn("project p on pro: tab window:r", out)
 
     def test_switch_failure_is_a_warning(self):
@@ -5268,7 +5406,9 @@ class OpenRemoteTest(TempHomeCase):
                                          note="needs Remote Control")
         self.assertEqual(code, 0)
         self.assertIn("needs Remote Control", err)
-        self.assertEqual(json.loads(out)["switch_error"], "needs Remote Control")
+        res = json.loads(out)
+        self.assertEqual(res["switch_error"], "opened, but needs Remote Control")
+        self.assertEqual((res["switch_why"], res["host_name"]), ("needs Remote Control", "pro"))
 
     def test_errors(self):
         code, _, err, _ = self.run_cli(["open", "--host", "pro"])
