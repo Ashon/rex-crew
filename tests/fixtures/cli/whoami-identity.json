@@ -1,5 +1,5 @@
 {
- "about": "Who a pane is: its block in the crew's state decides; REX_CREW_PROJECT/REX_CREW_NAME are trusted only without a pane, or when the pane agrees (from EnvIdentityTest). A project the env names that doesn't exist is a 0c fix: see test_read_commands.OverviewAndWhoamiTest.",
+ "about": "Who a pane is: its block in the crew's state decides; REX_CREW_PROJECT/REX_CREW_NAME are trusted only without a pane, or when the pane agrees (from EnvIdentityTest). A project the env names that doesn't exist: see test_read_commands.OverviewAndWhoamiTest.",
  "crew": {
   "name": "demo",
   "crew": [

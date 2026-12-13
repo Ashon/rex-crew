@@ -1,6 +1,6 @@
 {
  "function": "text_width",
- "about": "Terminal columns: East Asian Wide (W) and Fullwidth (F) characters take two, everything else one (ambiguous ones included). Combining marks are a 0c fix (they will take none): see test_fixtures.PureFixturesTest.test_combining_marks_take_no_column.",
+ "about": "Terminal columns: East Asian Wide (W) and Fullwidth (F) characters take two, combining marks (Mn, Me) none, everything else one (ambiguous ones included).",
  "cases": [
   {
    "name": "ascii",
@@ -85,6 +85,34 @@
     "a가ｂ◆"
    ],
    "want": 6
+  },
+  {
+   "name": "combining accent",
+   "args": [
+    "é"
+   ],
+   "want": 1
+  },
+  {
+   "name": "two combining marks",
+   "args": [
+    "é̂"
+   ],
+   "want": 1
+  },
+  {
+   "name": "a mark on a wide character",
+   "args": [
+    "가́"
+   ],
+   "want": 2
+  },
+  {
+   "name": "a lone mark",
+   "args": [
+    "́"
+   ],
+   "want": 0
   }
  ]
 }

@@ -156,16 +156,6 @@ class PureFixturesTest(unittest.TestCase):
                 self.assertEqual(rc.cycle_target(which[tabs_for], direction, current),
                                  case["want"])
 
-    @unittest.expectedFailure
-    def test_combining_marks_take_no_column(self):
-        # Today a combining mark counts one column, so e + U+0301 is 2. Decided
-        # for 0c: none, as a stock width table (Rust's unicode-width) has it;
-        # then this moves into text_width.json.
-        for text, want in (("e\u0301", 1), ("e\u0301\u0302", 1), ("가\u0301", 2),
-                           ("\u0301", 0)):
-            with self.subTest(text=text):
-                self.assertEqual(rc.text_width(text), want)
-
     def test_find_codex_session(self):
         fx = load("find_codex_session")
         self.assertGreaterEqual(len(fx["cases"]), 7)

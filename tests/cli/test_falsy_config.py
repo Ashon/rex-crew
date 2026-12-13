@@ -50,16 +50,13 @@ class FalsySectionsTest(CliCase):
     def test_leader_empty_object(self):
         self.assertEqual(self.brief_with("leader", {}).code, 0)
 
-    @unittest.expectedFailure
-    def test_leader_falsy_values(self):
-        # Today a falsy "leader" other than {} crashes (AttributeError: '...'
-        # object has no attribute 'get'). The expected behaviour is pending a
-        # decision; this pins the clean error that defaults/statusline give.
-        for value in ([], "", 0, False, None):
+    def test_leader_not_an_object(self):
+        # The clean error defaults/statusline give (it crashed before 0c).
+        for value in ([], "", 0, False, None, "claude", [{"agent": "claude"}]):
             with self.subTest(value=value):
                 r = self.brief_with("leader", value)
-                self.assertEqual(r.err, 'rex-crew: %s: "leader" must be an object\n'
-                                 % self.home_crew_path("demo"))
+                self.assertEqual((r.code, r.err), (1, 'rex-crew: %s: "leader" must be an object\n'
+                                                   % self.home_crew_path("demo")))
 
 
 if __name__ == "__main__":

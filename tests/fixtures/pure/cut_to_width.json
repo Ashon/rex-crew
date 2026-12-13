@@ -89,6 +89,14 @@
     3
    ],
    "want": ""
+  },
+  {
+   "name": "marks ride along",
+   "args": [
+    "éééé",
+    3
+   ],
+   "want": "éé…"
   }
  ]
 }

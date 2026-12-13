@@ -120,5 +120,34 @@ class UsageTest(CliCase):
         self.assertEqual(self.ok("whoami").out, "not a rex-crew pane\n")
 
 
+class NoAbbreviationsTest(CliCase):
+    """Options are taken only by their full names (allow_abbrev=False), as
+    the native build takes them: --proj isn't --project."""
+
+    def test_prefixes_are_refused(self):
+        root = self.init_crew()
+        for args in (["--proj", "demo", "config"], ["config", "--pat"],
+                     ["report", "--fr", "dev", "hi"], ["set", "effort", "high", "--fo", "dev"],
+                     ["mail", "--js"]):
+            with self.subTest(args=args):
+                r = self.run_cli(*args, cwd=root)
+                self.assertEqual(r.code, 2, r)
+                self.assertTrue(r.err.startswith("usage: rex-crew"), r)
+        self.assertEqual(self.mail_count(), 0)  # the report never went
+
+    def test_full_names_still_work(self):
+        root = self.init_crew()
+        self.ok("--project", "demo", "config", "--path", cwd=root)
+        self.ok("report", "--from", "dev", "hi", cwd=root)
+        self.assertEqual(self.mail_count(), 1)
+
+    def mail_count(self):
+        path = os.path.join(self.state_home, "projects", "demo.mail.jsonl")
+        if not os.path.exists(path):
+            return 0
+        with open(path) as f:
+            return len(f.read().splitlines())
+
+
 if __name__ == "__main__":
     unittest.main()

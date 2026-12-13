@@ -795,6 +795,8 @@ def validate_config(cfg, path):
         raise CrewError("%s must hold a JSON object" % path)
     cfg.setdefault("version", 1)
     cfg.setdefault("leader", {"agent": "claude"})
+    if not isinstance(cfg["leader"], dict):
+        raise CrewError("%s: \"leader\" must be an object" % path)
     cfg.setdefault("crew", [])
     if not isinstance(cfg["crew"], list):
         raise CrewError("%s: \"crew\" must be a list" % path)
@@ -1010,12 +1012,23 @@ def is_within(path, root):
     return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
 
 
+def no_such_project(name):
+    return CrewError("no project named %r; run `rex-crew projects` to list them" % name)
+
+
+def project_known(name):
+    """True when a project of this name exists: a home crew, or in the registry."""
+    if NAME_RE.match(name or "") and os.path.isfile(home_config_path(name)):
+        return True
+    return name in load_registry()
+
+
 def load_project_by_name(name):
     if NAME_RE.match(name or "") and os.path.isfile(home_config_path(name)):
         return Project(config_path=home_config_path(name))
     entry = load_registry().get(name)
     if not entry:
-        raise CrewError("no project named %r; run `rex-crew projects` to list them" % name)
+        raise no_such_project(name)
     path = registered_config(entry)
     if not path:
         raise CrewError("project %r: %s is missing" % (
@@ -3028,10 +3041,17 @@ def statusline_variants(project, name, snap):
     ]
 
 
+def char_width(ch):
+    """Terminal columns one character takes: none for a combining mark, two
+    for an East Asian wide or fullwidth character, else one."""
+    if unicodedata.combining(ch) or unicodedata.category(ch) in ("Mn", "Me"):
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in "WF" else 1
+
+
 def text_width(text):
-    """Terminal columns text takes: East Asian wide and fullwidth characters
-    take two."""
-    return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in text)
+    """Terminal columns text takes (see char_width)."""
+    return sum(char_width(ch) for ch in text)
 
 
 def cut_to_width(text, limit):
@@ -5812,6 +5832,10 @@ def cmd_whoami(args):
     else:
         env = env_identity()
         if env:
+            # Trusted only for a project that exists; when rex-crew's state
+            # can't be read here (a sandbox), there is no telling, so it is.
+            if identity_state_readable() and not project_known(env[0]):
+                raise no_such_project(env[0])
             result["project"], result["name"] = env
     if args.json:
         print(json.dumps(result))
@@ -8148,15 +8172,17 @@ class CrewParser(argparse.ArgumentParser):
 
 
 def build_parser():
+    # allow_abbrev=False everywhere: an option is taken only by its full name
+    # (--proj isn't --project), as the native build will.
     p = argparse.ArgumentParser(
-        prog="rex-crew",
+        prog="rex-crew", allow_abbrev=False,
         description="Run an agent crew (leader + crew panes) in one Rex tab per project.")
     p.add_argument("-p", "--project", help="project name or path (default: this pane's "
                    "project, then the directory)")
     sub = p.add_subparsers(dest="command", metavar="COMMAND", parser_class=CrewParser)
 
     def add(name, func, help_text, **kw):
-        sp = sub.add_parser(name, help=help_text, description=help_text, **kw)
+        sp = sub.add_parser(name, help=help_text, description=help_text, allow_abbrev=False, **kw)
         sp.set_defaults(func=func)
         return sp
 

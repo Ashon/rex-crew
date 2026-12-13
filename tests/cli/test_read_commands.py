@@ -139,11 +139,9 @@ class OverviewAndWhoamiTest(CliCase):
         self.assertEqual(self.ok("whoami", env={"REX_BLOCK": "block:other"}).out,
                          "not a rex-crew pane\n")
 
-    @unittest.expectedFailure
     def test_whoami_with_a_project_that_doesnt_exist(self):
-        # Today whoami trusts REX_CREW_PROJECT without a pane even when no such
-        # project exists ("dev in project nope", exit 0). Decided for 0c: the
-        # clean error any other command gives. Rust follows 0c.
+        # REX_CREW_PROJECT without a pane is trusted only for a project that
+        # exists (it answered "dev in project nope" before 0c).
         self.init_crew()
         env = {"REX_CREW_PROJECT": "nope", "REX_CREW_NAME": "dev"}
         want = "rex-crew: no project named 'nope'; run `rex-crew projects` to list them\n"
@@ -151,6 +149,22 @@ class OverviewAndWhoamiTest(CliCase):
             with self.subTest(args=args):
                 r = self.run_cli(*args, env=env)
                 self.assertEqual((r.code, r.out, r.err), (1, "", want))
+        # One that exists still answers.
+        self.assertEqual(self.ok("whoami", env={"REX_CREW_PROJECT": "demo",
+                                                "REX_CREW_NAME": "dev"}).out,
+                         "dev in project demo\n")
+
+    def test_whoami_trusts_the_env_when_the_state_cant_be_read(self):
+        # A sandbox that hides rex-crew's state: no telling whether the
+        # project exists, so the env is the answer, as before.
+        self.init_crew()
+        projects = os.path.join(self.state_home, "projects")
+        os.makedirs(projects, exist_ok=True)
+        os.chmod(projects, 0)
+        self.addCleanup(os.chmod, projects, 0o755)
+        self.assertEqual(self.ok("whoami", env={"REX_CREW_PROJECT": "nope",
+                                                "REX_CREW_NAME": "dev"}).out,
+                         "dev in project nope\n")
 
 
 if __name__ == "__main__":
