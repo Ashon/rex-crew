@@ -18,7 +18,8 @@ The world (REX_CREW_TEST_REX_WORLD) is plain JSON, shaped like what Rex holds:
                           "typed": [text sent to a running agent], "keys": [...],
                           "pastes": [...], "stubborn": ctrl+c doesn't stop it,
                           "on_run": "start" (default) or "ignore",
-                          "reports": false: a started program reports no state}}
+                          "reports": false: a started program reports no state,
+                          "fails": [block call methods that fail for this pane]}}
     ps        {pid: command line}       answered by the fake `ps`
     answers   {"whoami" | "hosts" | "client ls" | "actions" | "config check" |
                "config reload" | "do ACTION": a JSON value, or {"code", "out", "err"},
@@ -288,6 +289,8 @@ if args[:2] == ["block", "call"]:
         unsupported()
     block = block_or_fail(opts.get("-b"), opts)
     method = pos[0]
+    if method in (block.get("fails") or []):
+        done(code=1, err="error: fake rex: %s fails here" % method)
     if method == "process":
         done(block.get("process") or SHELL)
     if method == "format":

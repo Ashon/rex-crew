@@ -2017,7 +2017,7 @@ def focus(rex, session_id, window_id, client=None):
 
 def log_message(project, entry):
     os.makedirs(os.path.dirname(project.log_path), exist_ok=True)
-    with open(project.log_path, "a") as f:
+    with open(project.log_path, "a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
@@ -2042,7 +2042,7 @@ def read_log(project):
 def rewrite_log(project, entries):
     os.makedirs(os.path.dirname(project.log_path), exist_ok=True)
     tmp = project.log_path + ".tmp.%d" % os.getpid()
-    with open(tmp, "w") as f:
+    with open(tmp, "w", encoding="utf-8") as f:
         for e in entries:
             f.write(json.dumps(e, ensure_ascii=False) + "\n")
     os.replace(tmp, project.log_path)
@@ -2172,9 +2172,16 @@ def write_outbox(project, sender, targets, text):
                  "text": text.strip()}
         name = "%020d-%s.json" % (wall() * 1e6, entry["id"])
         tmp = os.path.join(box, ".%s.tmp" % name)
-        with open(tmp, "w") as f:
-            json.dump(entry, f, ensure_ascii=False)
-        os.replace(tmp, os.path.join(box, name))
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(entry, f, ensure_ascii=False)
+            os.replace(tmp, os.path.join(box, name))
+        except BaseException:
+            try:
+                os.remove(tmp)  # no half-written file left for a later run to find
+            except OSError:
+                pass
+            raise
 
 
 OUTBOX_ONLY_IGNORE = "# rex-crew's message outbox; nothing here belongs in git\n*\n"
@@ -5210,10 +5217,31 @@ def cmd_status(args):
         print("warning: " + problem)
 
 
+def message_text(words):
+    """The message of `send` and `report`: its words, or else all of stdin,
+    read as UTF-8 whatever the locale says, with \r\n and a lone \r as \n
+    (as text mode reads them). A message that isn't valid UTF-8 is refused
+    before anything is written: neither the mailbox, the log nor an outbox
+    file can hold it (this was a traceback, and `send` left a half-written
+    file in the outbox)."""
+    if words:
+        refuse_non_utf8(("the message", words))
+        return " ".join(words)
+    stdin = getattr(sys.stdin, "buffer", None)
+    if stdin is None:  # a stdin that is text already
+        return sys.stdin.read()
+    try:
+        text = stdin.read().decode("utf-8")
+    except UnicodeDecodeError:
+        raise CrewError("the message isn't valid UTF-8")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def cmd_send(args):
     project = resolve_project(args.project)
+    refuse_non_utf8(("--from", args.sender))
     sender = args.sender or caller_identity(project)
-    text = " ".join(args.message) if args.message else sys.stdin.read()
+    text = message_text(args.message)
     if not text.strip():
         raise CrewError("empty message")
     if args.to == "all":

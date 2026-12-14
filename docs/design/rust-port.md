@@ -679,12 +679,14 @@ Effort is in crew-days (one dev member, with reviewer time counted in).
 Known Python crashes waiting for a phase. Each is fixed in Python (a one-line error and a test)
 by the chunk that pins that command before it is ported:
 
-- **Phase 3, `send` / `report`**: a message argument with bytes that aren't UTF-8
-  (`send dev $'hi\xff'`, `report --from dev $'done\xff'`) gives a traceback (UnicodeEncodeError
-  "surrogates not allowed", from the surrogateescape argv). `send` also leaves a partial
-  `….json.tmp` in the outbox. The fix: either refuse it in one line ("the message isn't valid
-  UTF-8") or decode with errors="replace". Remove the tmp file on any failed write. The native
-  side then matches.
+- **Phase 3, `send` / `report`** (fixed with the tests that pin them, `tests/cli/test_send.py`):
+  a message with bytes that aren't UTF-8 (`send dev $'hi\xff'`, `report --from dev $'done\xff'`,
+  or the same on stdin) was a traceback (UnicodeEncodeError "surrogates not allowed", from the
+  surrogateescape argv), and `send` left a partial `….json.tmp` in the outbox; so was a `--from`
+  with such bytes. Both are now refused in one line before anything is written ("the message
+  isn't valid UTF-8", "--from isn't valid UTF-8"), as `set`, `add` and `init` refuse such
+  values. Stdin is read as UTF-8 whatever the locale says, with `\r\n` and a lone `\r` as
+  `\n`. A failed outbox write removes its temporary file. The native side matches.
 - **Other programs' output that isn't UTF-8** gives a traceback (UnicodeDecodeError from
   `subprocess.run(text=True)`, which also decodes with the locale's encoding). rex's own output
   is fixed (4.3). Left for the chunk that pins each command, to fix the same way (UTF-8,

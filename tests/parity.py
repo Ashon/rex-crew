@@ -57,6 +57,8 @@ sys.path.insert(0, HERE)
 from cli import harness, native  # noqa: E402
 from cli.harness import CliCase  # noqa: E402
 
+FIXTURES = os.path.join(HERE, "fixtures")
+
 DEFAULT_A = harness.DEFAULT_BIN
 DEFAULT_B = "/usr/bin/python3:" + harness.DEFAULT_BIN
 
@@ -566,6 +568,43 @@ def send_through_the_fake(t):
 
 
 @scenario
+def messages_that_wait(t):
+    """send and report when the message can't go in now: an agent that waits
+    on the user, --force, a leader whose input box holds text, no Rex (the
+    outbox), messages that aren't UTF-8, and status retrying what is pending."""
+    root = t.init_crew("demo", ("dev:claude", "rev:codex", "sh:shell"))
+    b = t.crew_tab()
+    rex = t.fake_rex()
+    lead = {"REX_BLOCK": b["leader"]}
+    rex.blocks[b["dev"]]["status"] = [{"state": "blocked", "msg": "Allow Bash?"}]
+    rex.blocks[b["rev"]]["status"] = []
+    t.run_cli("send", "dev", "one", cwd=root, env=lead)
+    t.run_cli("send", "dev,rev,sh", "two", cwd=root, env=lead)
+    t.run_cli("send", "--force", "rev", "three", cwd=root, env=lead)
+    t.run_cli("send", "dev,ghost", "nobody gets this", cwd=root, env=lead)
+    t.run_cli("send", "dev", " ", cwd=root, env=lead)
+    t.run_cli("send", "rev", cwd=root, env=lead, stdin="from stdin\r\nsecond line\n")
+    t.run_cli("log", "--pending", cwd=root)
+    with open(os.path.join(FIXTURES, "vt", "02-text.vt"), encoding="utf-8", newline="") as f:
+        rex.blocks[b["leader"]]["vt"] = f.read()
+    t.run_cli("report", "--from", "dev", "the user is typing", cwd=root)
+    with open(os.path.join(FIXTURES, "vt", "01-empty-input.vt"), encoding="utf-8",
+              newline="") as f:
+        rex.blocks[b["leader"]]["vt"] = f.read()
+    t.run_cli("send", "--from", "rev", "leader,dev", "now the box is empty", cwd=root)
+    t.run_cli("report", "--from", "dev", os.fsdecode(b"not utf-8: \xff"), cwd=root)
+    t.run_cli("send", "--from", os.fsdecode(b"d\xe9v"), "rev", "hi", cwd=root)
+    rex.blocks[b["dev"]]["status"] = [{"state": "idle"}]
+    t.run_cli("status", cwd=root)
+    t.run_cli("status", "--json", cwd=root)
+    t.run_cli("log", cwd=root)
+    t.run_cli("mail", "all", cwd=root)
+    t.env["REX_BIN"] = t.path("no-rex")
+    t.run_cli("send", "--from", "dev", "rev,leader", "from a sandbox", cwd=root)
+    t.run_cli("report", "--from", "rev", "also from a sandbox", cwd=root)
+
+
+@scenario
 def status_and_statusline(t):
     root = t.init_crew()
     b = t.crew_tab()
@@ -978,8 +1017,21 @@ def contention(a, b, n, folder):
         want = sorted("%s %d" % (s.name, i) for i in range(n) for s in (a, b))
         if texts != want:
             problems.append("messages lost or doubled: %r" % texts)
+        log = []
+        with open(os.path.join(case.state_home, "projects", "demo.log.jsonl"), "rb") as f:
+            for line in f.read().split(b"\n"):
+                try:
+                    log += [json.loads(line.decode("utf-8"))] if line else []
+                except ValueError:
+                    problems.append("a torn log line: %r" % line[:80])
+        if sorted(e.get("mail") or 0 for e in log) != list(range(1, 2 * n + 1)) or \
+                {e.get("status") for e in log} != {"mailed"}:
+            problems.append("the log doesn't hold each report once: %r"
+                            % [(e.get("status"), e.get("mail")) for e in log])
         if not problems:
             problems += readers(case, (a, b), n, root)
+        if not problems:
+            problems += senders(case, (a, b), n, root)
     finally:
         case.doCleanups()
         shutil.rmtree(folder, True)
@@ -1016,6 +1068,55 @@ def readers(case, sides, n, root):
     read = {k: marks.get(k) for k in ("upto", "extra", "reads")}
     if read != {"upto": 2 * n, "extra": [], "reads": 2 * n}:
         problems.append("the marks after %d reads: %r" % (2 * n, read))
+    return problems
+
+
+def senders(case, sides, n, root):
+    """n processes of each side send a member a message at once, through the
+    fake Rex, with one already pending for it: each is pasted once, the
+    pending one first, and the log holds them all (the project's lock is one
+    lock for both sides). Problems, as lines."""
+    problems, procs = [], []
+    case.virtual_clock()
+    b = case.crew_tab()
+    rex = case.fake_rex()
+    rex.blocks[b["dev"]]["status"] = [{"state": "blocked", "msg": "?"}]
+    case.use(sides[0])
+    case.run_cli("send", "--from", "leader", "dev", "the first", cwd=root)
+    rex.blocks[b["dev"]]["status"] = [{"state": "idle"}]
+    rex.save()
+    for i in range(n):
+        for side in sides:
+            case.use(side)
+            procs.append(subprocess.Popen(
+                case.argv(["send", "--from", "leader", "dev", "%s %d" % (side.name, i)]),
+                cwd=root, env=dict(case.env), stdout=subprocess.PIPE, stderr=subprocess.PIPE))
+    for p in procs:
+        out, err = p.communicate(timeout=120)
+        if p.returncode != 0 or out != b"delivered to dev\n":
+            problems.append("a send failed (%d): %r %s" % (p.returncode, out,
+                                                           err.decode()[:200]))
+    rex.load()
+    first = lambda text: text.split("\n")[0].replace("[from leader] ", "")
+    pasted = [first(text) for text in rex.blocks[b["dev"]]["pastes"]]
+    want = sorted("%s %d" % (s.name, i) for i in range(n) for s in sides)
+    if pasted[:1] != ["the first"] or sorted(pasted[1:]) != want:
+        problems.append("pasted, in order: %r" % pasted)
+    if rex.blocks[b["dev"]]["keys"] != ["enter"] * (2 * n + 1):
+        problems.append("keys: %r" % rex.blocks[b["dev"]]["keys"])
+    sent = []
+    with open(os.path.join(case.state_home, "projects", "demo.log.jsonl"), "rb") as f:
+        for line in f.read().split(b"\n"):
+            try:
+                e = json.loads(line.decode("utf-8")) if line else {}
+            except ValueError:
+                problems.append("a torn log line: %r" % line[:80])
+                continue
+            if e.get("to") == "dev":
+                sent.append((first(e.get("text") or ""), e.get("status")))
+    if sent[:1] != [("the first", "delivered")] or \
+            sorted(sent[1:]) != [(text, "delivered") for text in want]:
+        problems.append("the log's messages to dev: %r" % sent)
     return problems
 
 
@@ -1091,7 +1192,7 @@ def main(argv=None):
                 for p in problems:
                     print("  " + p)
             else:
-                print("ok   contention (%d of each side filing mail at once, then reading it)"
+                print("ok   contention (%d of each side filing mail at once, reading it, then sending to one member)"
                       % args.contention)
     finally:
         shutil.rmtree(os.path.dirname(folder), True)
