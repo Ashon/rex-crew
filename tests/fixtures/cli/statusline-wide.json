@@ -1,0 +1,410 @@
+{
+ "about": "Roles with wide (Hangul, full-width), combining, emoji (skin tone, VS16) and zero-width-joiner characters: the role is cut at 40 columns, forms are picked by columns, and a line that fits none is cut between grapheme clusters.",
+ "crew": {
+  "name": "demo",
+  "crew": [],
+  "in_repo": true,
+  "config": {
+   "crew": [
+    {
+     "name": "kr",
+     "agent": "claude",
+     "role": "프런트엔드와 문서 작업을 맡고 디자인 시스템도 함께 봅니다"
+    },
+    {
+     "name": "jp",
+     "agent": "claude",
+     "role": "ｆｕｌｌ ｗｉｄｔｈ ｌｅｔｔｅｒｓ ａｎｄ ｍｏｒｅ ｏｆ ｔｈｅｍ"
+    },
+    {
+     "name": "mix",
+     "agent": "claude",
+     "role": "café été · 👍🏽 ok · ❤️ · a‍b"
+    }
+   ]
+  }
+ },
+ "tab": null,
+ "dirs": [
+  "{root}/문서"
+ ],
+ "files": {
+  "{state}/projects/demo.status.json": {
+   "at": "2026-01-02T03:04:05Z",
+   "time": 1767323045.0,
+   "window_id": "window:fake",
+   "outbox": 0,
+   "mail": 0,
+   "members": [
+    {
+     "name": "leader",
+     "agent": "claude",
+     "state": "blocked",
+     "msg": null,
+     "pending": 0
+    },
+    {
+     "name": "kr",
+     "agent": "claude",
+     "state": "idle",
+     "msg": null,
+     "pending": 0
+    },
+    {
+     "name": "jp",
+     "agent": "claude",
+     "state": "working",
+     "msg": null,
+     "pending": 0
+    },
+    {
+     "name": "mix",
+     "agent": "claude",
+     "state": "done",
+     "msg": null,
+     "pending": 0
+    }
+   ]
+  }
+ },
+ "cases": [
+  {
+   "name": "kr at no width",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "kr"
+   ],
+   "code": 0,
+   "out": "◇ demo · kr (crew) · 프런트엔드와 문서 작업을 맡고 디자인 시스템도 함께 봅니다 │ leader ! blocked\n",
+   "err": ""
+  },
+  {
+   "name": "kr at 70",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "kr",
+    "--width",
+    "70"
+   ],
+   "code": 0,
+   "out": "◇ demo · kr (crew) │ leader ! blocked\n",
+   "err": ""
+  },
+  {
+   "name": "kr at 50",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "kr",
+    "--width",
+    "50"
+   ],
+   "code": 0,
+   "out": "◇ demo · kr (crew) │ leader ! blocked\n",
+   "err": ""
+  },
+  {
+   "name": "kr at 44",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "kr",
+    "--width",
+    "44"
+   ],
+   "code": 0,
+   "out": "◇ demo · kr (crew) │ leader ! blocked\n",
+   "err": ""
+  },
+  {
+   "name": "kr at 40",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "kr",
+    "--width",
+    "40"
+   ],
+   "code": 0,
+   "out": "◇ demo · kr │ leader !\n",
+   "err": ""
+  },
+  {
+   "name": "kr at 20",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "kr",
+    "--width",
+    "20"
+   ],
+   "code": 0,
+   "out": "◇ demo · kr\n",
+   "err": ""
+  },
+  {
+   "name": "kr at 14",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "kr",
+    "--width",
+    "14"
+   ],
+   "code": 0,
+   "out": "◇ demo · …\n",
+   "err": ""
+  },
+  {
+   "name": "jp at no width",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "jp"
+   ],
+   "code": 0,
+   "out": "◇ demo · jp (crew) · ｆｕｌｌ ｗｉｄｔｈ ｌｅｔｔｅｒｓ ａｎｄ ｍｏｒｅ ｏｆ ｔｈｅｍ │ leader ! blocked\n",
+   "err": ""
+  },
+  {
+   "name": "jp at 70",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "jp",
+    "--width",
+    "70"
+   ],
+   "code": 0,
+   "out": "◇ demo · jp (crew) │ leader ! blocked\n",
+   "err": ""
+  },
+  {
+   "name": "jp at 50",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "jp",
+    "--width",
+    "50"
+   ],
+   "code": 0,
+   "out": "◇ demo · jp (crew) │ leader ! blocked\n",
+   "err": ""
+  },
+  {
+   "name": "jp at 44",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "jp",
+    "--width",
+    "44"
+   ],
+   "code": 0,
+   "out": "◇ demo · jp (crew) │ leader ! blocked\n",
+   "err": ""
+  },
+  {
+   "name": "jp at 40",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "jp",
+    "--width",
+    "40"
+   ],
+   "code": 0,
+   "out": "◇ demo · jp │ leader !\n",
+   "err": ""
+  },
+  {
+   "name": "jp at 20",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "jp",
+    "--width",
+    "20"
+   ],
+   "code": 0,
+   "out": "◇ demo · jp\n",
+   "err": ""
+  },
+  {
+   "name": "jp at 14",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "jp",
+    "--width",
+    "14"
+   ],
+   "code": 0,
+   "out": "◇ demo · …\n",
+   "err": ""
+  },
+  {
+   "name": "mix at no width",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "mix"
+   ],
+   "code": 0,
+   "out": "◇ demo · mix (crew) · café été · 👍🏽 ok · ❤️ · a‍b │ leader ! blocked\n",
+   "err": ""
+  },
+  {
+   "name": "mix at 70",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "mix",
+    "--width",
+    "70"
+   ],
+   "code": 0,
+   "out": "◇ demo · mix (crew) │ leader ! blocked\n",
+   "err": ""
+  },
+  {
+   "name": "mix at 50",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "mix",
+    "--width",
+    "50"
+   ],
+   "code": 0,
+   "out": "◇ demo · mix (crew) │ leader ! blocked\n",
+   "err": ""
+  },
+  {
+   "name": "mix at 44",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "mix",
+    "--width",
+    "44"
+   ],
+   "code": 0,
+   "out": "◇ demo · mix (crew) │ leader ! blocked\n",
+   "err": ""
+  },
+  {
+   "name": "mix at 40",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "mix",
+    "--width",
+    "40"
+   ],
+   "code": 0,
+   "out": "◇ demo · mix │ leader !\n",
+   "err": ""
+  },
+  {
+   "name": "mix at 20",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "mix",
+    "--width",
+    "20"
+   ],
+   "code": 0,
+   "out": "◇ demo · mix\n",
+   "err": ""
+  },
+  {
+   "name": "mix at 14",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "mix",
+    "--width",
+    "14"
+   ],
+   "code": 0,
+   "out": "◇ demo · …\n",
+   "err": ""
+  },
+  {
+   "name": "--claude kr at 60",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "kr"
+   ],
+   "env": {
+    "COLUMNS": "60"
+   },
+   "stdin_json": {
+    "model": {
+     "display_name": "모델 이름"
+    },
+    "context_window": {
+     "used_percentage": 81
+    },
+    "cwd": "{root}/문서"
+   },
+   "code": 0,
+   "out": "\u001b[1m◇ demo\u001b[0m · kr\u001b[2m (crew)\u001b[0m\u001b[2m │ \u001b[0mleader \u001b[1;31m! blocked\u001b[0m\n모델 이름\u001b[2m · \u001b[0m\u001b[31mctx 81%\u001b[0m\u001b[2m · \u001b[0m\u001b[36m문서\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "--claude kr at 30",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "kr"
+   ],
+   "env": {
+    "COLUMNS": "30"
+   },
+   "stdin_json": {
+    "model": {
+     "display_name": "모델 이름"
+    },
+    "context_window": {
+     "used_percentage": 81
+    },
+    "cwd": "{root}/문서"
+   },
+   "code": 0,
+   "out": "\u001b[1m◇ demo · kr\u001b[0m\u001b[2m │ \u001b[0mleader \u001b[1;31m!\u001b[0m\n모델 이름\u001b[2m · \u001b[0m\u001b[31mctx 81%\u001b[0m\u001b[2m · \u001b[0m\u001b[36m문서\u001b[0m\n",
+   "err": ""
+  }
+ ]
+}

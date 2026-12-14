@@ -1,0 +1,710 @@
+{
+ "about": "The crew line (`statusline`, no --claude) from a snapshot: every state mark, roles cut at 40 columns, each form from the longest to the cut-down shortest, color, --width and COLUMNS.",
+ "crew": {
+  "name": "demo",
+  "crew": [],
+  "in_repo": true,
+  "config": {
+   "crew": [
+    {
+     "name": "dev",
+     "agent": "claude",
+     "role": "Implements features and fixes in bin/rex-crew, rex/ and skills/"
+    },
+    {
+     "name": "rev",
+     "agent": "codex",
+     "role": "Reviews"
+    },
+    {
+     "name": "ops",
+     "agent": "claude",
+     "role": ""
+    },
+    {
+     "name": "web",
+     "agent": "claude",
+     "role": "Front end"
+    },
+    {
+     "name": "term",
+     "agent": "shell",
+     "role": ""
+    }
+   ]
+  }
+ },
+ "tab": null,
+ "files": {
+  "{state}/projects/demo.status.json": {
+   "at": "2026-01-02T03:04:05Z",
+   "time": 1767323045.0,
+   "window_id": "window:fake",
+   "outbox": 0,
+   "mail": 0,
+   "members": [
+    {
+     "name": "leader",
+     "agent": "claude",
+     "state": "idle",
+     "msg": null,
+     "pending": 0
+    },
+    {
+     "name": "dev",
+     "agent": "claude",
+     "state": "working",
+     "msg": null,
+     "pending": 0
+    },
+    {
+     "name": "rev",
+     "agent": "claude",
+     "state": "blocked",
+     "msg": null,
+     "pending": 0
+    },
+    {
+     "name": "ops",
+     "agent": "claude",
+     "state": "done",
+     "msg": null,
+     "pending": 0
+    },
+    {
+     "name": "web",
+     "agent": "claude",
+     "state": "error",
+     "msg": null,
+     "pending": 0
+    },
+    {
+     "name": "term",
+     "agent": "claude",
+     "state": "shell",
+     "msg": null,
+     "pending": 0
+    }
+   ]
+  }
+ },
+ "cases": [
+  {
+   "name": "leader at no width",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "leader"
+   ],
+   "code": 0,
+   "out": "◆ demo · leader · repo crew │ dev ● working  rev ! blocked  ops ✓ done  web ✗ error  term ▪\n",
+   "err": ""
+  },
+  {
+   "name": "leader at 200",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "leader",
+    "--width",
+    "200"
+   ],
+   "code": 0,
+   "out": "◆ demo · leader · repo crew │ dev ● working  rev ! blocked  ops ✓ done  web ✗ error  term ▪\n",
+   "err": ""
+  },
+  {
+   "name": "leader at 120",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "leader",
+    "--width",
+    "120"
+   ],
+   "code": 0,
+   "out": "◆ demo · leader · repo crew │ dev ● working  rev ! blocked  ops ✓ done  web ✗ error  term ▪\n",
+   "err": ""
+  },
+  {
+   "name": "leader at 80",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "leader",
+    "--width",
+    "80"
+   ],
+   "code": 0,
+   "out": "◆ demo · leader │ dev ●  rev !  ops ✓  web ✗  term ▪\n",
+   "err": ""
+  },
+  {
+   "name": "leader at 72",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "leader",
+    "--width",
+    "72"
+   ],
+   "code": 0,
+   "out": "◆ demo · leader │ dev ●  rev !  ops ✓  web ✗  term ▪\n",
+   "err": ""
+  },
+  {
+   "name": "leader at 60",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "leader",
+    "--width",
+    "60"
+   ],
+   "code": 0,
+   "out": "◆ demo · leader │ dev ●  rev !  ops ✓  web ✗  term ▪\n",
+   "err": ""
+  },
+  {
+   "name": "leader at 50",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "leader",
+    "--width",
+    "50"
+   ],
+   "code": 0,
+   "out": "◆ demo │ dev ● rev ! ops ✓ web ✗ term ▪\n",
+   "err": ""
+  },
+  {
+   "name": "leader at 40",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "leader",
+    "--width",
+    "40"
+   ],
+   "code": 0,
+   "out": "◆ demo · leader\n",
+   "err": ""
+  },
+  {
+   "name": "leader at 30",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "leader",
+    "--width",
+    "30"
+   ],
+   "code": 0,
+   "out": "◆ demo · leader\n",
+   "err": ""
+  },
+  {
+   "name": "leader at 24",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "leader",
+    "--width",
+    "24"
+   ],
+   "code": 0,
+   "out": "◆ demo · leader\n",
+   "err": ""
+  },
+  {
+   "name": "leader at 16",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "leader",
+    "--width",
+    "16"
+   ],
+   "code": 0,
+   "out": "◆ demo · le…\n",
+   "err": ""
+  },
+  {
+   "name": "leader at 12",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "leader",
+    "--width",
+    "12"
+   ],
+   "code": 0,
+   "out": "◆ demo · …\n",
+   "err": ""
+  },
+  {
+   "name": "leader at 8",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "leader",
+    "--width",
+    "8"
+   ],
+   "code": 0,
+   "out": "◆ demo · …\n",
+   "err": ""
+  },
+  {
+   "name": "leader in color",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "leader",
+    "--color"
+   ],
+   "code": 0,
+   "out": "\u001b[1m◆ demo\u001b[0m · leader\u001b[2m · repo crew\u001b[0m\u001b[2m │ \u001b[0mdev \u001b[33m● working\u001b[0m  rev \u001b[1;31m! blocked\u001b[0m  ops \u001b[32m✓ done\u001b[0m  web \u001b[31m✗ error\u001b[0m  term \u001b[2m▪\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "leader in color at 40",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "leader",
+    "--color",
+    "--width",
+    "40"
+   ],
+   "code": 0,
+   "out": "\u001b[1m◆ demo\u001b[0m · leader\n",
+   "err": ""
+  },
+  {
+   "name": "COLUMNS when no --width",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "leader"
+   ],
+   "env": {
+    "COLUMNS": "40"
+   },
+   "code": 0,
+   "out": "◆ demo · leader\n",
+   "err": ""
+  },
+  {
+   "name": "--width wins over COLUMNS",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "leader",
+    "--width",
+    "200"
+   ],
+   "env": {
+    "COLUMNS": "40"
+   },
+   "code": 0,
+   "out": "◆ demo · leader · repo crew │ dev ● working  rev ! blocked  ops ✓ done  web ✗ error  term ▪\n",
+   "err": ""
+  },
+  {
+   "name": "bad COLUMNS is ignored",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "leader"
+   ],
+   "env": {
+    "COLUMNS": "wide"
+   },
+   "code": 0,
+   "out": "◆ demo · leader · repo crew │ dev ● working  rev ! blocked  ops ✓ done  web ✗ error  term ▪\n",
+   "err": ""
+  },
+  {
+   "name": "zero COLUMNS is ignored",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "leader"
+   ],
+   "env": {
+    "COLUMNS": "0"
+   },
+   "code": 0,
+   "out": "◆ demo · leader · repo crew │ dev ● working  rev ! blocked  ops ✓ done  web ✗ error  term ▪\n",
+   "err": ""
+  },
+  {
+   "name": "dev at no width",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "dev"
+   ],
+   "code": 0,
+   "out": "◇ demo · dev (crew) · Implements features and fixes in bin/re… │ leader ○\n",
+   "err": ""
+  },
+  {
+   "name": "dev at 60",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "dev",
+    "--width",
+    "60"
+   ],
+   "code": 0,
+   "out": "◇ demo · dev (crew) │ leader ○\n",
+   "err": ""
+  },
+  {
+   "name": "dev at 30",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "dev",
+    "--width",
+    "30"
+   ],
+   "code": 0,
+   "out": "◇ demo · dev │ leader ○\n",
+   "err": ""
+  },
+  {
+   "name": "dev at 14",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "dev",
+    "--width",
+    "14"
+   ],
+   "code": 0,
+   "out": "◇ demo · …\n",
+   "err": ""
+  },
+  {
+   "name": "dev in color",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "dev",
+    "--color"
+   ],
+   "code": 0,
+   "out": "\u001b[1m◇ demo\u001b[0m · dev\u001b[2m (crew)\u001b[0m\u001b[2m · Implements features and fixes in bin/re…\u001b[0m\u001b[2m │ \u001b[0mleader \u001b[2m○\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "rev at no width",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "rev"
+   ],
+   "code": 0,
+   "out": "◇ demo · rev (crew) · Reviews │ leader ○\n",
+   "err": ""
+  },
+  {
+   "name": "rev at 60",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "rev",
+    "--width",
+    "60"
+   ],
+   "code": 0,
+   "out": "◇ demo · rev (crew) · Reviews │ leader ○\n",
+   "err": ""
+  },
+  {
+   "name": "rev at 30",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "rev",
+    "--width",
+    "30"
+   ],
+   "code": 0,
+   "out": "◇ demo · rev │ leader ○\n",
+   "err": ""
+  },
+  {
+   "name": "rev at 14",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "rev",
+    "--width",
+    "14"
+   ],
+   "code": 0,
+   "out": "◇ demo · …\n",
+   "err": ""
+  },
+  {
+   "name": "rev in color",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "rev",
+    "--color"
+   ],
+   "code": 0,
+   "out": "\u001b[1m◇ demo\u001b[0m · rev\u001b[2m (crew)\u001b[0m\u001b[2m · Reviews\u001b[0m\u001b[2m │ \u001b[0mleader \u001b[2m○\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "ops at no width",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "ops"
+   ],
+   "code": 0,
+   "out": "◇ demo · ops (crew) │ leader ○\n",
+   "err": ""
+  },
+  {
+   "name": "ops at 60",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "ops",
+    "--width",
+    "60"
+   ],
+   "code": 0,
+   "out": "◇ demo · ops (crew) │ leader ○\n",
+   "err": ""
+  },
+  {
+   "name": "ops at 30",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "ops",
+    "--width",
+    "30"
+   ],
+   "code": 0,
+   "out": "◇ demo · ops │ leader ○\n",
+   "err": ""
+  },
+  {
+   "name": "ops at 14",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "ops",
+    "--width",
+    "14"
+   ],
+   "code": 0,
+   "out": "◇ demo · …\n",
+   "err": ""
+  },
+  {
+   "name": "ops in color",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "ops",
+    "--color"
+   ],
+   "code": 0,
+   "out": "\u001b[1m◇ demo\u001b[0m · ops\u001b[2m (crew)\u001b[0m\u001b[2m │ \u001b[0mleader \u001b[2m○\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "web at no width",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "web"
+   ],
+   "code": 0,
+   "out": "◇ demo · web (crew) · Front end │ leader ○\n",
+   "err": ""
+  },
+  {
+   "name": "web at 60",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "web",
+    "--width",
+    "60"
+   ],
+   "code": 0,
+   "out": "◇ demo · web (crew) · Front end │ leader ○\n",
+   "err": ""
+  },
+  {
+   "name": "web at 30",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "web",
+    "--width",
+    "30"
+   ],
+   "code": 0,
+   "out": "◇ demo · web │ leader ○\n",
+   "err": ""
+  },
+  {
+   "name": "web at 14",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "web",
+    "--width",
+    "14"
+   ],
+   "code": 0,
+   "out": "◇ demo · …\n",
+   "err": ""
+  },
+  {
+   "name": "web in color",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "web",
+    "--color"
+   ],
+   "code": 0,
+   "out": "\u001b[1m◇ demo\u001b[0m · web\u001b[2m (crew)\u001b[0m\u001b[2m · Front end\u001b[0m\u001b[2m │ \u001b[0mleader \u001b[2m○\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "term at no width",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "term"
+   ],
+   "code": 0,
+   "out": "◇ demo · term (crew) │ leader ○\n",
+   "err": ""
+  },
+  {
+   "name": "term at 60",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "term",
+    "--width",
+    "60"
+   ],
+   "code": 0,
+   "out": "◇ demo · term (crew) │ leader ○\n",
+   "err": ""
+  },
+  {
+   "name": "term at 30",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "term",
+    "--width",
+    "30"
+   ],
+   "code": 0,
+   "out": "◇ demo · term │ leader ○\n",
+   "err": ""
+  },
+  {
+   "name": "term at 14",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "term",
+    "--width",
+    "14"
+   ],
+   "code": 0,
+   "out": "◇ demo · …\n",
+   "err": ""
+  },
+  {
+   "name": "term in color",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "term",
+    "--color"
+   ],
+   "code": 0,
+   "out": "\u001b[1m◇ demo\u001b[0m · term\u001b[2m (crew)\u001b[0m\u001b[2m │ \u001b[0mleader \u001b[2m○\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "not a member: nothing",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "nobody"
+   ],
+   "code": 0,
+   "out": "",
+   "err": ""
+  }
+ ]
+}

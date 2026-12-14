@@ -1,0 +1,124 @@
+{
+ "about": "--set-base for the crew (crew.json) and the machine (config.json), and --remove when there is no crew status line to remove.",
+ "crew": {
+  "name": "demo",
+  "crew": [
+   "dev:claude"
+  ],
+  "in_repo": true
+ },
+ "tab": null,
+ "cases": [
+  {
+   "name": "crew: show",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--set-base",
+    "show"
+   ],
+   "code": 0,
+   "out": "crew demo: your own Claude Code statusLine command runs and is shown under the crew line\n  Claude Code panes pick it up on their next status line refresh.\n",
+   "err": ""
+  },
+  {
+   "name": "crew: run",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--set-base",
+    "run"
+   ],
+   "code": 0,
+   "out": "crew demo: your own Claude Code statusLine command runs in the background; its output isn't shown\n  Claude Code panes pick it up on their next status line refresh.\n",
+   "err": ""
+  },
+  {
+   "name": "crew: off",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--set-base",
+    "off"
+   ],
+   "code": 0,
+   "out": "crew demo: your own Claude Code statusLine command doesn't run\n  Claude Code panes pick it up on their next status line refresh.\n",
+   "err": ""
+  },
+  {
+   "name": "crew: default",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--set-base",
+    "default"
+   ],
+   "code": 0,
+   "out": "crew demo: base status line setting cleared (falls back to this machine's)\n  Claude Code panes pick it up on their next status line refresh.\n",
+   "err": ""
+  },
+  {
+   "name": "machine: show",
+   "args": [
+    "statusline",
+    "--set-base",
+    "show",
+    "--machine"
+   ],
+   "code": 0,
+   "out": "this machine ({config}/config.json): your own Claude Code statusLine command runs and is shown under the crew line\n  Claude Code panes pick it up on their next status line refresh.\n",
+   "err": ""
+  },
+  {
+   "name": "machine: default",
+   "args": [
+    "statusline",
+    "--set-base",
+    "default",
+    "--machine"
+   ],
+   "code": 0,
+   "out": "this machine ({config}/config.json): base status line setting cleared (off unless a crew sets it)\n  Claude Code panes pick it up on their next status line refresh.\n",
+   "err": ""
+  },
+  {
+   "name": "--machine alone",
+   "args": [
+    "statusline",
+    "--machine"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: --machine goes with --set-base\n"
+  },
+  {
+   "name": "a bad value",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--set-base",
+    "loud"
+   ],
+   "code": 2,
+   "out": "",
+   "err": "usage: rex-crew statusline [-h] [--claude] [--base {show,run}]\n                           [--set-base {show,run,off,default}] [--machine]\n                           [--width WIDTH] [--color] [--remove]\n                           [name]\nrex-crew statusline: error: argument --set-base: invalid choice: 'loud' (choose from 'show', 'run', 'off', 'default')\n"
+  },
+  {
+   "name": "--remove: none there",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--remove"
+   ],
+   "code": 0,
+   "out": "no crew status line to remove\n",
+   "err": ""
+  }
+ ]
+}

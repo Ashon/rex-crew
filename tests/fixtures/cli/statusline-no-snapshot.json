@@ -1,0 +1,106 @@
+{
+ "about": "Without a current snapshot (none, or older than 20 s): the leader says the crew status is starting and members show names without marks.",
+ "crew": {
+  "name": "demo",
+  "crew": [
+   "dev:claude",
+   "rev:codex"
+  ],
+  "in_repo": true
+ },
+ "tab": null,
+ "files": {
+  "{state}/projects/demo.status.json": {
+   "at": "2026-01-02T03:04:05Z",
+   "time": 1767323024.0,
+   "window_id": "window:fake",
+   "outbox": 0,
+   "mail": 0,
+   "members": [
+    {
+     "name": "leader",
+     "agent": "claude",
+     "state": "idle",
+     "msg": null,
+     "pending": 0
+    },
+    {
+     "name": "dev",
+     "agent": "claude",
+     "state": "working",
+     "msg": null,
+     "pending": 0
+    }
+   ]
+  }
+ },
+ "env": {
+  "REX_CREW_NO_RELAY": "1"
+ },
+ "cases": [
+  {
+   "name": "leader: crew status starting",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "leader"
+   ],
+   "code": 0,
+   "out": "◆ demo · leader · repo crew │ dev  rev │ crew status starting…\n",
+   "err": ""
+  },
+  {
+   "name": "leader: starting, in color",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "leader",
+    "--color"
+   ],
+   "code": 0,
+   "out": "\u001b[1m◆ demo\u001b[0m · leader\u001b[2m · repo crew\u001b[0m\u001b[2m │ \u001b[0mdev  rev\u001b[2m │ \u001b[0m\u001b[2mcrew status starting…\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "leader: starting at 30",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "leader",
+    "--width",
+    "30"
+   ],
+   "code": 0,
+   "out": "◆ demo │ dev rev\n",
+   "err": ""
+  },
+  {
+   "name": "member: no snapshot, no marks",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "dev"
+   ],
+   "code": 0,
+   "out": "◇ demo · dev (crew) │ leader\n",
+   "err": ""
+  },
+  {
+   "name": "member in color",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "dev",
+    "--color"
+   ],
+   "code": 0,
+   "out": "\u001b[1m◇ demo\u001b[0m · dev\u001b[2m (crew)\u001b[0m\u001b[2m │ \u001b[0mleader\n",
+   "err": ""
+  }
+ ]
+}

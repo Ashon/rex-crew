@@ -1,0 +1,186 @@
+{
+ "about": "Counts on the crew line: the leader's queued work (members' pending messages plus outbox files) and unread mail (read at run time, not from the snapshot), a member's own waiting messages, the stopped and no-pane marks, a state the marks don't know, and a member the snapshot doesn't list yet.",
+ "crew": {
+  "name": "demo",
+  "crew": [
+   "dev:claude",
+   "ops:claude",
+   "odd:claude",
+   "gone:claude",
+   "halt:claude",
+   "new:claude"
+  ],
+  "in_repo": true
+ },
+ "tab": null,
+ "files": {
+  "{state}/projects/demo.status.json": {
+   "at": "2026-01-02T03:04:05Z",
+   "time": 1767323045.0,
+   "window_id": "window:fake",
+   "outbox": 2,
+   "mail": 7,
+   "members": [
+    {
+     "name": "leader",
+     "agent": "claude",
+     "state": "working",
+     "msg": null,
+     "pending": 0
+    },
+    {
+     "name": "dev",
+     "agent": "claude",
+     "state": "idle",
+     "msg": null,
+     "pending": 3
+    },
+    {
+     "name": "ops",
+     "agent": "claude",
+     "state": "running",
+     "msg": null,
+     "pending": 0
+    },
+    {
+     "name": "odd",
+     "agent": "claude",
+     "state": "thinking",
+     "msg": null,
+     "pending": 0
+    },
+    {
+     "name": "gone",
+     "agent": "claude",
+     "state": "-",
+     "msg": null,
+     "pending": 0
+    },
+    {
+     "name": "halt",
+     "agent": "claude",
+     "state": "stopped",
+     "msg": null,
+     "pending": 0
+    }
+   ]
+  }
+ },
+ "cases": [
+  {
+   "name": "leader: members' pending plus the outbox",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "leader"
+   ],
+   "code": 0,
+   "out": "◆ demo · leader · repo crew │ dev ○  ops ●  odd ? thinking  gone · -  halt ✗ stopped  new │ 5 queued\n",
+   "err": ""
+  },
+  {
+   "name": "leader in color",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "leader",
+    "--color"
+   ],
+   "code": 0,
+   "out": "\u001b[1m◆ demo\u001b[0m · leader\u001b[2m · repo crew\u001b[0m\u001b[2m │ \u001b[0mdev \u001b[2m○\u001b[0m  ops \u001b[33m●\u001b[0m  odd ? thinking  gone \u001b[2m· -\u001b[0m  halt \u001b[31m✗ stopped\u001b[0m  new\u001b[2m │ \u001b[0m\u001b[33m5 queued\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "dev: its own pending",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "dev",
+    "--color"
+   ],
+   "code": 0,
+   "out": "\u001b[1m◇ demo\u001b[0m · dev\u001b[2m (crew)\u001b[0m\u001b[2m │ \u001b[0mleader \u001b[33m● working\u001b[0m\u001b[2m │ \u001b[0m\u001b[33m✉ 3 waiting\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "ops: none waiting",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "ops"
+   ],
+   "code": 0,
+   "out": "◇ demo · ops (crew) │ leader ● working\n",
+   "err": ""
+  },
+  {
+   "name": "a report to the leader",
+   "args": [
+    "-p",
+    "{root}",
+    "report",
+    "--from",
+    "dev",
+    "done: the parser"
+   ],
+   "code": 0,
+   "out": "delivered to leader (mailbox #1; the leader reads it when its turn is over)\n",
+   "err": ""
+  },
+  {
+   "name": "leader: unread mail, read now",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "leader"
+   ],
+   "code": 0,
+   "out": "◆ demo · leader · repo crew │ dev ○  ops ●  odd ? thinking  gone · -  halt ✗ stopped  new │ ✉ 1 unread · 5 queued\n",
+   "err": ""
+  },
+  {
+   "name": "leader: unread mail in color",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "leader",
+    "--color"
+   ],
+   "code": 0,
+   "out": "\u001b[1m◆ demo\u001b[0m · leader\u001b[2m · repo crew\u001b[0m\u001b[2m │ \u001b[0mdev \u001b[2m○\u001b[0m  ops \u001b[33m●\u001b[0m  odd ? thinking  gone \u001b[2m· -\u001b[0m  halt \u001b[31m✗ stopped\u001b[0m  new\u001b[2m │ \u001b[0m\u001b[1;33m✉ 1 unread\u001b[0m\u001b[2m · \u001b[0m\u001b[33m5 queued\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "leader: unread mail at 50",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "leader",
+    "--width",
+    "50"
+   ],
+   "code": 0,
+   "out": "◆ demo │ dev ○ ops ● odd ? gone · halt ✗ new\n",
+   "err": ""
+  },
+  {
+   "name": "dev: no mail count",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "dev"
+   ],
+   "code": 0,
+   "out": "◇ demo · dev (crew) │ leader ● working │ ✉ 3 waiting\n",
+   "err": ""
+  }
+ ]
+}

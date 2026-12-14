@@ -1,0 +1,313 @@
+{
+ "about": "--claude with the user's own Claude Code statusLine command (base): its cached lines under ours when \"show\", none when \"run\" or off. The cache key is sha1 of a sort_keys JSON list (command, transcript, its size, COLUMNS, rate_limits, model id); the cached keys here were computed by tests/fixtures/cli's generator with Python's float repr (12.5, 0.1, 1e+16, 1e-05, -0.0, 3.0).",
+ "crew": {
+  "name": "demo",
+  "crew": [
+   "dev:claude"
+  ],
+  "in_repo": true,
+  "config": {
+   "statusline": {
+    "base": "show"
+   }
+  }
+ },
+ "tab": null,
+ "files": {
+  "{claude}/settings.json": {
+   "statusLine": {
+    "type": "command",
+    "command": "printf 'base one\\nbase two\\n'"
+   }
+  },
+  "{config}/config.json": {
+   "statusline": {
+    "base": "show"
+   }
+  },
+  "{state}/statusline/s-1.json": {
+   "key": "c2d5c5926b06b35a2c1ec9cccf43adc495a83aa1",
+   "time": 1767323015.0,
+   "lines": [
+    "base one",
+    "base two",
+    3,
+    2.5,
+    true,
+    null
+   ]
+  },
+  "{state}/statusline/odd_id_.._x.json": {
+   "key": "c2d5c5926b06b35a2c1ec9cccf43adc495a83aa1",
+   "time": 1767323015.0,
+   "lines": [
+    "base one",
+    "base two",
+    3,
+    2.5,
+    true,
+    null
+   ]
+  },
+  "{state}/projects/demo.status.json": {
+   "at": "2026-01-02T03:04:05Z",
+   "time": 1767323045.0,
+   "window_id": "window:fake",
+   "outbox": 0,
+   "mail": 0,
+   "members": [
+    {
+     "name": "leader",
+     "agent": "claude",
+     "state": "idle",
+     "msg": null,
+     "pending": 0
+    },
+    {
+     "name": "dev",
+     "agent": "claude",
+     "state": "working",
+     "msg": null,
+     "pending": 0
+    }
+   ]
+  }
+ },
+ "cases": [
+  {
+   "name": "base show (the crew's setting): cached lines under ours",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "leader"
+   ],
+   "env": {
+    "COLUMNS": "100"
+   },
+   "stdin_json": {
+    "session_id": "s-1",
+    "model": {
+     "id": "claude-opus-5-5",
+     "display_name": "Opus 5.5"
+    },
+    "context_window": {
+     "used_percentage": 12
+    },
+    "rate_limits": {
+     "five_hour": {
+      "used_percentage": 12.5,
+      "resets_at": 1767330000
+     },
+     "seven_day": {
+      "used_percentage": 0.1,
+      "big": 1e+16,
+      "small": 1e-05,
+      "neg": -0.0,
+      "int_like": 3.0
+     }
+    }
+   },
+   "code": 0,
+   "out": "\u001b[1m◆ demo\u001b[0m · leader\u001b[2m · repo crew\u001b[0m\u001b[2m │ \u001b[0mdev \u001b[33m● working\u001b[0m\nOpus 5.5\u001b[2m · \u001b[0m\u001b[32mctx 12%\u001b[0m\nbase one\nbase two\n3\n2.5\nTrue\nNone\n",
+   "err": ""
+  },
+  {
+   "name": "--base run: runs, not shown",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "leader",
+    "--base",
+    "run"
+   ],
+   "env": {
+    "COLUMNS": "100"
+   },
+   "stdin_json": {
+    "session_id": "s-1",
+    "model": {
+     "id": "claude-opus-5-5",
+     "display_name": "Opus 5.5"
+    },
+    "context_window": {
+     "used_percentage": 12
+    },
+    "rate_limits": {
+     "five_hour": {
+      "used_percentage": 12.5,
+      "resets_at": 1767330000
+     },
+     "seven_day": {
+      "used_percentage": 0.1,
+      "big": 1e+16,
+      "small": 1e-05,
+      "neg": -0.0,
+      "int_like": 3.0
+     }
+    }
+   },
+   "code": 0,
+   "out": "\u001b[1m◆ demo\u001b[0m · leader\u001b[2m · repo crew\u001b[0m\u001b[2m │ \u001b[0mdev \u001b[33m● working\u001b[0m\nOpus 5.5\u001b[2m · \u001b[0m\u001b[32mctx 12%\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "--base off isn't a choice",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "leader",
+    "--base",
+    "off"
+   ],
+   "env": {
+    "COLUMNS": "100"
+   },
+   "stdin_json": {
+    "session_id": "s-1",
+    "model": {
+     "id": "claude-opus-5-5",
+     "display_name": "Opus 5.5"
+    },
+    "context_window": {
+     "used_percentage": 12
+    },
+    "rate_limits": {
+     "five_hour": {
+      "used_percentage": 12.5,
+      "resets_at": 1767330000
+     },
+     "seven_day": {
+      "used_percentage": 0.1,
+      "big": 1e+16,
+      "small": 1e-05,
+      "neg": -0.0,
+      "int_like": 3.0
+     }
+    }
+   },
+   "code": 2,
+   "out": "",
+   "err": "usage: rex-crew statusline [-h] [--claude] [--base {show,run}] [--set-base {show,run,off,default}]\n                           [--machine] [--width WIDTH] [--color] [--remove]\n                           [name]\nrex-crew statusline: error: argument --base: invalid choice: 'off' (choose from 'show', 'run')\n"
+  },
+  {
+   "name": "a session id made safe for a file name",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "leader"
+   ],
+   "env": {
+    "COLUMNS": "100"
+   },
+   "stdin_json": {
+    "session_id": "odd id/../x",
+    "model": {
+     "id": "claude-opus-5-5",
+     "display_name": "Opus 5.5"
+    },
+    "context_window": {
+     "used_percentage": 12
+    },
+    "rate_limits": {
+     "five_hour": {
+      "used_percentage": 12.5,
+      "resets_at": 1767330000
+     },
+     "seven_day": {
+      "used_percentage": 0.1,
+      "big": 1e+16,
+      "small": 1e-05,
+      "neg": -0.0,
+      "int_like": 3.0
+     }
+    }
+   },
+   "code": 0,
+   "out": "\u001b[1m◆ demo\u001b[0m · leader\u001b[2m · repo crew\u001b[0m\u001b[2m │ \u001b[0mdev \u001b[33m● working\u001b[0m\nOpus 5.5\u001b[2m · \u001b[0m\u001b[32mctx 12%\u001b[0m\nbase one\nbase two\n3\n2.5\nTrue\nNone\n",
+   "err": ""
+  },
+  {
+   "name": "another width: another key, the old lines meanwhile",
+   "args": [
+    "-p",
+    "{root}",
+    "statusline",
+    "--claude",
+    "leader"
+   ],
+   "env": {
+    "COLUMNS": "90"
+   },
+   "stdin_json": {
+    "session_id": "s-1",
+    "model": {
+     "id": "claude-opus-5-5",
+     "display_name": "Opus 5.5"
+    },
+    "context_window": {
+     "used_percentage": 12
+    },
+    "rate_limits": {
+     "five_hour": {
+      "used_percentage": 12.5,
+      "resets_at": 1767330000
+     },
+     "seven_day": {
+      "used_percentage": 0.1,
+      "big": 1e+16,
+      "small": 1e-05,
+      "neg": -0.0,
+      "int_like": 3.0
+     }
+    }
+   },
+   "code": 0,
+   "out": "\u001b[1m◆ demo\u001b[0m · leader\u001b[2m · repo crew\u001b[0m\u001b[2m │ \u001b[0mdev \u001b[33m● working\u001b[0m\nOpus 5.5\u001b[2m · \u001b[0m\u001b[32mctx 12%\u001b[0m\nbase one\nbase two\n3\n2.5\nTrue\nNone\n",
+   "err": ""
+  },
+  {
+   "name": "outside the crew: the machine's setting",
+   "args": [
+    "statusline",
+    "--claude"
+   ],
+   "env": {
+    "COLUMNS": "100"
+   },
+   "stdin_json": {
+    "session_id": "s-1",
+    "model": {
+     "id": "claude-opus-5-5",
+     "display_name": "Opus 5.5"
+    },
+    "context_window": {
+     "used_percentage": 12
+    },
+    "rate_limits": {
+     "five_hour": {
+      "used_percentage": 12.5,
+      "resets_at": 1767330000
+     },
+     "seven_day": {
+      "used_percentage": 0.1,
+      "big": 1e+16,
+      "small": 1e-05,
+      "neg": -0.0,
+      "int_like": 3.0
+     }
+    }
+   },
+   "code": 0,
+   "out": "Opus 5.5\u001b[2m · \u001b[0m\u001b[32mctx 12%\u001b[0m\nbase one\nbase two\n3\n2.5\nTrue\nNone\n",
+   "err": ""
+  }
+ ]
+}

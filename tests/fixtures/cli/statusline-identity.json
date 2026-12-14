@@ -1,0 +1,209 @@
+{
+ "about": "Whose line it is: the pane (REX_BLOCK), REX_CREW_PROJECT/REX_CREW_NAME only when the pane agrees or there is none, -p with or without a name, and nothing for a pane outside the crew. --claude never fails.",
+ "crew": {
+  "name": "demo",
+  "crew": [
+   "dev:claude",
+   "rev:codex"
+  ],
+  "in_repo": true
+ },
+ "tab": {
+  "leader": "idle",
+  "dev": "working",
+  "rev": "done"
+ },
+ "cases": [
+  {
+   "name": "leader's pane",
+   "args": [
+    "statusline"
+   ],
+   "env": {
+    "REX_BLOCK": "block:demo-leader"
+   },
+   "code": 0,
+   "out": "◆ demo · leader · repo crew │ dev ● working  rev ✓ done\n",
+   "err": ""
+  },
+  {
+   "name": "dev's pane",
+   "args": [
+    "statusline"
+   ],
+   "env": {
+    "REX_BLOCK": "block:demo-dev"
+   },
+   "code": 0,
+   "out": "◇ demo · dev (crew) │ leader ○\n",
+   "err": ""
+  },
+  {
+   "name": "a pane outside the crew",
+   "args": [
+    "statusline"
+   ],
+   "env": {
+    "REX_BLOCK": "block:elsewhere"
+   },
+   "code": 0,
+   "out": "",
+   "err": ""
+  },
+  {
+   "name": "the env without a pane",
+   "args": [
+    "statusline"
+   ],
+   "env": {
+    "REX_CREW_PROJECT": "demo",
+    "REX_CREW_NAME": "rev"
+   },
+   "code": 0,
+   "out": "◇ demo · rev (crew) │ leader ○\n",
+   "err": ""
+  },
+  {
+   "name": "the env names a member that's gone",
+   "args": [
+    "statusline"
+   ],
+   "env": {
+    "REX_CREW_PROJECT": "demo",
+    "REX_CREW_NAME": "gone"
+   },
+   "code": 0,
+   "out": "",
+   "err": ""
+  },
+  {
+   "name": "the env names an unknown project",
+   "args": [
+    "statusline"
+   ],
+   "env": {
+    "REX_CREW_PROJECT": "nope",
+    "REX_CREW_NAME": "dev"
+   },
+   "code": 0,
+   "out": "",
+   "err": ""
+  },
+  {
+   "name": "a leaked env in another crew pane",
+   "args": [
+    "statusline"
+   ],
+   "env": {
+    "REX_BLOCK": "block:demo-dev",
+    "REX_CREW_PROJECT": "demo",
+    "REX_CREW_NAME": "rev"
+   },
+   "code": 0,
+   "out": "◇ demo · dev (crew) │ leader ○\n",
+   "err": ""
+  },
+  {
+   "name": "-p and a name",
+   "args": [
+    "-p",
+    "demo",
+    "statusline",
+    "rev"
+   ],
+   "code": 0,
+   "out": "◇ demo · rev (crew) │ leader ○\n",
+   "err": ""
+  },
+  {
+   "name": "-p without a name: the caller's pane",
+   "args": [
+    "-p",
+    "demo",
+    "statusline"
+   ],
+   "env": {
+    "REX_BLOCK": "block:demo-dev"
+   },
+   "code": 0,
+   "out": "◇ demo · dev (crew) │ leader ○\n",
+   "err": ""
+  },
+  {
+   "name": "-p without a name, not a crew pane",
+   "args": [
+    "-p",
+    "demo",
+    "statusline"
+   ],
+   "code": 0,
+   "out": "",
+   "err": ""
+  },
+  {
+   "name": "--claude in dev's pane",
+   "args": [
+    "statusline",
+    "--claude"
+   ],
+   "env": {
+    "REX_BLOCK": "block:demo-dev"
+   },
+   "stdin_json": {
+    "model": {
+     "display_name": "Opus"
+    }
+   },
+   "code": 0,
+   "out": "\u001b[1m◇ demo\u001b[0m · dev\u001b[2m (crew)\u001b[0m\u001b[2m │ \u001b[0mleader \u001b[2m○\u001b[0m\nOpus\n",
+   "err": ""
+  },
+  {
+   "name": "--claude outside: the info line only",
+   "args": [
+    "statusline",
+    "--claude"
+   ],
+   "env": {
+    "REX_BLOCK": "block:elsewhere"
+   },
+   "stdin_json": {
+    "model": {
+     "display_name": "Opus"
+    }
+   },
+   "code": 0,
+   "out": "Opus\n",
+   "err": ""
+  },
+  {
+   "name": "an unknown -p",
+   "args": [
+    "-p",
+    "nope",
+    "statusline",
+    "leader"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: no project named 'nope'; run `rex-crew projects` to list them\n"
+  },
+  {
+   "name": "--claude with an unknown -p never fails",
+   "args": [
+    "-p",
+    "nope",
+    "statusline",
+    "--claude"
+   ],
+   "stdin_json": {
+    "model": {
+     "display_name": "Opus"
+    }
+   },
+   "code": 0,
+   "out": "Opus\n",
+   "err": ""
+  }
+ ]
+}

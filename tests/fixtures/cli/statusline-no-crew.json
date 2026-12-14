@@ -1,0 +1,68 @@
+{
+ "about": "A crew with no members yet: the leader's line says so; a home crew says \"home crew\".",
+ "crew": {
+  "name": "solo",
+  "crew": [],
+  "in_repo": false
+ },
+ "tab": null,
+ "files": {
+  "{state}/projects/solo.status.json": {
+   "at": "2026-01-02T03:04:05Z",
+   "time": 1767323045.0,
+   "window_id": "window:fake",
+   "outbox": 0,
+   "mail": 0,
+   "members": [
+    {
+     "name": "leader",
+     "agent": "claude",
+     "state": "idle",
+     "msg": null,
+     "pending": 0
+    }
+   ]
+  }
+ },
+ "cases": [
+  {
+   "name": "leader",
+   "args": [
+    "-p",
+    "solo",
+    "statusline",
+    "leader"
+   ],
+   "code": 0,
+   "out": "◆ solo · leader · home crew │ no crew yet\n",
+   "err": ""
+  },
+  {
+   "name": "leader in color",
+   "args": [
+    "-p",
+    "solo",
+    "statusline",
+    "leader",
+    "--color"
+   ],
+   "code": 0,
+   "out": "\u001b[1m◆ solo\u001b[0m · leader\u001b[2m · home crew\u001b[0m\u001b[2m │ \u001b[0m\u001b[2mno crew yet\u001b[0m\n",
+   "err": ""
+  },
+  {
+   "name": "leader at 20",
+   "args": [
+    "-p",
+    "solo",
+    "statusline",
+    "leader",
+    "--width",
+    "20"
+   ],
+   "code": 0,
+   "out": "◆ solo · leader\n",
+   "err": ""
+  }
+ ]
+}

@@ -407,6 +407,67 @@ def version(t):
     t.run_cli("version", "-x")  # exit 2
 
 
+def statusline_snapshot(t, states, **extra):
+    """The relay's snapshot of demo, current on the virtual clock."""
+    snap = {"at": "2026-01-02T03:04:05Z", "time": t.clock()["wall"], "window_id": "window:fake",
+            "outbox": 0, "mail": 0,
+            "members": [{"name": n, "agent": "claude", "state": st, "msg": None, "pending": 0}
+                        for n, st in states.items()]}
+    snap.update(extra)
+    t.write_json(os.path.join(t.state_home, "projects", "demo.status.json"), snap)
+
+
+@scenario
+def statusline_crew_line(t):
+    root = t.init_crew()
+    b = t.crew_tab()
+    t.run_cli("statusline", env={"REX_BLOCK": b["leader"]})  # no snapshot: starts the relay
+    statusline_snapshot(t, {"leader": "working", "dev": "blocked", "rev": "done"}, outbox=1)
+    for width in ("200", "60", "40", "20", "12"):
+        t.run_cli("statusline", "--width", width, env={"REX_BLOCK": b["leader"]})
+        t.run_cli("statusline", "--color", "--width", width, env={"REX_BLOCK": b["dev"]})
+    t.run_cli("statusline", env={"REX_BLOCK": b["rev"], "COLUMNS": "30"})
+    t.run_cli("-p", "demo", "statusline", "rev")
+    t.run_cli("report", "--from", "dev", "done", cwd=root)
+    t.run_cli("statusline", "--color", env={"REX_BLOCK": b["leader"]})  # unread mail
+    t.run_cli("-p", "nope", "statusline")  # exit 1
+    t.run_cli("statusline")  # no pane: nothing
+
+
+@scenario
+def statusline_claude(t):
+    root = t.init_crew()
+    b = t.crew_tab()
+    statusline_snapshot(t, {"leader": "idle", "dev": "working", "rev": "-"})
+    command = "printf 'base one\\n'; echo \"$REX_CREW_STATUSLINE\"; cat >/dev/null"
+    t.write_json(os.path.join(t.env["CLAUDE_CONFIG_DIR"], "settings.json"),
+                 {"statusLine": {"type": "command", "command": command}})
+    info = json.dumps({"session_id": "s/1", "cwd": os.path.join(root, "sub"),
+                       "model": {"id": "claude-opus-5-5", "display_name": "Opus 5.5"},
+                       "effort": {"level": "high"},
+                       "context_window": {"used_percentage": 64.5, "context_window_size": 200000,
+                                          "total_input_tokens": 129000},
+                       "rate_limits": {"five_hour": {"used_percentage": 12.5}}})
+    dev = {"REX_BLOCK": b["dev"], "COLUMNS": "90"}
+    t.run_cli("statusline", "--claude", stdin=info, env=dev)  # base off: no refresh
+    t.run_cli("statusline", "--set-base", "show", cwd=root)
+    t.run_cli("statusline", "--claude", stdin=info, env=dev)  # starts the refresh
+    refresh = [d for d in t.detached() if "--claude-refresh" in d["argv"]]
+    cut = refresh[0]["argv"].index("statusline")
+    t.run_cli(*refresh[0]["argv"][cut:])  # the refresh itself, on the next side
+    t.run_cli("statusline", "--claude", stdin=info, env=dev)  # the cached lines
+    t.run_cli("statusline", "--claude", stdin=info, env=dict(dev, COLUMNS="40"))  # another key
+    t.run_cli("statusline", "--claude", "--base", "run", stdin=info, env=dev)
+    t.run_cli("statusline", "--claude", stdin="not json", env=dev)
+    t.run_cli("statusline", "--claude", stdin=info)  # outside the crew
+    for mode in ("run", "off", "default"):
+        t.run_cli("statusline", "--set-base", mode, cwd=root)
+    t.run_cli("statusline", "--set-base", "show", "--machine")
+    t.run_cli("statusline", "--set-base", "default", "--machine")
+    t.run_cli("statusline", "--machine")  # exit 1
+    t.run_cli("statusline", "--remove", cwd=root)
+
+
 @scenario
 def brief_and_whoami(t):
     root = t.init_crew()

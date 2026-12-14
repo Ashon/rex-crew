@@ -9,9 +9,12 @@ A file:
      "tab": {"leader": "idle", "dev": "working", ...},   # states; null: no tab
      "dirs": ["{root}/pkg/web"],                          # folders to make
      "files": {"{root}/.rex-crew/outbox/demo/1.json": {...} | "text"},
+     "rex": {"answers": {...}, "remotes": {host: world}},  # merged into the fake Rex
+     "env": {...},                                        # for every case
      "cases": [{"name", "args": [...], "env": {...}, "stdin": "..." | null,
                 "stdin_json": {...}, "code": 0, "out": "...", "err": "..."}]}
-{root}, {state} and {config} stand for the test's paths. Before the cases
+{root}, {state}, {config}, {claude} (CLAUDE_CONFIG_DIR) and {home} stand for
+the test's paths. Before the cases
 run, `status` writes the snapshot the status line reads, under a virtual
 clock that starts at 2026-01-02T03:04:05Z and never moves by itself.
 
@@ -36,7 +39,8 @@ BIN = os.path.realpath(DEFAULT_BIN)
 class GoldenTest(CliCase):
 
     def places(self):
-        return {"{root}": self.root, "{state}": self.state_home, "{config}": self.config_home}
+        return {"{root}": self.root, "{state}": self.state_home, "{config}": self.config_home,
+                "{claude}": self.env["CLAUDE_CONFIG_DIR"], "{home}": self.home}
 
     def fill(self, value):
         if isinstance(value, str):
@@ -70,6 +74,10 @@ class GoldenTest(CliCase):
             with open(path, "w", encoding="utf-8") as f:
                 f.write(content if isinstance(content, str) else json.dumps(self.fill(content)))
         self.virtual_clock()
+        if fx.get("rex"):
+            rex = self.fake_rex()
+            rex.answers.update(self.fill(fx["rex"].get("answers") or {}))
+            rex.remotes.update(self.fill(fx["rex"].get("remotes") or {}))
         if fx.get("tab") is not None:
             blocks = self.crew_tab(name)
             rex = self.fake_rex()
@@ -89,8 +97,9 @@ class GoldenTest(CliCase):
             stdin = case.get("stdin")
             if "stdin_json" in case:
                 stdin = json.dumps(self.fill(case["stdin_json"]))
+            env = dict(fx.get("env") or {}, **(case.get("env") or {}))
             r = self.run_cli(*self.fill(case["args"]), stdin=self.fill(stdin or ""),
-                             env=self.fill(case.get("env") or {}), cwd=self.root)
+                             env=self.fill(env), cwd=self.root)
             got = {"code": r.code, "out": self.unfill(r.out), "err": self.unfill(r.err)}
             if WRITE:
                 changed += any(case.get(k) != v for k, v in got.items())

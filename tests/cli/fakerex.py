@@ -21,7 +21,9 @@ The world (REX_CREW_TEST_REX_WORLD) is plain JSON, shaped like what Rex holds:
                           "reports": false: a started program reports no state}}
     ps        {pid: command line}       answered by the fake `ps`
     answers   {"whoami" | "hosts" | "client ls" | "actions" | "config check" |
-               "config reload" | "do ACTION": a JSON value, or {"code", "out", "err"}}
+               "config reload" | "do ACTION": a JSON value, or {"code", "out", "err"},
+               or {"sleep": seconds, "then": one of those} for a slow host: the
+               call lets the world go (others run meanwhile), waits, answers}
     remotes   {host: a world}           what `rex -S HOST ...` reaches
     focused, selected, closed, closed_windows, remote_do, next_pid: what the
                                         writes left behind
@@ -52,7 +54,7 @@ import fcntl
 import json
 import os
 
-FAKE_REX = r'''import fcntl, json, os, sys
+FAKE_REX = r'''import fcntl, json, os, sys, time
 
 argv = sys.argv[1:]
 world_path = os.environ.get("REX_CREW_TEST_REX_WORLD")
@@ -68,12 +70,16 @@ with open(world_path) as f:
 dirty = False
 
 
+def save():
+    tmp = "%s.tmp.%d" % (world_path, os.getpid())
+    with open(tmp, "w") as f:
+        json.dump(root, f, indent=1)
+    os.replace(tmp, world_path)
+
+
 def done(out=None, code=0, err=""):
     if dirty:
-        tmp = "%s.tmp.%d" % (world_path, os.getpid())
-        with open(tmp, "w") as f:
-            json.dump(root, f, indent=1)
-        os.replace(tmp, world_path)
+        save()
     if out is not None:
         sys.stdout.write(out if isinstance(out, str) else json.dumps(out) + "\n")
     if err:
@@ -146,7 +152,16 @@ def block_or_fail(b, opts=None):
 
 
 def answer(key, default):
+    global dirty
     a = (world.get("answers") or {}).get(key, default)
+    if isinstance(a, dict) and "sleep" in a:
+        # A slow host: other calls see the world while this one waits.
+        if dirty:
+            save()
+            dirty = False
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        time.sleep(float(a["sleep"]))
+        a = a.get("then", {"ok": True})
     if isinstance(a, dict) and "code" in a:
         done(a.get("out", ""), a.get("code", 0), a.get("err", ""))
     done(a)
