@@ -35,7 +35,7 @@ pub fn is_whole(v: &Value) -> bool {
 /// JSON object with a whole-number "seq" (one cut short by a crash).
 pub fn parse_mail_line(line: &[u8]) -> Option<Map<String, Value>> {
     let text = std::str::from_utf8(line).ok()?;
-    match serde_json::from_str::<Value>(text).ok()? {
+    match crate::jsonfmt::loads(text).ok()? {
         Value::Object(msg) if msg.get("seq").is_some_and(is_whole) => Some(msg),
         _ => None,
     }

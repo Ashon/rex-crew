@@ -455,11 +455,19 @@ byte, and `tests/cli/test_rex_text.py` that the commands use it.
   followed as the Python followed it, and no crew rex-crew wrote has such a name or folder
   (`init` refuses one). Commands that never look for the project (`whoami`, `version`) and
   `statusline --claude` (which never fails) are as before.
-- **Known differences in reading JSON** that rex-crew never writes. Python's json reads `NaN`,
-  `Infinity`, lone surrogate escapes and integers past 64 bits; serde_json refuses the first
-  three as "not valid JSON" and reads big integers as floats. `float(str)` (a snapshot's
-  "time") also takes non-ASCII digits in Python; the native side takes ASCII only.
-  `int(str)` (`$COLUMNS`, `statusline --width` until `args.rs` reads it) is the same.
+- **One strict JSON reader** (the leader, 2026-12-14): every JSON rex-crew reads goes through
+  `json_loads()` in bin/rex-crew and `jsonfmt::loads()` natively. Both refuse what rex-crew never
+  writes and the two parsers read differently: `NaN`, `Infinity` and `-Infinity`, a float beyond
+  f64 (`1e400`; `1e-400` is 0.0), an integer outside -2^63..2^64-1, a lone surrogate (`"\ud800"`,
+  a key too), and nesting deeper than 127. The integer `-0` is 0 on both sides (serde alone reads
+  -0.0). Bytes are read as UTF-8 only (Python's json guesses UTF-16 and UTF-32 too). A refused
+  whole file is the usual one line, "PATH is not valid JSON: DETAIL"; a refused line in a line
+  file (log, mailbox) is skipped, as a line that isn't JSON always was; a refused answer from rex
+  or Claude is one that can't be read, at each call site as before. `tests/cli/test_strict_json.py`
+  and `jsonfmt`'s `strict_reading` test pin it. The one change users could see: a hand-edited
+  `crew.json` with `NaN` in it used to load.
+- **Number text:** `float(str)` (a snapshot's "time") also takes non-ASCII digits in Python; the
+  native side takes ASCII only. `int(str)` (`$COLUMNS`) is the same.
 - **Odd snapshots read alike** (phase 1, part 4): a status snapshot whose parts have another
   shape than `write_snapshot()` writes reads them as absent on both sides: "members" keeps its
   objects with a string "name", a "state" that isn't a string is none, and "pending", "outbox"

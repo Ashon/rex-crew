@@ -11,6 +11,7 @@ use serde_json::Value;
 use crate::crew_err;
 use crate::error::Result;
 use crate::fsx::strerror;
+use crate::jsonfmt;
 use crate::paths::{expanduser, is_executable, join, var_set, which};
 use crate::proc::{self, RunError};
 use crate::pyrepr::{self, str_repr, strip};
@@ -118,7 +119,7 @@ pub fn check_pinned_server(rex_bin: &str) -> Result<()> {
     };
     let (code, out, err) = run_rex(rex_bin, &["whoami", "--json"], 10.0);
     let answer: Option<Value> = (code == Some(0))
-        .then(|| serde_json::from_str(&out).ok())
+        .then(|| jsonfmt::loads(&out).ok())
         .flatten();
     let have = answer
         .as_ref()

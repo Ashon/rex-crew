@@ -121,6 +121,17 @@ class CrewLineOddFilesTest(CliCase):
                          ["◆ demo · leader · home crew │ dev ! blocked  rev │ 2 queued\n",
                           "◇ demo · dev (crew) │ leader ● working │ ✉ 2 waiting\n"])
 
+    def test_a_time_it_cant_read_is_no_snapshot(self):
+        # A 400-digit "time" was an OverflowError traceback in the Python: the strict
+        # JSON reader refuses it (past 64 bits), so the snapshot is unreadable.
+        starting = ["◆ demo · leader · home crew │ dev  rev │ crew status starting…\n",
+                    "◇ demo · dev (crew) │ leader\n"]
+        for time in (10 ** 400, float("nan"), float("inf"), "nan", True, "x", None):
+            with self.subTest(time=time):
+                self.assertEqual(self.lines(time=time, members=[{"name": "dev",
+                                                                 "state": "idle"}]),
+                                 starting)
+
     def test_a_mailbox_it_cant_read_shows_the_snapshots_count(self):
         os.makedirs(os.path.join(self.state_home, "projects", "demo.mail.jsonl"))
         leader, _ = self.lines(members=[], mail=3)

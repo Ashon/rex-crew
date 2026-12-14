@@ -22,7 +22,7 @@ you send the chunk for review. Don't copy it into a command file.
 | `agents.rs` | `AGENT_PRESETS`, `preset`/`known_preset`, `leader_cfg`, `member_cwd`, `member_setting`, `agent_own_default` (the agents' own settings files), `settings_summary`, `cli(project)`; setting one: `check_setting`, `apply_setting`, `apply_default`, `default_reach` | porter |
 | `args.rs` | a command's own options and words, as its argparse parser reads them (3.9's behaviour): `Spec` -> `Args`, the help, or a usage error. `argparse.json` pins it against real argparse. Usage and help are fixed text wrapped for 80 columns, as the Python's `FixedWidthHelp` wraps them at any `$COLUMNS`: write a new `Spec`'s usage as the Python prints it, never re-wrapped | porter |
 | `out.rs` | all stdout/stderr writes; SIGPIPE only for stdout | dev |
-| `jsonfmt.rs` | `json.dumps` in the four shapes (design 4.5), `float_repr` | dev |
+| `jsonfmt.rs` | `json.dumps` in the four shapes (design 4.5), `float_repr`; `loads`, the strict reader every JSON text goes through | dev |
 | `paths.rs` | `os.path.join`, env reads, `config_home`, `state_home`, `which` (shutil.which), `is_executable` | dev |
 | `fsx.rs` | `read_json`, `write_json` (tmp + rename), `strerror`, `makedirs_named` (the error names the folder mkdir failed on) | dev |
 | `proc.rs` | `run()`: subprocess.run semantics, input and a timeout, the deadline covering the output too; `detach()`: a process that outlives this one (Popen with its own session), with the `REX_CREW_TEST_NO_DETACH` hook. The only runner: don't add a second | dev |
@@ -71,7 +71,9 @@ Two people never write the same module at the same time.
    - The JSON decode detail after "is not valid JSON:" is serde's (a known difference, design 4.5).
 6. **Output goes through `out`:** `out::print`, `out::eprint`, `out::exit`. Never `println!`.
 7. **JSON goes through `jsonfmt`**, in the shape the Python's call site uses (design 4.5). Files are
-   `fsx::write_json`. Values stay `serde_json::Value`, so unknown keys survive a rewrite.
+   `fsx::write_json`. JSON is read with `jsonfmt::loads` (or `fsx::read_json`), never
+   `serde_json::from_str`: it refuses what the Python's `json_loads()` refuses. Values stay
+   `serde_json::Value`, so unknown keys survive a rewrite.
 8. **Time, sleeps and ids go through `timefmt`** (and the test-hook helpers), so
    `REX_CREW_TEST_CLOCK`, `REX_CREW_TEST_SEED` and `REX_CREW_TEST_NO_DETACH` work on this side too.
    Every test hook is a no-op unless its variable is set.

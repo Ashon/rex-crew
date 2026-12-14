@@ -33,7 +33,7 @@ pub fn read_log(project: &Project) -> std::result::Result<Vec<Map<String, Value>
     Ok(bytes
         .split(|b| *b == b'\n')
         .filter_map(|line| std::str::from_utf8(line).ok())
-        .filter_map(|line| match serde_json::from_str(line) {
+        .filter_map(|line| match crate::jsonfmt::loads(line) {
             Ok(Value::Object(entry)) => Some(entry),
             _ => None,
         })

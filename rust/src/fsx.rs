@@ -54,10 +54,12 @@ pub fn read_json(path: &str) -> Result<Option<Value>, NotJson> {
         path: path.to_string(),
         why: e.to_string(),
     })?;
-    serde_json::from_str(&text).map(Some).map_err(|e| NotJson {
-        path: path.to_string(),
-        why: e.to_string(),
-    })
+    crate::jsonfmt::loads(&text)
+        .map(Some)
+        .map_err(|why| NotJson {
+            path: path.to_string(),
+            why,
+        })
 }
 
 /// An OS error about one file, as the Python's main() prints it:

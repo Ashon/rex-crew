@@ -2702,8 +2702,10 @@ class ClaudeLinesTest(ClaudeConfigDirCase):
                                       "context_window": {"used_percentage": pct}})[0]
             text = "".join(t for t, _ in parts)
             self.assertEqual(text, "M" + (" · " + shown if shown else ""), pct)
+        # NaN isn't JSON rex-crew reads (Claude Code's JSON.stringify never writes it): the
+        # input is unreadable, and the crew line stands alone, as for any other.
         raw = '{"model": {"display_name": "M"}, "context_window": {"used_percentage": NaN}}'
-        self.assertEqual(self.run_line("leader", raw=raw)[1], "M")
+        self.assertEqual(len(self.run_line("leader", raw=raw)), 1)
 
     def test_wide_characters_count_twice(self):
         self.assertEqual(rc.text_width("ab"), 2)

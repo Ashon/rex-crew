@@ -42,7 +42,7 @@ pub fn test_file<T>(path: &str, update: impl FnOnce(&mut Map<String, Value>) -> 
         .unwrap_or_else(|e| fail(&e));
     lock.lock().unwrap_or_else(|e| fail(&e));
     let text = fs::read_to_string(path).unwrap_or_else(|e| fail(&e));
-    let mut data = match serde_json::from_str(&text) {
+    let mut data = match jsonfmt::loads(&text) {
         Ok(Value::Object(map)) => map,
         Ok(_) => fail(&"not a JSON object"),
         Err(e) => fail(&e),

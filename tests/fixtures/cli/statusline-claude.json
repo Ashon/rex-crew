@@ -284,7 +284,7 @@
    ],
    "stdin": "{\"model\": {\"display_name\": \"M\"}, \"context_window\": {\"used_percentage\": NaN}}",
    "code": 0,
-   "out": "\u001b[1m◆ demo\u001b[0m · leader\u001b[2m · repo crew\u001b[0m\u001b[2m │ \u001b[0mdev \u001b[33m● working\u001b[0m  rev \u001b[2m○\u001b[0m\nM\n",
+   "out": "\u001b[1m◆ demo\u001b[0m · leader\u001b[2m · repo crew\u001b[0m\u001b[2m │ \u001b[0mdev \u001b[33m● working\u001b[0m  rev \u001b[2m○\u001b[0m\n",
    "err": ""
   },
   {

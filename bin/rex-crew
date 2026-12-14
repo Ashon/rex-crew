@@ -318,7 +318,7 @@ def _test_file(path, update):
             fcntl.flock(lock, fcntl.LOCK_EX)
             try:
                 with open(path) as f:
-                    data = json.load(f)
+                    data = json_loads(f.read())
                 result = update(data)
                 tmp = "%s.tmp.%d" % (path, os.getpid())
                 with open(tmp, "w") as f:
@@ -425,10 +425,107 @@ def state_home():
     return os.path.join(xdg, "rex-crew")
 
 
+JSON_MAX_DEPTH = 127   # nesting serde_json reads (the native side); deeper is refused
+
+
+def json_refused(why):
+    """The JSONDecodeError (a ValueError) json_loads() raises, every caller
+    already handling it; no position, the refusal being the value's."""
+    error = json.JSONDecodeError(why, "", 0)
+    error.args = (why,)
+    return error
+
+
+def json_constant(name):
+    raise json_refused("%s is not a number rex-crew reads" % name)
+
+
+def json_float(literal):
+    value = float(literal)
+    if math.isinf(value):
+        raise json_refused("number out of range: %s" % literal)
+    return value
+
+
+def json_int(literal):
+    # No integer in range has more than 20 digits (JSON has no leading zeros): a
+    # longer one is refused before int(), which takes quadratic time on it and,
+    # past 4300 digits, raises a plain ValueError on Python 3.12 (3.9.14+).
+    if len(literal.lstrip("-")) > 20 or not -2 ** 63 <= int(literal) < 2 ** 64:
+        raise json_refused("number out of range: %s" % (literal if len(literal) <= 30
+                                                         else literal[:30] + "…"))
+    return int(literal)
+
+
+STRICT_JSON = json.JSONDecoder(parse_constant=json_constant, parse_float=json_float,
+                               parse_int=json_int)
+SURROGATE_RE = re.compile("[\ud800-\udfff]")
+ESCAPED_SURROGATE_RE = re.compile(r"\\u[dD][89a-fA-F]")
+JSON_STRING_RE = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"')
+JSON_ESCAPE_RE = re.compile(r"\\(?:u([0-9a-fA-F]{4})|.)")
+
+
+def json_text_refusal(text):
+    """Why serde_json (the native side) refuses this valid JSON text, which
+    json.loads read: a lone surrogate escape (in a key too) or a raw one,
+    or nesting deeper than JSON_MAX_DEPTH; None when neither. The text, not
+    the parsed value: json.loads keeps only the last value of a repeated
+    key, and serde refuses what an earlier one held while it parses."""
+    if not text.isascii() and SURROGATE_RE.search(text):
+        return "a lone surrogate"   # a raw one: only surrogateescape makes them
+    if "\\u" in text and ESCAPED_SURROGATE_RE.search(text):
+        for string in JSON_STRING_RE.findall(text):
+            if "\\u" not in string:
+                continue
+            high_end = None     # where a high surrogate escape ended, until its low one
+            for m in JSON_ESCAPE_RE.finditer(string):
+                code = int(m.group(1), 16) if m.group(1) else None
+                low = code is not None and 0xDC00 <= code <= 0xDFFF
+                if high_end is not None:
+                    if not (low and m.start() == high_end):
+                        return "a lone surrogate"
+                    high_end = None
+                elif code is not None and 0xD800 <= code <= 0xDBFF:
+                    high_end = m.end()
+                elif low:
+                    return "a lone surrogate"
+            if high_end is not None:
+                return "a lone surrogate"
+    if text.count("[") + text.count("{") > JSON_MAX_DEPTH:
+        depth = 0
+        for c in re.sub(r"[^][{}]", "", JSON_STRING_RE.sub("", text)):
+            depth += 1 if c in "[{" else -1
+            if depth > JSON_MAX_DEPTH:
+                return "nested too deep"
+    return None
+
+
+def json_loads(text):
+    """json.loads(text) for what rex-crew reads (files, mail and log lines,
+    rex's and Claude's answers), refusing what the native side's reader
+    refuses: NaN and Infinity, a number that overflows (a float beyond f64,
+    an integer beyond 64 bits), a lone surrogate (\\ud800), and nesting
+    deeper than JSON_MAX_DEPTH. Bytes are read as UTF-8 (json.loads would
+    guess UTF-16 or UTF-32 too)."""
+    if isinstance(text, (bytes, bytearray)):
+        text = text.decode("utf-8")
+    elif not isinstance(text, str):
+        raise TypeError("the JSON object must be str, bytes or bytearray, not %s"
+                        % type(text).__name__)
+    try:
+        data = STRICT_JSON.decode(text)
+    except RecursionError:
+        raise json_refused("nested too deep")
+    why = json_text_refusal(text)
+    if why:
+        raise json_refused(why)
+    return data
+
+
 def read_json(path, default=None):
     try:
         with open(path) as f:
-            return json.load(f)
+            return json_loads(f.read())
     except OSError:
         return default  # missing, or unreadable inside an agent's sandbox
     except ValueError as e:  # not JSON, or not UTF-8 (UnicodeDecodeError)
@@ -555,7 +652,7 @@ def check_pinned_server(rex_bin):
         return
     code, out, err = run_rex(rex_bin, ["whoami", "--json"], 10)
     try:
-        answer = json.loads(out) if code == 0 else None
+        answer = json_loads(out) if code == 0 else None
     except ValueError:
         answer = None
     # An answer that isn't an object names no server.
@@ -601,7 +698,7 @@ class Rex:
         if not out:
             return {}
         try:
-            data = json.loads(out)
+            data = json_loads(out)
         except ValueError:
             data = None
         if not isinstance(data, dict):
@@ -618,7 +715,7 @@ class Rex:
         if p.returncode != 0:
             return None
         try:
-            return json.loads(p.stdout or "{}")
+            return json_loads(p.stdout or "{}")
         except json.JSONDecodeError:
             return None
 
@@ -1726,7 +1823,7 @@ def find_codex_session(cwd, since, taken):
             if os.path.getmtime(path) < since_dt.timestamp() - 5:
                 continue
             with open(path) as f:
-                meta = json.loads(f.readline())
+                meta = json_loads(f.readline())
         except (OSError, ValueError):
             continue
         payload = meta.get("payload") or {}
@@ -2029,7 +2126,7 @@ def read_log(project):
         with open(project.log_path, "rb") as f:
             for line in f:
                 try:
-                    entry = json.loads(line.decode("utf-8")) if line.strip() else None
+                    entry = json_loads(line.decode("utf-8")) if line.strip() else None
                 except ValueError:  # not JSON, or not UTF-8 (UnicodeDecodeError)
                     continue
                 if isinstance(entry, dict):
@@ -2403,7 +2500,7 @@ def parse_mail_line(line):
     """A mailbox line's message, or None for a line cut short by a crash (or
     any line that isn't an object with a whole-number "seq")."""
     try:
-        msg = json.loads(line.decode("utf-8") if isinstance(line, bytes) else line)
+        msg = json_loads(line.decode("utf-8") if isinstance(line, bytes) else line)
     except (ValueError, UnicodeDecodeError):
         return None
     return msg if isinstance(msg, dict) and is_whole(msg.get("seq")) else None
@@ -3582,7 +3679,7 @@ def project_kind(project):
 def claude_info(data):
     """The JSON Claude Code passes a status line, as a dict ({} when unreadable)."""
     try:
-        info = json.loads(data) if data and data.strip() else {}
+        info = json_loads(data) if data and data.strip() else {}
     except Exception:  # bad JSON, and JSON nested past the recursion limit
         return {}
     return info if isinstance(info, dict) else {}
@@ -3708,7 +3805,7 @@ def set_base_mode(args):
         path = user_config_path()
         try:
             with open(path) as f:
-                cfg = json.load(f)
+                cfg = json_loads(f.read())
         except FileNotFoundError:
             cfg = {}
         except (OSError, ValueError):  # unreadable, or not JSON: never overwrite it
@@ -3825,7 +3922,7 @@ def claude_base_lines(data):
     the foreground here.
     """
     try:
-        info = json.loads(data) if data.strip() else {}
+        info = json_loads(data) if data.strip() else {}
     except ValueError:
         info = {}
     if not isinstance(info, dict):
@@ -4844,7 +4941,7 @@ def rex_apps(rex_bin, prefix, timeout):
     if code != 0:
         return None, first_line(err) or "no answer"
     try:
-        return app_clients(json.loads(out or "{}")), None
+        return app_clients(json_loads(out or "{}")), None
     except ValueError:
         return None, "unreadable client list"
 
@@ -4861,7 +4958,7 @@ def local_app(rex_bin, client=None, session=None, timeout=10.0):
         code, out, _ = run_rex(rex_bin, ["whoami", "--json"], timeout)
         if code == 0:
             try:
-                my_session = (json.loads(out or "{}") or {}).get("session_id")
+                my_session = (json_loads(out or "{}") or {}).get("session_id")
             except ValueError:
                 pass
     app = pick_local_app(apps, my_session, client)
@@ -5401,7 +5498,7 @@ def read_plan(path):
     except OSError as e:
         raise CrewError("can't read the plan %s: %s" % (path, e))
     try:
-        plan = json.loads(text)
+        plan = json_loads(text)
     except ValueError as e:
         raise CrewError("the plan is not valid JSON: %s" % e)
     if not isinstance(plan, dict) or not isinstance(plan.get("crew"), list):
@@ -6305,7 +6402,7 @@ def close_on_host(rex_bin, host, dry_run, timeout=CLOSE_HOST_TIMEOUT):
                             "answer); this machine's tabs are above")
         raw = host_action(rex_bin, host, "crew_close", {"dry_run": bool(dry_run)},
                           timeout=timeout)
-        res = json.loads(raw.get("result")) if isinstance(raw, dict) else None
+        res = json_loads(raw.get("result")) if isinstance(raw, dict) else None
         if not isinstance(res, dict):
             raise ValueError
     except CrewError as e:
@@ -6678,7 +6775,7 @@ def rex_hosts(rex_bin, timeout=HOST_TIMEOUT):
     if code != 0:
         return []
     try:
-        data = json.loads(out or "{}")
+        data = json_loads(out or "{}")
     except ValueError:
         return []
     hosts = data.get("hosts") if isinstance(data, dict) else data
@@ -6705,7 +6802,7 @@ def server_host_id(rex_bin, host=None, timeout=HOST_TIMEOUT):
     if code != 0:
         return None
     try:
-        data = json.loads(out or "{}")
+        data = json_loads(out or "{}")
     except ValueError:
         return None
     return data.get("host_id") if isinstance(data, dict) else None
@@ -6733,7 +6830,7 @@ def host_action(rex_bin, host, action, args=None, timeout=HOST_TIMEOUT):
             raise CrewError("%s: no %s action there (rex-crew is missing or older than this one)" % (host, action))
         raise CrewError("%s: %s" % (host, line or "failed"))
     try:
-        return json.loads(out) if (out or "").strip() else None
+        return json_loads(out) if (out or "").strip() else None
     except ValueError:
         raise CrewError("%s: %s returned something that isn't JSON" % (host, action))
 
@@ -6745,7 +6842,7 @@ def parse_remote_projects(result):
     projects = result.get("projects")
     if isinstance(projects, str):
         try:
-            projects = json.loads(projects) if projects.strip() else []
+            projects = json_loads(projects) if projects.strip() else []
         except ValueError:
             raise CrewError("crew_projects returned something that isn't JSON")
     if isinstance(projects, dict) and not projects:
@@ -6989,7 +7086,7 @@ def host_overview(rex_bin, host, timeout):
         raise CrewError("%s: unexpected answer from crew_overview" % host)
     rows = result.get("overview")
     try:
-        rows = json.loads(rows) if isinstance(rows, str) else rows
+        rows = json_loads(rows) if isinstance(rows, str) else rows
     except ValueError:
         raise CrewError("%s: crew_overview returned something that isn't JSON" % host)
     if isinstance(rows, dict) and not rows:
@@ -7591,7 +7688,7 @@ def check_server_is_local(rex_bin, timeout=HOST_TIMEOUT):
     code, out, _ = run_rex(rex_bin, ["--autostart=false", "--timeout", "%gs" % timeout,
                                      "whoami", "--json"], timeout + 2, env=env)
     try:
-        here = (json.loads(out or "{}") or {}).get("host_id") if code == 0 else None
+        here = (json_loads(out or "{}") or {}).get("host_id") if code == 0 else None
     except (ValueError, AttributeError):
         here = None
     if there and here and there == here:
@@ -7617,7 +7714,7 @@ def reload_rex(rex_bin, root):
         return out
     code, text, err = run_rex(rex_bin, ["config", "reload", "--json"], 30)
     try:
-        data = json.loads(text) if text.strip() else {}
+        data = json_loads(text) if text.strip() else {}
     except ValueError:
         data = {}
     out["generation"] = data.get("generation") if isinstance(data, dict) else None
@@ -7627,7 +7724,7 @@ def reload_rex(rex_bin, root):
         out["error"] = first_line(err) or "rex config reload exited %d" % code
     code, text, _ = run_rex(rex_bin, ["actions", "--json"], 15)
     try:
-        data = json.loads(text) if code == 0 and text.strip() else None
+        data = json_loads(text) if code == 0 and text.strip() else None
     except ValueError:
         data = None
     actions = data.get("actions", data) if isinstance(data, dict) else data
@@ -7668,7 +7765,7 @@ def rex_actions(rex_bin):
     """The actions Rex lists (metadata only; nothing runs), or None."""
     code, text, _ = run_rex(rex_bin, ["actions", "--json"], 15)
     try:
-        data = json.loads(text) if code == 0 and text.strip() else None
+        data = json_loads(text) if code == 0 and text.strip() else None
     except ValueError:
         return None
     actions = data.get("actions", data) if isinstance(data, dict) else data
@@ -7812,7 +7909,7 @@ def claude_plugin_step(root, check=False, claude=None, limits=None, if_stale=Fal
     try:
         p = subprocess.run([claude, "plugin", "list", "--json"], capture_output=True, text=True,
                            timeout=limits["plugin_list"], stdin=subprocess.DEVNULL)
-        entries = json.loads(p.stdout) if p.returncode == 0 and p.stdout.strip() else None
+        entries = json_loads(p.stdout) if p.returncode == 0 and p.stdout.strip() else None
     except (OSError, subprocess.TimeoutExpired, ValueError):
         entries = None
     if isinstance(entries, dict):
@@ -8087,7 +8184,7 @@ def brew_outdated(brew_bin, timeout):
     Raises UpdateRefused when brew can't tell."""
     code, out, err = run_brew(brew_bin, ["outdated", "--json=v2", "rex-crew"], timeout)
     try:
-        data = json.loads(out) if out.strip() else None
+        data = json_loads(out) if out.strip() else None
     except ValueError:
         data = None
     if not isinstance(data, dict):
@@ -8375,7 +8472,7 @@ def update_on_host(rex_bin, host, check, restart_idle, all_projects,
             "all_projects": bool(all_projects or restart_idle)}
     try:
         raw = host_action(rex_bin, host, "crew_update", args, timeout=timeout)
-        res = json.loads(raw.get("result")) if isinstance(raw, dict) else None
+        res = json_loads(raw.get("result")) if isinstance(raw, dict) else None
         if not isinstance(res, dict):
             raise ValueError
     except CrewError as e:
@@ -8390,7 +8487,7 @@ def update_on_host(rex_bin, host, check, restart_idle, all_projects,
             try:
                 raw = host_action(rex_bin, host, "crew_update", {"reload_report": True},
                                   timeout=15)
-                rep = json.loads(raw.get("result") or "{}")
+                rep = json_loads(raw.get("result") or "{}")
             except (CrewError, TypeError, ValueError, AttributeError):
                 continue
             if isinstance(rep, dict) and rep.get("done"):

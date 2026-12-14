@@ -53,6 +53,74 @@ impl Shape {
     }
 }
 
+/// json_loads(text) (bin/rex-crew): JSON as both sides read it. serde_json
+/// already refuses what the Python's json_loads() refuses on top of
+/// json.loads: NaN and Infinity, a float beyond f64, a lone surrogate, and
+/// nesting deeper than 127. Two differences are handled here: an integer
+/// beyond 64 bits (serde reads it as a float) is refused, and the integer
+/// literal -0 is the int 0 (serde reads -0.0). Err is the reason, for
+/// "PATH is not valid JSON: REASON".
+pub fn loads(text: &str) -> Result<Value, String> {
+    let fixed = integer_literals(text)?;
+    serde_json::from_str(fixed.as_deref().unwrap_or(text)).map_err(|e| e.to_string())
+}
+
+/// The text's integer literals (outside strings) checked: one beyond 64 bits
+/// is Err; a -0 is rewritten as " 0" (the same length, so serde's error
+/// positions stay), giving Some(new text). A malformed number is left to
+/// serde's own error.
+fn integer_literals(text: &str) -> Result<Option<String>, String> {
+    let b = text.as_bytes();
+    let mut zeros = Vec::new();
+    let (mut i, mut in_string) = (0, false);
+    while i < b.len() {
+        let c = b[i];
+        if in_string {
+            match c {
+                b'\\' => i += 1,
+                b'"' => in_string = false,
+                _ => {}
+            }
+            i += 1;
+        } else if c == b'"' {
+            in_string = true;
+            i += 1;
+        } else if c == b'-' || c.is_ascii_digit() {
+            let start = i;
+            while i < b.len() && matches!(b[i], b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-') {
+                i += 1;
+            }
+            let token = &text[start..i];
+            let digits = token.strip_prefix('-').unwrap_or(token);
+            let integer = !digits.is_empty()
+                && digits.bytes().all(|d| d.is_ascii_digit())
+                && (digits == "0" || !digits.starts_with('0'));
+            if integer {
+                if token == "-0" {
+                    zeros.push(start);
+                } else if token.parse::<i64>().is_err() && token.parse::<u64>().is_err() {
+                    // Cut as the Python's json_int() cuts it (the token is ASCII).
+                    let shown = match token.len() > 30 {
+                        true => format!("{}…", &token[..30]),
+                        false => token.to_string(),
+                    };
+                    return Err(format!("number out of range: {}", shown));
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    if zeros.is_empty() {
+        return Ok(None);
+    }
+    let mut fixed = text.as_bytes().to_vec();
+    for at in zeros {
+        fixed[at] = b' ';
+    }
+    Ok(String::from_utf8(fixed).ok())
+}
+
 /// json.dumps(value, ...) in this shape; sort_keys as Python's.
 pub fn dumps(value: &Value, shape: Shape, sort_keys: bool) -> String {
     let mut out = String::new();
@@ -258,5 +326,56 @@ mod tests {
             let got = dumps(&args[0], shape, args[2].as_bool().unwrap());
             assert_eq!(got, case["want"].as_str().unwrap(), "{}", case["name"]);
         }
+    }
+
+    /// What json_loads() refuses or reads as an int, as the Python's does
+    /// (tests/cli/test_strict_json.py pins the same on both sides).
+    #[test]
+    fn strict_reading() {
+        let ok = |t: &str| loads(t).unwrap_or_else(|e| panic!("{}: {}", t, e));
+        let refused = |t: &str| assert!(loads(t).is_err(), "{}", t);
+        assert_eq!(dumps(&ok("-0"), Shape::Compact, false), "0");
+        assert_eq!(
+            dumps(&ok("[-0, -0.0, \"-0\"]"), Shape::Compact, false),
+            "[0, -0.0, \"-0\"]"
+        );
+        assert_eq!(
+            dumps(&ok("{\"a\":-0}"), Shape::Compact, false),
+            "{\"a\": 0}"
+        );
+        assert_eq!(ok("18446744073709551615").as_u64(), Some(u64::MAX));
+        assert_eq!(ok("-9223372036854775808").as_i64(), Some(i64::MIN));
+        assert_eq!(ok("1e-400").as_f64(), Some(0.0));
+        assert_eq!(ok("\"\\ud83d\\ude00\"").as_str(), Some("😀"));
+        assert_eq!(
+            ok("\"a\\\"-0 18446744073709551616\"").as_str(),
+            Some("a\"-0 18446744073709551616")
+        );
+        for t in [
+            "18446744073709551616",
+            "-9223372036854775809",
+            "[1, 99999999999999999999999]",
+            "NaN",
+            "[Infinity]",
+            "-Infinity",
+            "1e400",
+            "-1e400",
+            "\"\\ud800\"",
+            "\"\\udc00\"",
+            "{\"\\udc00\": 1}",
+        ] {
+            refused(t);
+        }
+        let nested = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
+        ok(&nested(127));
+        refused(&nested(128));
+        refused(&nested(5000));
+        let objects = |n: usize| format!("{}1{}", "{\"a\":".repeat(n), "}".repeat(n));
+        ok(&objects(127));
+        assert_eq!(
+            loads(&"9".repeat(5000)),
+            Err(format!("number out of range: {}…", "9".repeat(30)))
+        );
+        refused(&objects(128));
     }
 }
