@@ -59,6 +59,11 @@ PYTHON_KNOWN_DIFFERENCES = {
         "update",
         "git output that isn't UTF-8 (a commit message, a branch name): native shows U+FFFD; "
         "Python reads it as strict UTF-8, a UnicodeDecodeError traceback"),
+    "update-brew-answer": (
+        "update",
+        "a `brew outdated --json=v2` answer whose formulae isn't a list of objects: native "
+        "refuses the update (\"`brew outdated rex-crew`'s answer isn't understood\"); Python "
+        "crashes with an AttributeError traceback"),
     "install-rex-crlf-kept": (
         "install-rex",
         "the user's own lines in init.lua stay byte for byte (\\r\\n, a lone \\r), also when "

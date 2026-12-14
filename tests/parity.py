@@ -1328,6 +1328,120 @@ def install_rex_round_trip(t):
 install_rex_round_trip.mixed = False
 
 
+def git(t, cwd, *args):
+    """git in the scenario's folder, with fixed names and dates: the same
+    commits, the same hashes, on both sides."""
+    env = dict(t.base_env(), **t.env)
+    env.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
+               GIT_COMMITTER_EMAIL="t@t", GIT_AUTHOR_DATE="2026-01-02T03:04:05Z",
+               GIT_COMMITTER_DATE="2026-01-02T03:04:05Z")
+    subprocess.run(["git", "-C", cwd] + list(args), check=True, capture_output=True, env=env)
+
+
+def put_file(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text)
+
+
+@scenario
+def update_a_checkout_and_other_hosts(t):
+    """update in a throwaway clone (REX_CREW_TEST_SELF): up to date, --check,
+    a refusal, the update with new skills, the reload later and its report,
+    --restart-idle with no project, other hosts (porter2, phase 6). git's own
+    folders are removed before the files are compared: they hold the times
+    git ran."""
+    origin, seed, root = t.path("origin.git"), t.path("seed"), t.path("checkout")
+    t.env["REX_CREW_TEST_BREW_PREFIXES"] = t.path("no-homebrew")
+    t.fake_command("claude", {"argv": ["plugin", "list", "--json"], "out": "[]\n"})
+    rex = t.fake_rex()
+    git(t, t.base, "init", "-q", "--bare", "-b", "main", origin)
+    git(t, t.base, "init", "-q", "-b", "main", seed)
+
+    def push(msg, files):
+        for rel, text in files.items():
+            put_file(os.path.join(seed, rel), text)
+        git(t, seed, "add", "-A")
+        git(t, seed, "commit", "-qm", msg)
+        git(t, seed, "push", "-q", "file://" + origin, "main")
+
+    push("0.4.4", {"bin/rex-crew": 'VERSION = "0.4.4"\n', "skills/crew-lead/SKILL.md": "one\n",
+                   "rex/rex_crew.lua": "-- rex-crew\n"})
+    git(t, t.base, "clone", "-q", "file://" + origin, root)
+    t.env["REX_CREW_TEST_SELF"] = os.path.join(root, "bin", "rex-crew")
+    t.run_cli("update")
+    push("0.4.5", {"bin/rex-crew": 'VERSION = "0.4.5"\n', "skills/crew-lead/SKILL.md": "two\n"})
+    t.run_cli("update", "--check")
+    t.run_cli("update", "--check", "--json")
+    put_file(os.path.join(root, "skills", "crew-lead", "SKILL.md"), "mine\n")
+    t.run_cli("update")  # refused: uncommitted changes
+    git(t, root, "checkout", "--", ".")
+    rex.answers["actions"] = {"actions": [{"name": "crew_open", "source": os.path.join(
+        root, "rex", "rex_crew.lua") + ":3", "keywords": "rexcrew-lua:0-0@/elsewhere"}]}
+    t.run_cli("update", "--restart-idle")
+    push("0.4.6", {"skills/crew-lead/SKILL.md": "three\n"})
+    t.run_cli("update", "--reload-later", "--json")
+    t.run_cli("update", "--reload-report")
+    t.run_cli("update", "--reload-now")
+    t.run_cli("update", "--reload-report")
+    rex.remotes["pro.ts.net"] = {"answers": {"do crew_update": {"seq": [
+        {"result": json.dumps({"status": "updated", "reload": {"scheduled": True},
+                               "old": "a" * 40, "new": "b" * 40, "files": ["bin/rex-crew"],
+                               "commits": ["x one"], "old_version": "1", "new_version": "2",
+                               "restarted": [{"project": "p", "name": "dev"}]})},
+        {"result": json.dumps({"done": False})},
+        {"result": json.dumps({"done": True, "ok": False, "diagnostics": ["bad"]})},
+        {"result": json.dumps({"status": "up to date", "old": "c" * 40,
+                               "old_version": "2"})}]}}}
+    t.run_cli("update", "--host", "pro.ts.net", "--restart-idle")
+    t.env["REX_CREW_HOSTS"] = "local pro.ts.net air.ts.net"
+    t.run_cli("update", "--all-hosts", "--json")
+    t.run_cli("update", "--all-hosts")
+    for folder in (origin, os.path.join(seed, ".git"), os.path.join(root, ".git")):
+        shutil.rmtree(folder)
+
+
+@scenario
+def update_a_homebrew_install(t):
+    """update of a Homebrew keg (a fake prefix, the fake brew): up to date, a
+    failed brew update, --check, an upgrade, and brew outdated or upgrade
+    failing (porter2, phase 6)."""
+    t.fake_command("claude", {"argv": ["plugin", "list", "--json"], "out": "[]\n"})
+    t.fake_rex()
+    prefix = t.path("homebrew")
+    cellar = os.path.join(prefix, "Cellar", "rex-crew")
+    for v in ("0.4.4", "0.4.5"):
+        put_file(os.path.join(cellar, v, "bin", "rex-crew"), 'VERSION = "%s"\n' % v)
+        put_file(os.path.join(cellar, v, "share", "rex-crew", "bin", "rex-crew"),
+                 'VERSION = "%s"\n' % v)
+        put_file(os.path.join(cellar, v, "share", "rex-crew", "skills", "x", "SKILL.md"), v)
+    os.makedirs(os.path.join(prefix, "opt"))
+    os.symlink(os.path.join("..", "Cellar", "rex-crew", "0.4.5"),
+               os.path.join(prefix, "opt", "rex-crew"))
+    t.env["REX_CREW_TEST_SELF"] = os.path.join(cellar, "0.4.4", "bin", "rex-crew")
+    newer = json.dumps({"formulae": [{"name": "rex-crew", "installed_versions": ["0.4.4"],
+                                      "current_version": "0.4.5"}]})
+
+    def brew(update=None, outdated=None, upgrade=None):
+        t._fake_rules["brew"] = [dict({"argv": ["update"]}, **(update or {})),
+                                 dict({"argv": ["outdated"]}, **(outdated or {})),
+                                 dict({"argv": ["upgrade"]}, **(upgrade or {}))]
+        t._write_fake_rules()
+
+    brew(outdated={"out": json.dumps({"formulae": []})})
+    t.run_cli("update")
+    brew(update={"code": 1, "err": "Error: offline"}, outdated={"out": newer})
+    t.run_cli("update", "--check")
+    t.run_cli("update", "--check", "--json")
+    brew(outdated={"code": 1, "err": "Error: broken"})
+    t.run_cli("update")
+    brew(outdated={"out": newer}, upgrade={"code": 1, "out": "Warning: locked"})
+    t.run_cli("update", "--json")
+    brew(outdated={"out": newer})
+    t.run_cli("update")
+    t.run_cli("update", "--json")
+
+
 def state_file(t, name, *lines):
     """Write a file under the state's projects folder: each line as it is
     (bytes) or as JSON."""

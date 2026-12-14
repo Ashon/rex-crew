@@ -905,26 +905,27 @@ harm to live crews today, or what the switch itself needs, is still fixed in Pyt
   project lock, as in the Python, and the second quiet check runs under it. The fake Rex's
   world takes `"unsupported"`: API methods that fail as an older Rex's do.
 - **Phase 6, `update`** (pinned by `tests/cli/test_update_git.py`, `test_update_hosts.py`,
-  `test_update.py`, `test_update_native.py` and `test_relay_stop.py`): the native side runs a
-  git checkout and a Homebrew install whole (the refusals, "up to date", `--check`, the merge
-  or the upgrade, the reload now or from an action later, whether Rex runs the rex_crew.lua on
-  disk, the native rebuild, the plugin record, the relays' restart and the stuck relays,
-  `--json`, `--reload-now` and `--reload-report`), other hosts (`--host`, `--all-hosts`: their
-  `crew_update` action, then its reload's report; a host named twice runs twice, as in the
-  Python) and `--restart-idle` (`--all-projects`). `update` joins `PORTED` with its parity
-  scenario. A host's answer whose `reload` is neither an object nor empty is no reload
-  scheduled (Python: a traceback); any error restarting one member is that member's reason,
-  and any error of the restarts (a `-p` that isn't UTF-8 among them) is the update's note, where
-  the Python lets all but its own errors through as a traceback. What git, brew and
-  claude print is read as UTF-8 with U+FFFD (Python: a traceback, known difference
-  `update-git-not-utf8`). Rex answers of another shape than Rex gives are read as none where
-  the Python would crash: crew_open's `keywords` or `source` that isn't a string; a
-  `diagnostics` that isn't a list is one problem (Python joins a string's characters). A
-  `brew outdated` answer whose `formulae` isn't a list, or holds something that isn't an
-  object, is refused ("`brew outdated rex-crew`'s answer isn't understood"), so a format
-  change can't hide an upgrade; an `installed_versions` that is a string is that version
-  (Python takes its last character); a plugin entry's `readFromFolder` that is neither a
-  string nor empty is "couldn't read `claude plugin list --json`".
+  `test_update_brew.py`, `test_update.py`, `test_update_native.py` and `test_relay_stop.py`;
+  parity's `update_a_checkout_and_other_hosts` and `update_a_homebrew_install`): the native
+  side runs a git checkout and a Homebrew install whole (the refusals, "up to date",
+  `--check`, the merge or the upgrade, the reload now or from an action later, whether Rex
+  runs the rex_crew.lua on disk, the native rebuild, the plugin record, the relays' restart
+  and the stuck relays, `--json`, `--reload-now` and `--reload-report`), other hosts
+  (`--host`, `--all-hosts`: their `crew_update` action, then its reload's report; a host named
+  twice runs twice, as in the Python) and `--restart-idle` (`--all-projects`). A host's answer
+  whose `reload` is neither an object nor empty is no reload scheduled (Python: a traceback);
+  any error restarting one member is that member's reason, and any error of the restarts (a
+  `-p` that isn't UTF-8 among them) is the update's note, where the Python lets all but its
+  own errors through as a traceback. What git, brew and claude print is read as UTF-8 with
+  U+FFFD (Python: a traceback, known difference `update-git-not-utf8`). Rex answers of another
+  shape than Rex gives are read as none where the Python would crash: crew_open's `keywords`
+  or `source` that isn't a string; a `diagnostics` that isn't a list is one problem (Python
+  joins a string's characters). A `brew outdated` answer whose `formulae` isn't a list, or
+  holds something that isn't an object, is refused ("`brew outdated rex-crew`'s answer isn't
+  understood", known difference `update-brew-answer`; Python: a traceback), so a format change
+  can't hide an upgrade; an `installed_versions` that is a string is that version (Python
+  takes its last character); a plugin entry's `readFromFolder` that is neither a string nor
+  empty is "couldn't read `claude plugin list --json`".
 - **Other programs' output that isn't UTF-8** gives a traceback (UnicodeDecodeError from
   `subprocess.run(text=True)`, which also decodes with the locale's encoding). rex's own output
   is fixed (4.3). Left for the chunk that pins each command, to fix the same way (UTF-8,
