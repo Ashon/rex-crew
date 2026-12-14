@@ -1,9 +1,10 @@
 """The front of bin/rex-crew (docs/design/rust-port.md 6.1): commands in
 REX_CREW_PORTED go to libexec/rex-crew-native, from the sh prelude (run as a
 command, also through symlinks) and from main() (run as `python3
-bin/rex-crew`, as an old Lua or relay does). The shipped list is empty;
-these tests run a copy of the build whose list names `version` and
-`update`, beside a stand-in native binary that says what it got."""
+bin/rex-crew`, as an old Lua or relay does). The shipped list names every
+command; most of these tests run a copy of the build whose list names
+`version` and `update`, beside a stand-in native binary that says what it
+got."""
 
 import os
 import re
@@ -88,14 +89,19 @@ class DispatchTest(CliCase):
         self.assertEqual(ask("--ported"), shipped[0] + "\n")
 
     def test_the_shipped_list_dispatches(self):
-        # The real build beside a native binary: its listed commands go there.
-        self.write(self.bin, read(source_build()), 0o755)
+        # The real build beside a native binary: its listed commands go there,
+        # and since every command is listed (update was the last), a name
+        # that isn't one goes to the Python, which says so.
+        source = read(source_build())
+        self.write(self.bin, source, 0o755)
         for how in ("command", "python"):
             with self.subTest(how=how):
-                self.assertEqual(self.run_as(how, "version"), (0, "native: [version]\n", ""))
-                code, out, _ = self.run_as(how, "update", "--help")
-                self.assertEqual(code, 0)
-                self.assertTrue(out.startswith("usage: rex-crew update"), out)
+                for name in PORTED_RE.search(source).group(1).split():
+                    self.assertEqual(self.run_as(how, name), (0, "native: [%s]\n" % name, ""))
+                code, out, err = self.run_as(how, "no-such-command")
+                self.assertEqual((code, out), (2, ""))
+                self.assertTrue(err.startswith("usage: rex-crew"), err)
+                self.assertIn("no-such-command", err)
 
     def test_a_native_build_without_the_command_hands_it_to_python(self):
         # A checkout pulled but not rebuilt: its PORTED names a command the
