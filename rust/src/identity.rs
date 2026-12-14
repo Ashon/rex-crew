@@ -297,7 +297,7 @@ mod tests {
             &join(&state, "projects/repo.mail.json"),
             r#"{"upto": 1, "extra": [3, "x"]}"#,
         );
-        assert_eq!(unread_mail_count(&p), 1);
+        assert_eq!(unread_mail_count(&p).unwrap(), 1);
         write(
             &join(&state, "projects/repo.status.json"),
             &format!(r#"{{"time": "{}"}}"#, crate::timefmt::wall()),

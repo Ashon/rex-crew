@@ -1,0 +1,376 @@
+//! `rex-crew statusline`: the crew line for a pane, from the relay's status
+//! snapshot (and starting the relay when there is none). --claude,
+//! --set-base and --remove come next (phase 1, part 6).
+
+use std::ffi::OsStr;
+
+use serde_json::{Map, Value};
+
+use crate::args::{self, Arg, Spec};
+use crate::cli::Invocation;
+use crate::error::Result;
+use crate::identity::statusline_identity;
+use crate::mail::{read_snapshot, unread_mail_count};
+use crate::out;
+use crate::paths::var;
+use crate::project::Project;
+use crate::pyrepr::{py_int, short, squeeze};
+use crate::relay::ensure_relay_no_fix;
+use crate::width::{cut_to_width, text_width};
+
+const USAGE: &str = "usage: rex-crew statusline [-h] [--claude] [--base {show,run}]
+                           [--set-base {show,run,off,default}] [--machine]
+                           [--width WIDTH] [--color] [--remove]
+                           [name]";
+
+const HELP: &str = "print the crew status line for this pane (used by the agents' status lines)
+
+positional arguments:
+  name                  member (default: this pane's)
+
+options:
+  -h, --help            show this help message and exit
+  --claude              run as Claude Code's statusLine command: read its JSON
+                        on stdin and add a line with the model, effort and
+                        context used
+  --base {show,run}     with --claude: run your own statusLine command too,
+                        and show its output (show) or not (run); default: the
+                        \"statusline\" setting
+  --set-base {show,run,off,default}
+                        save what --claude does with your own statusLine
+                        command, for this crew (or this machine with
+                        --machine); default clears it
+  --machine             with --set-base: for every crew on this machine
+                        (config.json)
+  --width WIDTH         columns available (default: $COLUMNS)
+  --color               use ANSI colors
+  --remove              take the crew status line out of the project's
+                        .claude/settings.local.json
+";
+
+/// statusline's parser, as bin/rex-crew builds it (the hidden options are
+/// help=SUPPRESS there: in neither the usage nor the help).
+fn spec() -> Spec {
+    Spec::new(USAGE, HELP)
+        .arg(Arg::pos("name").maybe())
+        .arg(Arg::flag(&["--claude"]))
+        .arg(Arg::opt(&["--base"]).choices(&["show", "run"]))
+        .arg(Arg::opt(&["--set-base"]).choices(&["show", "run", "off", "default"]))
+        .arg(Arg::flag(&["--machine"]))
+        .arg(Arg::opt(&["--width"]).int())
+        .arg(Arg::flag(&["--color"]))
+        .arg(Arg::flag(&["--remove"]))
+        .arg(Arg::opt(&["--claude-refresh"]))
+        .arg(Arg::opt(&["--key"]))
+        .arg(Arg::opt(&["--base-command"]))
+}
+
+/// What part 6 brings (--claude, --set-base, --remove and the background
+/// refresh) refuses whole until then, in the order cmd_statusline() takes
+/// them.
+fn not_yet(option: &str) -> ! {
+    out::eprint(&format!(
+        "rex-crew: `statusline {}` isn't in the native build yet; REX_CREW_IMPL=python runs it\n",
+        option
+    ));
+    out::exit(1)
+}
+
+pub fn run(inv: &Invocation) {
+    let args = args::parse_or_exit(&spec(), &inv.rest);
+    if args.text("claude_refresh").is_some() {
+        not_yet("--claude-refresh");
+    }
+    if args.text("set_base").is_some() {
+        not_yet("--set-base");
+    }
+    if args.flag("machine") {
+        out::eprint("rex-crew: --machine goes with --set-base\n");
+        out::exit(1);
+    }
+    if args.flag("remove") {
+        not_yet("--remove");
+    }
+    if args.flag("claude") {
+        not_yet("--claude");
+    }
+    // `int(os.environ.get("COLUMNS") or 0) or None`, when --width isn't given.
+    let width = args
+        .int("width")
+        .or_else(|| py_int(&var("COLUMNS").unwrap_or_default()).filter(|w| *w != 0));
+    match crew_statusline(inv, args.text("name"), width, args.flag("color")) {
+        Ok(Some(line)) if !line.is_empty() => out::print(&format!("{}\n", line)),
+        Ok(_) => {}
+        Err(e) => {
+            out::eprint(&format!("rex-crew: {}\n", e));
+            out::exit(1);
+        }
+    }
+}
+
+/// crew_statusline(args, width, color): the line, or None when this pane
+/// isn't in a crew.
+fn crew_statusline(
+    inv: &Invocation,
+    name: Option<&OsStr>,
+    width: Option<i64>,
+    color: bool,
+) -> Result<Option<String>> {
+    let project = super::project_arg(inv)?;
+    // A name that isn't UTF-8 is no member's: never a line.
+    let name = name.map(|n| n.to_string_lossy().into_owned());
+    let Some((project, name)) = statusline_identity(project, name.as_deref())? else {
+        return Ok(None);
+    };
+    let snap = read_snapshot(&project);
+    if snap.is_none() {
+        // e.g. Rex restarted and nothing started it; never waited on.
+        let _ = ensure_relay_no_fix(&project);
+    }
+    Ok(Some(fit_parts(
+        &variants(&project, &name, snap.as_ref()),
+        width,
+        color,
+    )))
+}
+
+type Part = (String, Option<&'static str>);
+
+fn part(text: impl Into<String>, color: Option<&'static str>) -> Part {
+    (text.into(), color)
+}
+
+/// STATE_MARKS.
+fn state_mark(state: &str) -> &'static str {
+    match state {
+        "working" | "running" => "●",
+        "idle" => "○",
+        "done" => "✓",
+        "blocked" => "!",
+        "error" | "stopped" => "✗",
+        "shell" => "▪",
+        "-" => "·",
+        _ => "?",
+    }
+}
+
+/// STATE_COLORS.
+fn state_color(state: &str) -> Option<&'static str> {
+    Some(match state {
+        "working" | "running" => "33",
+        "done" => "32",
+        "blocked" => "1;31",
+        "error" | "stopped" => "31",
+        "idle" | "shell" | "-" => "2",
+        _ => return None,
+    })
+}
+
+/// `int(x or 0)` for a snapshot count read_snapshot() has cleaned.
+fn count(v: Option<&Value>) -> i128 {
+    match v {
+        Some(Value::Number(n)) => n
+            .as_i64()
+            .map(i128::from)
+            .or_else(|| n.as_u64().map(i128::from))
+            .unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// statusline_variants(project, name, snap): the line from the most
+/// detailed form to the shortest, each a list of (text, color) parts.
+fn variants(project: &Project, name: &str, snap: Option<&Map<String, Value>>) -> Vec<Vec<Part>> {
+    // {m["name"]: m}: a later record of a name wins.
+    let mut members: Vec<(&str, &Map<String, Value>)> = Vec::new();
+    if let Some(Value::Array(list)) = snap.and_then(|s| s.get("members")) {
+        for m in list.iter().filter_map(Value::as_object) {
+            let n = m.get("name").and_then(Value::as_str).unwrap_or_default();
+            members.retain(|(k, _)| *k != n);
+            members.push((n, m));
+        }
+    }
+    let record = |n: &str| members.iter().find(|(k, _)| *k == n).map(|(_, m)| *m);
+    let state = |n: &str| -> Option<&str> {
+        snap?;
+        record(n)?.get("state")?.as_str().filter(|s| !s.is_empty())
+    };
+    let mark = |n: &str, words: bool| -> Vec<Part> {
+        let Some(st) = state(n) else {
+            return vec![part(n, None)];
+        };
+        let mut text = state_mark(st).to_string();
+        if words && !matches!(st, "idle" | "shell" | "running") {
+            text = format!("{} {}", text, st);
+        }
+        vec![part(format!("{} ", n), None), part(text, state_color(st))]
+    };
+    let sep = part(" │ ", Some("2"));
+    if name == "leader" {
+        let crew: Vec<&str> = project
+            .members()
+            .iter()
+            .filter_map(|m| m["name"].as_str())
+            .collect();
+        let kind = part(format!(" · {} crew", project.kind.word()), Some("2"));
+        let mut pending: i128 = members.iter().map(|(_, m)| count(m.get("pending"))).sum();
+        pending += count(snap.and_then(|s| s.get("outbox")));
+        // Read now: it changes between snapshots.
+        let mail = match unread_mail_count(project) {
+            Ok(n) => i128::from(n),
+            Err(_) => count(snap.and_then(|s| s.get("mail"))),
+        };
+        let mut tail = if mail != 0 {
+            vec![
+                sep.clone(),
+                part(format!("✉ {} unread", mail), Some("1;33")),
+            ]
+        } else {
+            Vec::new()
+        };
+        if pending != 0 {
+            tail.push(if tail.is_empty() {
+                sep.clone()
+            } else {
+                part(" · ", Some("2"))
+            });
+            tail.push(part(format!("{} queued", pending), Some("33")));
+        }
+        if snap.is_none() {
+            tail = vec![sep.clone(), part("crew status starting…", Some("2"))];
+        }
+        let title = part(format!("◆ {}", project.name), Some("1"));
+        let head = vec![title.clone(), part(" · leader", None)];
+        let crew_parts = |words: bool, spacer: &str| -> Vec<Part> {
+            let mut parts = Vec::new();
+            for (i, n) in crew.iter().enumerate() {
+                if i > 0 {
+                    parts.push(part(spacer, None));
+                }
+                parts.extend(mark(n, words));
+            }
+            if parts.is_empty() {
+                parts.push(part("no crew yet", Some("2")));
+            }
+            parts
+        };
+        let join = |pieces: Vec<Vec<Part>>| pieces.concat();
+        return vec![
+            join(vec![
+                head.clone(),
+                vec![kind, sep.clone()],
+                crew_parts(true, "  "),
+                tail.clone(),
+            ]),
+            join(vec![
+                head.clone(),
+                vec![sep.clone()],
+                crew_parts(true, "  "),
+                tail.clone(),
+            ]),
+            join(vec![
+                head.clone(),
+                vec![sep.clone()],
+                crew_parts(false, "  "),
+                tail,
+            ]),
+            join(vec![vec![title, sep], crew_parts(false, " ")]),
+            head,
+        ];
+    }
+    let role = project
+        .member(name)
+        .and_then(|m| m.get("role"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let role = short(role, 40);
+    let mine = count(record(name).and_then(|m| m.get("pending")));
+    let head = vec![
+        part(format!("◇ {}", project.name), Some("1")),
+        part(format!(" · {}", name), None),
+        part(" (crew)", Some("2")),
+    ];
+    let lead = [vec![sep.clone()], mark("leader", true)].concat();
+    let tail = if mine != 0 {
+        vec![sep.clone(), part(format!("✉ {} waiting", mine), Some("33"))]
+    } else {
+        Vec::new()
+    };
+    let title = part(format!("◇ {} · {}", project.name, name), Some("1"));
+    let with_role = if role.is_empty() {
+        Vec::new()
+    } else {
+        vec![part(format!(" · {}", role), Some("2"))]
+    };
+    vec![
+        [head.clone(), with_role, lead.clone(), tail.clone()].concat(),
+        [head, lead, tail].concat(),
+        [vec![title.clone(), sep], mark("leader", false)].concat(),
+        vec![title],
+    ]
+}
+
+/// fit_parts(variants, width, color): the first form that fits in width,
+/// less the 4 columns Claude Code keeps (10 at least), rendered; the
+/// shortest one cut down when none does. No width (or 0): the first.
+fn fit_parts(variants: &[Vec<Part>], width: Option<i64>, color: bool) -> String {
+    let render = |parts: &[Part]| -> String {
+        parts
+            .iter()
+            .map(|(t, c)| match c {
+                Some(c) if color => format!("\x1b[{}m{}\x1b[0m", c, t),
+                _ => t.clone(),
+            })
+            .collect()
+    };
+    let limit = width
+        .filter(|w| *w != 0)
+        .map(|w| w.saturating_sub(4).max(10));
+    for parts in variants {
+        let fits = match limit {
+            None => true,
+            Some(l) => {
+                parts
+                    .iter()
+                    .map(|(t, _)| text_width(t) as i128)
+                    .sum::<i128>()
+                    <= i128::from(l)
+            }
+        };
+        if fits {
+            return render(parts);
+        }
+    }
+    let last: String = variants
+        .last()
+        .map(|p| p.iter().map(|(t, _)| t.as_str()).collect())
+        .unwrap_or_default();
+    cut_to_width(&squeeze(&last), limit.unwrap_or(i64::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parts(texts: &[&str]) -> Vec<Part> {
+        texts.iter().map(|t| part(*t, Some("2"))).collect()
+    }
+
+    #[test]
+    fn fitting() {
+        let v = vec![
+            parts(&["0123456789", "abcdef"]),
+            parts(&["0123", "45678 9ab"]),
+        ];
+        assert_eq!(fit_parts(&v, None, false), "0123456789abcdef");
+        assert_eq!(fit_parts(&v, Some(0), false), "0123456789abcdef");
+        assert_eq!(fit_parts(&v, Some(20), false), "0123456789abcdef");
+        assert_eq!(fit_parts(&v, Some(19), false), "012345678 9ab");
+        // None fits: the shortest, squeezed and cut (10 columns at least).
+        assert_eq!(fit_parts(&v, Some(-3), false), "012345678…");
+        assert_eq!(
+            fit_parts(&v, Some(20), true),
+            "\x1b[2m0123456789\x1b[0m\x1b[2mabcdef\x1b[0m"
+        );
+    }
+}

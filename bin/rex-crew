@@ -3396,13 +3396,30 @@ def write_snapshot(project, rows, window_id):
 
 
 def read_snapshot(project):
-    """The latest status snapshot, or None when it is missing or out of date."""
+    """The latest status snapshot, or None when it is missing or out of date.
+    Parts of another shape than write_snapshot() writes read as absent:
+    "members" its objects with a string "name", a "state" that isn't a
+    string as none, and counts ("pending", "outbox", "mail") that aren't
+    whole numbers as 0."""
     try:
         snap = read_json(snapshot_path(project), None)
         age = wall() - float(snap.get("time") or 0)
     except (CrewError, AttributeError, TypeError, ValueError):
         return None
-    return snap if 0 <= age <= SNAPSHOT_FRESH else None
+    if not 0 <= age <= SNAPSHOT_FRESH:
+        return None
+    members = snap.get("members")
+    snap["members"] = [m for m in members if isinstance(m, dict) and
+                       isinstance(m.get("name"), str)] if isinstance(members, list) else []
+    for m in snap["members"]:
+        if m.get("state") is not None and not isinstance(m["state"], str):
+            m["state"] = None
+        if "pending" in m and not is_whole(m["pending"]):
+            m["pending"] = 0
+    for key in ("outbox", "mail"):
+        if key in snap and not is_whole(snap[key]):
+            snap[key] = 0
+    return snap
 
 
 def statusline_variants(project, name, snap):

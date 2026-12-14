@@ -457,6 +457,11 @@ byte, and `tests/cli/test_rex_text.py` that the commands use it.
   `Infinity`, lone surrogate escapes and integers past 64 bits; serde_json refuses the first
   three as "not valid JSON" and reads big integers as floats. `float(str)` (a snapshot's
   "time") also takes non-ASCII digits in Python; the native side takes ASCII only.
+  `int(str)` (`$COLUMNS`, `statusline --width` until `args.rs` reads it) is the same.
+- **Odd snapshots read alike** (phase 1, part 4): a status snapshot whose parts have another
+  shape than `write_snapshot()` writes reads them as absent on both sides: "members" keeps its
+  objects with a string "name", a "state" that isn't a string is none, and "pending", "outbox"
+  and "mail" that aren't whole numbers are 0. (The Python crashed on most of these before.)
 
 ### 4.6 The relay's binary swap
 
@@ -763,7 +768,11 @@ cost.
   stays in one place. The native side passes the Python it would use (the same order as
   `self_python()`: Homebrew's `bin/python3` or `opt/python@3.X`, `/usr/bin/python3` only with
   developer tools, `PATH`) as `REX_CREW_PYTHON`. An unported command started from a minimal
-  `PATH` (Rex's action environment) then still gets a working Python.
+  `PATH` (Rex's action environment) then still gets a working Python. It tells whether
+  `/usr/bin/python3` has developer tools behind it from the files `xcode-select -p` reads
+  (`$DEVELOPER_DIR`, `/var/db/xcode_select_link`, Xcode's and the Command Line Tools' folders)
+  and that folder's `usr/bin/python3`, without starting `xcode-select`, so a relay start runs no
+  more programs than the Python's does (`selfstart.rs`).
 - **No mid-way splits:** a command runs entirely on one side.
 - **No `python.json` cache:** the stub runs `REX_CREW_PYTHON` or `python3` from `PATH`, as the
   0.4 shebang did, so there is no stored path to go stale. Python's own fallbacks

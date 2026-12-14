@@ -215,6 +215,38 @@ pub fn var_set(name: &str) -> Option<String> {
     var(name).filter(|v| !v.is_empty())
 }
 
+/// shutil.which(name) for a bare name: the first PATH entry (the system's
+/// default when PATH is unset; none when it is empty) holding an executable
+/// file of that name. An empty entry is the current directory, and the
+/// answer then is the bare name, as Python's is.
+pub fn which(name: &str) -> Option<String> {
+    let path = var("PATH").unwrap_or_else(|| "/usr/bin:/bin:/usr/sbin:/sbin".to_string());
+    if path.is_empty() {
+        return None;
+    }
+    let mut seen = Vec::new();
+    for dir in path.split(':') {
+        if seen.contains(&dir) {
+            continue;
+        }
+        seen.push(dir);
+        let candidate = join(dir, name);
+        if is_executable(&candidate) && !is_dir(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// os.access(path, os.X_OK).
+pub fn is_executable(path: &str) -> bool {
+    let Ok(c) = std::ffi::CString::new(path) else {
+        return false;
+    };
+    // SAFETY: c is a valid NUL-terminated string for the call's duration.
+    unsafe { libc::access(c.as_ptr(), libc::X_OK) == 0 }
+}
+
 /// os.path.expanduser("~"): $HOME when set (even empty), else the
 /// password database's home for this user.
 pub fn home() -> String {

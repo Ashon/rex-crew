@@ -8,9 +8,15 @@
 //! stays ignored in this process, out.rs), which is dropped, as Python's
 //! communicate() drops BrokenPipeError.
 //!
+//! detach() starts one that outlives this process (a relay, a refresh).
+//!
 //! The only runner: every program the native side starts goes through it.
 
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
@@ -40,6 +46,71 @@ pub fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes)
         .replace("\r\n", "\n")
         .replace('\r', "\n")
+}
+
+/// detach(argv, ...): subprocess.Popen(argv, stdin=DEVNULL, stdout=log,
+/// stderr=log, cwd=cwd, env=env, close_fds=True, start_new_session=True)
+/// for a process that outlives this one; never waited for. Std opens every
+/// file close-on-exec, so the child gets only its three. An Err is the
+/// OSError Popen raises (no such program, a cwd that's gone).
+///
+/// With REX_CREW_TEST_NO_DETACH=FILE nothing starts: a line
+/// {"argv", "cwd", "python"} (python: env's REX_CREW_PYTHON) goes to FILE,
+/// as the Python's detach() writes it. A FILE that can't be written ends
+/// the run (the Python raises RuntimeError).
+pub fn detach(
+    argv: &[String],
+    cwd: &str,
+    env: &BTreeMap<OsString, OsString>,
+    log: &File,
+) -> std::io::Result<()> {
+    if let Some(path) = crate::paths::var_set("REX_CREW_TEST_NO_DETACH") {
+        let python = env
+            .get(&OsString::from("REX_CREW_PYTHON"))
+            .map(|p| p.to_string_lossy().into_owned());
+        let mut record = serde_json::Map::new();
+        record.insert("argv".into(), argv.iter().cloned().collect());
+        record.insert("cwd".into(), cwd.into());
+        record.insert("python".into(), python.into());
+        let line = crate::jsonfmt::dumps(
+            &serde_json::Value::Object(record),
+            crate::jsonfmt::Shape::CompactAscii,
+            false,
+        );
+        let written = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .and_then(|mut f| f.write_all(format!("{}\n", line).as_bytes()));
+        if let Err(e) = written {
+            crate::out::eprint(&format!(
+                "rex-crew: test detach: {}: {}\n",
+                path,
+                crate::fsx::strerror(&e)
+            ));
+            crate::out::exit(1);
+        }
+        return Ok(());
+    }
+    let mut cmd = Command::new(&argv[0]);
+    cmd.args(&argv[1..])
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log.try_clone()?)
+        .current_dir(cwd)
+        .env_clear()
+        .envs(env);
+    // SAFETY: setsid() is async-signal-safe, and nothing else runs between
+    // fork and exec.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    cmd.spawn().map(drop)
 }
 
 /// Read from to its end on a thread of its own; the result comes on the

@@ -12,6 +12,7 @@ use crate::project::Project;
 
 pub mod config;
 pub mod log;
+pub mod statusline;
 pub mod version;
 pub mod whoami;
 
@@ -27,6 +28,7 @@ pub const TABLE: &[(&str, Run)] = &[
     ("whoami", whoami::run),
     ("log", log::run),
     ("config", config::run),
+    ("statusline", statusline::run),
 ];
 
 /// The command's entry point, if this binary runs it.
@@ -52,12 +54,18 @@ pub fn ended(result: Result<()>) {
 /// directory's. A -p that isn't UTF-8 names nothing rex-crew could have
 /// written, and is refused as the Python refuses it.
 pub fn resolve(inv: &Invocation) -> Result<Project> {
-    let explicit = match &inv.project {
-        None => None,
-        Some(p) => Some(
-            p.to_str()
-                .ok_or_else(|| crew_err!("the project's name or path isn't valid UTF-8"))?,
-        ),
-    };
-    resolve_project(explicit)
+    resolve_project(project_arg(inv)?)
+}
+
+/// -p as text, or None when it isn't given. One that isn't UTF-8 names
+/// nothing rex-crew could have written, and is refused as the Python's
+/// resolve_project() refuses it.
+pub fn project_arg(inv: &Invocation) -> Result<Option<&str>> {
+    match &inv.project {
+        None => Ok(None),
+        Some(p) => p
+            .to_str()
+            .map(Some)
+            .ok_or_else(|| crew_err!("the project's name or path isn't valid UTF-8")),
+    }
 }

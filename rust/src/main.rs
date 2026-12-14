@@ -13,17 +13,13 @@ mod out;
 mod agents;
 #[allow(dead_code)]
 mod args;
-#[allow(dead_code)]
 mod error;
 #[allow(dead_code)]
 mod fsx;
-#[allow(dead_code)]
 mod identity;
 #[allow(dead_code)]
 mod jsonfmt;
-#[allow(dead_code)]
 mod mail;
-#[allow(dead_code)]
 mod paths;
 #[allow(dead_code)]
 mod proc;
@@ -31,9 +27,11 @@ mod proc;
 mod project;
 #[allow(dead_code)]
 mod pyrepr;
+mod relay;
+mod rex;
+mod selfstart;
 #[allow(dead_code)]
 mod timefmt;
-#[allow(dead_code)]
 mod width;
 #[allow(dead_code)]
 #[rustfmt::skip]

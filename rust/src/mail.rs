@@ -52,22 +52,26 @@ fn seq(msg: &Map<String, Value>) -> i64 {
 }
 
 /// last_mail_seq(project): the newest message's number, 0 for an empty or
-/// missing mailbox. Reads the file from its end.
-pub fn last_mail_seq(project: &Project) -> i64 {
-    let Ok(mut f) = std::fs::File::open(mail_path(project)) else {
-        return 0; // the Python lets other errors than "missing" through
+/// missing mailbox, read from the end of the file. Another error opening
+/// or reading it (a folder, no permission) is Err, as the Python's open()
+/// raises it.
+pub fn last_mail_seq(project: &Project) -> std::io::Result<i64> {
+    let mut f = match std::fs::File::open(mail_path(project)) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
     };
-    let Ok(mut pos) = f.seek(SeekFrom::End(0)) else {
-        return 0;
-    };
+    if f.metadata()?.is_dir() {
+        return Err(std::io::Error::from_raw_os_error(libc::EISDIR));
+    }
+    let mut pos = f.seek(SeekFrom::End(0))?;
     let mut buf: Vec<u8> = Vec::new();
     while pos > 0 {
         let step = MAIL_TAIL_CHUNK.min(pos);
         pos -= step;
         let mut chunk = vec![0; step as usize];
-        if f.seek(SeekFrom::Start(pos)).is_err() || f.read_exact(&mut chunk).is_err() {
-            return 0;
-        }
+        f.seek(SeekFrom::Start(pos))?;
+        f.read_exact(&mut chunk)?;
         chunk.extend_from_slice(&buf);
         buf = chunk;
         let lines: Vec<&[u8]> = buf.split(|b| *b == b'\n').collect();
@@ -75,7 +79,7 @@ pub fn last_mail_seq(project: &Project) -> i64 {
         for line in whole.iter().rev() {
             if !blank(line) {
                 if let Some(msg) = parse_mail_line(line) {
-                    return seq(&msg);
+                    return Ok(seq(&msg));
                 }
             }
         }
@@ -86,7 +90,7 @@ pub fn last_mail_seq(project: &Project) -> i64 {
             Vec::new()
         };
     }
-    0
+    Ok(0)
 }
 
 /// mail_state(project): what the leader has read. Counts of another type
@@ -118,9 +122,11 @@ fn count(st: &Map<String, Value>, key: &str) -> i128 {
 
 /// unread_mail_count(project): unread messages, without reading the whole
 /// mailbox.
-pub fn unread_mail_count(project: &Project) -> i64 {
+/// Err as last_mail_seq() gives it (the status line then shows the
+/// snapshot's count).
+pub fn unread_mail_count(project: &Project) -> std::io::Result<i64> {
     let st = mail_state(project);
-    let last = i128::from(last_mail_seq(project));
+    let last = i128::from(last_mail_seq(project)?);
     let upto = count(&st, "upto").min(last);
     let read_past: i128 = st.get("extra").and_then(Value::as_array).map_or(0, |a| {
         a.iter()
@@ -128,7 +134,7 @@ pub fn unread_mail_count(project: &Project) -> i64 {
             .filter(|e| upto < i128::from(*e) && i128::from(*e) <= last)
             .count() as i128
     });
-    (last - upto - read_past).max(0) as i64
+    Ok((last - upto - read_past).max(0) as i64)
 }
 
 /// float(s) for a str, as far as rex-crew's files could hold one: surrounding
@@ -173,7 +179,44 @@ pub fn read_snapshot(project: &Project) -> Option<Map<String, Value>> {
     };
     let time = py_float(snap.get("time").unwrap_or(&Value::Null))?;
     let age = wall() - time;
-    (0.0..=SNAPSHOT_FRESH).contains(&age).then_some(snap)
+    (0.0..=SNAPSHOT_FRESH)
+        .contains(&age)
+        .then(|| clean_snapshot(snap))
+}
+
+/// A snapshot's parts of another shape than write_snapshot() writes read
+/// as absent: "members" keeps its objects with a string "name"; a "state"
+/// that isn't a string is none; "pending", "outbox" and "mail" that aren't
+/// whole numbers are 0.
+fn clean_snapshot(mut snap: Map<String, Value>) -> Map<String, Value> {
+    let members: Vec<Value> = match snap.remove("members") {
+        Some(Value::Array(a)) => a
+            .into_iter()
+            .filter_map(|m| match m {
+                Value::Object(mut rec) if rec.get("name").is_some_and(Value::is_string) => {
+                    if rec
+                        .get("state")
+                        .is_some_and(|s| !s.is_null() && !s.is_string())
+                    {
+                        rec.insert("state".into(), Value::Null);
+                    }
+                    if rec.get("pending").is_some_and(|p| !is_whole(p)) {
+                        rec.insert("pending".into(), Value::from(0));
+                    }
+                    Some(Value::Object(rec))
+                }
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    snap.insert("members".into(), Value::Array(members));
+    for key in ["outbox", "mail"] {
+        if snap.get(key).is_some_and(|v| !is_whole(v)) {
+            snap.insert(key.into(), Value::from(0));
+        }
+    }
+    snap
 }
 
 #[cfg(test)]

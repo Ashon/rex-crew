@@ -78,6 +78,56 @@ class CrewLineRelayTest(CliCase):
 
 
 @both_paths
+class CrewLineOddFilesTest(CliCase):
+    """The crew line from files of another shape than rex-crew writes: a
+    snapshot's parts read as absent (no traceback), and a mailbox it can't
+    read falls back to the snapshot's count."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.init_crew()
+        self.virtual_clock()
+        self.blocks = self.crew_tab()
+        self.snap = os.path.join(self.state_home, "projects", "demo.status.json")
+
+    def lines(self, **snap):
+        self.write_json(self.snap, dict({"time": NOW, "window_id": "w"}, **snap))
+        return [self.ok("statusline", env={"REX_BLOCK": self.blocks[who]}).out
+                for who in ("leader", "dev")]
+
+    def test_parts_of_another_shape_read_as_absent(self):
+        plain = ["◆ demo · leader · home crew │ dev  rev\n", "◇ demo · dev (crew) │ leader\n"]
+        for members in ("x", {"a": 1}, [1], None, [{"name": ["dev"], "state": "idle"}]):
+            with self.subTest(members=members):
+                self.assertEqual(self.lines(members=members), plain)
+        for state in (["idle"], {"a": 1}, 5, True):
+            with self.subTest(state=state):
+                self.assertEqual(self.lines(members=[{"name": "dev", "state": state},
+                                                     {"name": "leader", "state": state}]),
+                                 plain)
+        for bad in ("x", 2.5, [1], True, 1e300):
+            with self.subTest(count=bad):
+                self.assertEqual(self.lines(members=[{"name": "dev", "state": "idle",
+                                                      "pending": bad}],
+                                            outbox=bad, mail=bad),
+                                 ["◆ demo · leader · home crew │ dev ○  rev\n",
+                                  "◇ demo · dev (crew) │ leader\n"])
+        # The last record of a name wins; whole counts add up.
+        self.assertEqual(self.lines(members=[{"name": "dev", "state": "idle", "pending": 9},
+                                             {"name": "dev", "state": "blocked", "pending": 2},
+                                             {"name": "leader", "state": "working",
+                                              "pending": 1}],
+                                    outbox=-1),
+                         ["◆ demo · leader · home crew │ dev ! blocked  rev │ 2 queued\n",
+                          "◇ demo · dev (crew) │ leader ● working │ ✉ 2 waiting\n"])
+
+    def test_a_mailbox_it_cant_read_shows_the_snapshots_count(self):
+        os.makedirs(os.path.join(self.state_home, "projects", "demo.mail.jsonl"))
+        leader, _ = self.lines(members=[], mail=3)
+        self.assertEqual(leader, "◆ demo · leader · home crew │ dev  rev │ ✉ 3 unread\n")
+
+
+@both_paths
 class BaseRefreshTest(CliCase):
     """--claude with the user's own status line: the cache, its key and the
     background refresh (rust-port.md 4.5: the key hashes Claude's floats as

@@ -155,10 +155,13 @@ fn ignored_help(explicit: &[u8]) -> String {
 /// another short option, run only once all of them are read. -h and -p
 /// are the only short options at the top: -hh is help, -hpX is help (X the
 /// project), -hp takes the next argument (and wants one); anything else
-/// (-hz, -h=x, -h-p) is "ignored explicit argument". (3.12 shows the help
+/// (-hz, -h=x, -h-p, -hh=x) is "ignored explicit argument". (3.12 shows the help
 /// for -hz; decision 1ca026d7 picks one Python, and the rest compare by
 /// usage key.)
 fn help_chain(mut rest: &[u8], next: Option<&OsString>) -> Parsed {
+    // "-h=X" splits at the "=" (-h is the whole option); after a chained
+    // -h ("-hh=X") the "=" is the next letter, and stays.
+    let split = rest.first() == Some(&b'=');
     loop {
         match rest.first() {
             None => return Parsed::Help,
@@ -174,7 +177,7 @@ fn help_chain(mut rest: &[u8], next: Option<&OsString>) -> Parsed {
                 }
             }
             Some(_) => {
-                let explicit = rest.strip_prefix(b"=").unwrap_or(rest);
+                let explicit = if split { &rest[1..] } else { rest };
                 return Parsed::Usage(TOP_USAGE.to_string(), ignored_help(explicit));
             }
         }
@@ -195,11 +198,17 @@ pub fn help_flag(rest: &[OsString]) -> Option<Result<(), String>> {
         let error = if let Some(v) = a.strip_prefix(b"--help=") {
             Some(ignored_help(v))
         } else if a.starts_with(b"-h") && !a.starts_with(b"--") {
-            let more = a[2..]
-                .iter()
-                .position(|&c| c != b'h')
-                .map(|at| &a[2 + at..]);
-            more.map(|m| ignored_help(m.strip_prefix(b"=").unwrap_or(m)))
+            // "-h=X" is -h with X (argparse splits at the "=" when "-h"
+            // is the whole option); in "-hh=X" the "=" is the letter after
+            // the last -h, and stays.
+            if let Some(v) = a.strip_prefix(b"-h=") {
+                Some(ignored_help(v))
+            } else {
+                a[2..]
+                    .iter()
+                    .position(|&c| c != b'h')
+                    .map(|at| ignored_help(&a[2 + at..]))
+            }
         } else if a == b"--help" {
             None
         } else {
@@ -328,6 +337,8 @@ mod tests {
         };
         assert_eq!(help_flag(&argv("-hz")), ignored("z"));
         assert_eq!(help_flag(&argv("-h=x")), ignored("x"));
+        assert_eq!(help_flag(&argv("-hh=x")), ignored("=x"));
+        assert_eq!(help_flag(&argv("-hh=")), ignored("="));
         assert_eq!(help_flag(&argv("-hhx")), ignored("x"));
         assert_eq!(help_flag(&argv("--help=1")), ignored("1"));
         assert_eq!(help_flag(&argv("-h -hz")), Some(Ok(())));
@@ -351,6 +362,8 @@ mod tests {
             ("-hz version", ignored("z")),
             ("-hzp version", ignored("zp")),
             ("-h=x", ignored("x")),
+            ("-hh=x", ignored("=x")),
+            ("-hh=", ignored("=")),
             ("-h-p", ignored("-p")),
             ("--help=x", ignored("x")),
             ("--help=", ignored("")),
