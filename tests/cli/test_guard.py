@@ -244,6 +244,10 @@ class GuardTest(GuardCase):
                 f.write("#!/bin/sh\n")
             os.chmod(rex, 0o755)
             self.started(subprocess.run, [BUILD], env=dict(env, PATH=tmp + ":/usr/bin"))
+            # REX_CREW_TEST_REX_CANDIDATES is no rex of the test's own: only the
+            # native build reads it, and the guard can't tell which side runs.
+            self.refused(why, subprocess.run, [BUILD], env=dict(
+                env, PATH="/usr/bin:/bin", REX_CREW_TEST_REX_CANDIDATES=rex))
             with mock.patch.object(guard, "REAL_REX", os.path.realpath(rex)):
                 self.refused(why, subprocess.run, [BUILD], env=dict(env, PATH=tmp))
                 # REX_BIN naming the real rex is no better than finding it,

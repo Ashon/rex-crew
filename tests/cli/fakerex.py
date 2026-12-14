@@ -25,10 +25,14 @@ The world (REX_CREW_TEST_REX_WORLD) is plain JSON, shaped like what Rex holds:
     answers   {"whoami" | "hosts" | "client ls" | "actions" | "config check" |
                "config reload" | "do ACTION": a JSON value, or {"code", "out", "err"},
                or {"sleep": seconds, "then": one of those} for a slow host: the
-               call lets the world go (others run meanwhile), waits, answers}
+               call lets the world go (others run meanwhile), waits, answers;
+               or {"seq": [one of those, ...]}: the n-th call gets the n-th,
+               the last one again after that}
     remotes   {host: a world}           what `rex -S HOST ...` reaches
     focused, selected, closed, closed_windows, remote_do, next_pid: what the
                                         writes left behind
+    checked   [{"path", "text"}]        each file `config check` was given, as it
+                                        was then (install-rex's probe is gone after)
 
 Reads: session.list, session.list_blocks, block call process / format /
 program_status / program_resume_records, capture, and the answers above.
@@ -156,6 +160,12 @@ def block_or_fail(b, opts=None):
 def answer(key, default):
     global dirty
     a = (world.get("answers") or {}).get(key, default)
+    if isinstance(a, dict) and "seq" in a:
+        used = world.setdefault("seq_used", {})
+        n = used.get(key, 0)
+        used[key] = n + 1
+        dirty = True
+        a = a["seq"][min(n, len(a["seq"]) - 1)]
     if isinstance(a, dict) and "sleep" in a:
         # A slow host: other calls see the world while this one waits.
         if dirty:
@@ -371,6 +381,14 @@ DEFAULTS = {"whoami": {"instance_id": "fake-instance", "host_id": "fake-host"},
             "hosts": {"hosts": []}, "client ls": {"clients": []},
             "actions": {"actions": []}, "config check": {"ok": True, "diagnostics": []},
             "config reload": {"generation": 1, "diagnostics": []}}
+if args[:2] == ["config", "check"] and len(args) > 2:
+    try:
+        with open(args[2], encoding="utf-8", errors="replace", newline="") as f:
+            checked = f.read()
+    except OSError:
+        checked = None
+    root.setdefault("checked", []).append({"path": args[2], "text": checked})
+    dirty = True
 for key, default in DEFAULTS.items():
     words = key.split()
     if args[:len(words)] == words:

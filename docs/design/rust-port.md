@@ -561,6 +561,14 @@ implementation**. Today 137 test lines go through `cli()` or `main()`; the rest 
     (`/opt/homebrew`, `/usr/local`, Linuxbrew) and `$HOMEBREW_PREFIX`, which
     `brew_install_elsewhere()` reads, so update tests don't depend on what this machine has
     installed. The harness sets it empty for every test.
+  - `REX_CREW_TEST_REX_CANDIDATES` (`:`-separated; empty for none) replaces the fixed places
+    `find_rex()` looks in once `REX_BIN` and `PATH` found nothing (Rex.app, `/opt/homebrew/bin`,
+    …), so "the rex command was not found" and `install-rex --skip-without-rex` can be tested
+    on a machine that has Rex. Only the tests that take rex off `PATH` set it. Native only
+    (`rust/src/rex.rs`): the Python is frozen, so its no-rex tests skip
+    (`install-rex-test-rex-candidates`). The tests that set it also set a `REX_SERVER` of their
+    own: `tests/guard.py` can't tell whether a start runs native or Python, so the hook is no
+    rex of the test's own to it.
 
   They are read only when set.
 
@@ -739,6 +747,13 @@ harm to live crews today, or what the switch itself needs, is still fixed in Pyt
   came); the note "X runs at effort max, the costliest" isn't given for a member whose agent
   takes no effort; changed args read as shell words (`args - -> --model haiku`; Python shows
   `['--model', 'haiku']`), and args in crew.json that aren't strings as JSON.
+- **Phase 6, `install-rex`** (pinned by `tests/cli/test_install_rex.py`; the Python is frozen,
+  so these are known differences in `tests/cli/known_differences.py` that native `install-rex`
+  must meet): an init.lua that isn't UTF-8 is "INIT isn't valid UTF-8; nothing was changed",
+  with `--uninstall` too (Python: a UnicodeDecodeError traceback, read with the locale's
+  encoding); the user's own lines stay byte for byte, `\r\n` and a lone `\r` included, also
+  when removed or put back (Python reads in text mode and writes `\n`). Native writes init.lua
+  by a temporary file renamed over its real path, keeping its mode.
 - **Other programs' output that isn't UTF-8** gives a traceback (UnicodeDecodeError from
   `subprocess.run(text=True)`, which also decodes with the locale's encoding). rex's own output
   is fixed (4.3). Left for the chunk that pins each command, to fix the same way (UTF-8,

@@ -49,6 +49,20 @@ PYTHON_KNOWN_DIFFERENCES = {
         "recrew",
         "the \"runs at effort max, the costliest\" note isn't given for a member whose "
         "agent takes no effort (OpenCode, a plain shell); Python gives it for every member"),
+    "install-rex-init-not-utf8": (
+        "install-rex",
+        "an init.lua that isn't UTF-8 is \"INIT isn't valid UTF-8; nothing was changed\" "
+        "(also with --uninstall); Python reads it with the locale's encoding: a "
+        "UnicodeDecodeError traceback"),
+    "install-rex-crlf-kept": (
+        "install-rex",
+        "the user's own lines in init.lua stay byte for byte (\\r\\n, a lone \\r), also when "
+        "removed or put back; Python reads in text mode and writes them back with \\n"),
+    "install-rex-test-rex-candidates": (
+        "install-rex",
+        "the test hook REX_CREW_TEST_REX_CANDIDATES (where find_rex() looks once REX_BIN "
+        "and PATH found nothing) is native only: the frozen Python would find the real Rex, "
+        "so its no-rex tests can't run"),
     "overview-mailbox-unreadable": (
         "overview",
         "a mailbox that can't be read (a folder in its place) is no mail; Python's "
