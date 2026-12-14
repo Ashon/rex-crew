@@ -48,7 +48,7 @@ def spec(command, args, exclusive=None):
 # checks that the fixture still equals them.
 for command in ("log", "whoami", "config", "brief", "peek", "mail", "projects", "init", "add",
                 "set", "move", "remove", "statusline", "overview", "down", "close", "send",
-                "report"):
+                "report", "open"):
     SPECS[command] = tf.argparse_spec_of(command)
 # Made-up parsers, for the shapes those lack.
 spec("many", [{"pos": "first"}, {"pos": "rest", "nargs": "+"}, {"opt": ["--x"], "flag": True},
@@ -212,6 +212,13 @@ ARGV["peek"] += [["--", "--"], ["-n", "2", "--", "--"]]
 ARGV["many"] += [["--", "a", "--"], ["a", "--", "--"], ["--", "--", "--"]]
 ARGV["statusline"] += [["--base=--"], ["--key=--"], ["--width=--"]]
 ARGV["projects"] += [["--timeout=--"], ["--host=--"]]
+ARGV["open"] = [[], ["p"], ["--host", "h", "p", "--no-focus"], ["p", "--host=local"],
+                ["--host", "h", "p", "--timeout", "2.5"], ["--host", "h", "p", "--timeout", "0"],
+                ["--host", "h", "p", "--timeout", "-1"], ["--host", "h", "p", "--timeout", "inf"],
+                ["--host", "h", "p", "--timeout", "nan"], ["--host", "h", "p", "--timeout", "x"],
+                ["--host", "h", "p", "--timeout", ""], ["--timeout"], ["--timeout=--"],
+                ["--session", "s", "--client", "c", "--fresh", "--json", "p"], ["p", "q"],
+                ["--host"], ["--host", BAD, "p"], ["--", "-p"], ["-h"]]
 
 ABOUT = (
     "argparse_case(spec name, argv) in tests/test_fixtures.py: what the parsers bin/rex-crew "

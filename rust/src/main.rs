@@ -12,6 +12,7 @@ mod out;
 // one is (phase 1 parts 4-6).
 #[allow(dead_code)]
 mod agents;
+mod apps;
 #[allow(dead_code)]
 mod args;
 mod error;

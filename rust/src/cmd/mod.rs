@@ -19,6 +19,7 @@ pub mod install_rex;
 pub mod log;
 pub mod mail;
 pub mod move_;
+pub mod open;
 mod overview;
 pub mod peek;
 pub mod remove;
@@ -61,6 +62,7 @@ pub const TABLE: &[(&str, Run)] = &[
     ("down", down::run),
     ("restart", restart::run),
     ("up", up::run),
+    ("open", open::run),
 ];
 
 /// The command's entry point, if this binary runs it.

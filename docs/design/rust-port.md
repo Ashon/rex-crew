@@ -829,6 +829,17 @@ harm to live crews today, or what the switch itself needs, is still fixed in Pyt
   IndexError in the Python), and a project folder that is gone when `--lead` starts the
   leader is "rex-crew: PATH: STRERROR" (a traceback in the Python). The relay `up` starts
   runs under the Python design 6.1 picks, where the Python passes on its own interpreter.
+- **Phase 5, `open`** (`tests/cli/test_open.py` pins a tab opened from nothing in Rex's
+  sessions, repaired, focused and shown by an app; and `--host`: what the host is asked, how
+  this Rex app is switched to the tab there, each reason it says it couldn't, hosts that fail,
+  and `--timeout`; `rust/src/apps.rs` holds the app switching the cycle keys will share). No
+  crash was met on what Rex or a host answers in their own shapes. Not met by a test, where
+  the native build decides: a project name or `--session`/`--client`/`--host` that isn't
+  UTF-8 is a one-line error; a `client ls` answer that is JSON but no object lists no apps;
+  an `open` result from a host whose "added", "moved" or "started" is neither a list, an
+  object nor a string reads as none, and a "started" entry without "name" or "command" shows
+  them empty (the Python gives a traceback over each); a cycle-slow-hosts.json that holds no
+  object is left as no hosts.
 - **Other programs' output that isn't UTF-8** gives a traceback (UnicodeDecodeError from
   `subprocess.run(text=True)`, which also decodes with the locale's encoding). rex's own output
   is fixed (4.3). Left for the chunk that pins each command, to fix the same way (UTF-8,

@@ -149,7 +149,7 @@ pub fn local_host_id(rex_bin: &str, timeout: f64) -> Option<Value> {
 }
 
 /// re.sub(r"^error:\s*", "", line, flags=re.I).
-fn without_error_prefix(line: &str) -> &str {
+pub fn without_error_prefix(line: &str) -> &str {
     match line.get(..6) {
         Some(head) if head.eq_ignore_ascii_case("error:") => line[6..].trim_start_matches(is_space),
         _ => line,

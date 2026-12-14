@@ -773,6 +773,25 @@ fn exclude_from_git(root: &str, relpath: &str) {
         .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
 }
 
+/// focus(rex, session_id, window_id, client): show the tab in Rex, and
+/// with client, switch that Rex app to it.
+pub fn focus(rex: &Rex, session_id: &Value, window_id: &Value, client: Option<&str>) -> Result<()> {
+    let payload = json!({"window_id": window_id});
+    rex.api(
+        "session.focus_window",
+        Some(&payload),
+        session_id.as_str(),
+        false,
+    )?;
+    if let Some(client) = client.filter(|c| !c.is_empty()) {
+        let session = format!("session_id={}", py_str(Some(session_id)));
+        let window = format!("window_id={}", py_str(Some(window_id)));
+        let argv = ["-C", client, "do", "session.select", &session, &window];
+        rex.run(&argv, None, false)?;
+    }
+    Ok(())
+}
+
 /// leader_argv(project, fresh): the command that starts or resumes the
 /// leader agent, recorded in state.
 pub fn leader_argv(project: &mut Project, fresh: bool) -> Result<Option<Vec<String>>> {

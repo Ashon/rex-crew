@@ -1013,6 +1013,52 @@ def up_layouts_and_a_second_tab(t):
 
 
 @scenario
+def open_here_and_on_another_host(t):
+    """open: a tab from nothing (Rex's first session, or a new one), repaired,
+    shown by an app; and --host: opened there and switched to, the reasons it
+    says it couldn't switch, and hosts that fail."""
+    root = t.init_crew(crew=("dev:claude", "rev:shell"))
+    rex = t.fake_rex()
+    rex.save()
+    t.run_cli("open", "--no-focus", cwd=root)
+    st = t.state("demo")
+    rex = t.fake_rex()
+    del rex.blocks[st["crew"]["rev"]["block_id"]]
+    rex.save()
+    t.run_cli("open", "--client", "client:mine", "--json", cwd=root)
+    t.run_cli("open", "demo", "--no-focus", cwd=t.work)
+    t.run_cli("open", "nope", cwd=t.work)
+    app = {"client_id": "client:local-1234", "info": {"kind": "app", "label": "Mac"}}
+    there = {"client_id": "client:remote-5678", "info": {"kind": "app", "label": "Mac"}}
+    opened = {"project": "demo", "root": "/there/demo", "session_id": "session:there",
+              "window_id": "window:there", "created_window": True, "statusline": {},
+              "added": {"1": "dev"}, "moved": {},
+              "started": {"2": {"name": "rev", "command": "x"},
+                          "1": {"name": "dev", "command": "claude --resume S1"}}}
+
+    def host(**answers):
+        rex = t.fake_rex()
+        rex.remotes["pro.tail.ts.net"] = {"answers": dict({
+            "whoami": {"host_id": "host:pro"}, "do crew_open": opened,
+            "client ls": {"clients": [there]}}, **answers)}
+        rex.answers["client ls"] = {"clients": [app]}
+        rex.save()
+    host()
+    t.run_cli("open", "--host", "pro.tail.ts.net", "demo", cwd=t.work)
+    t.run_cli("open", "--host", "pro.tail.ts.net", "demo", "--json", cwd=t.work)
+    t.run_cli("open", "--host", "pro.tail.ts.net", "demo", "--client", "nobody", cwd=t.work)
+    host(**{"client ls": {"clients": [dict(there, info={"kind": "app", "label": "B"})]}})
+    t.run_cli("open", "--host", "pro.tail.ts.net", "demo", "--json", cwd=t.work)
+    for answers in ({"whoami": {"host_id": "fake-host"}}, {"whoami": {"code": 1, "err": "x"}},
+                    {"do crew_open": {}}, {"do crew_open": {"code": 1, "err": "error: boom"}}):
+        host(**answers)
+        t.run_cli("open", "--host", "pro.tail.ts.net", "demo", cwd=t.work)
+    t.run_cli("open", "--host", "pro.tail.ts.net", cwd=t.work)
+    t.run_cli("open", "--host", "pro.tail.ts.net", "demo", "--fresh", cwd=t.work)
+    t.run_cli("open", "--host", "nowhere", "demo", cwd=t.work)
+
+
+@scenario
 def peek_and_restart(t):
     root = t.init_crew()
     b = t.crew_tab()
