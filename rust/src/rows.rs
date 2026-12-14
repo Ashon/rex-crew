@@ -157,7 +157,7 @@ pub fn remember_launched(project: &mut Project, learned: Vec<Learned>) -> Result
 /// background_tasks(rex, block, st, agent) for a member whose state has no
 /// task records: Claude Code's footer (a version that doesn't report its
 /// background tasks as records shows them only there).
-fn background_in_footer(
+pub fn background_in_footer(
     rex: &Rex,
     block: &str,
     st: Option<&Map<String, Value>>,

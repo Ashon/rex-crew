@@ -13,7 +13,7 @@
 # real path, when that is executable. REX_CREW_IMPL=python runs everything
 # here; REX_CREW_IMPL=native runs everything there. With the list empty and
 # no REX_CREW_IMPL=native, none of this forks: the status line pays nothing.
-REX_CREW_PORTED="version whoami log config statusline mail brief peek set add remove init move send report install-rex status overview down"
+REX_CREW_PORTED="version whoami log config statusline mail brief peek set add remove init move send report install-rex status overview down restart"
 if [ -n "$REX_CREW_PORTED" ] && [ "${REX_CREW_IMPL:-}" != python ] ||
         [ "${REX_CREW_IMPL:-}" = native ]; then
     rex_crew_self=$0

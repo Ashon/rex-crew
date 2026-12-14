@@ -1360,6 +1360,42 @@ def down_and_what_stays(t):
 
 
 @scenario
+def restart_of_every_kind(t):
+    root = t.init_crew(crew=("dev:claude", "rev:codex", "oc:opencode", "sh:shell", "my:claude"))
+
+    def change(cfg):
+        cfg["agents"] = {"mine": {
+            "start": ["mine", "{project}/{name}", "{root}", "{cwd}", "{session}|", "{{x}}",
+                      "{nope}", "{}"],
+            "resume": ["mine", "-r", "{session}"], "resume_last": ["mine", "--last"],
+            "statusline": ["--line", "{name}"], "prompt": "--ask", "rename": "/name {name}",
+            "effort_args": ["-e{effort}"], "efforts": ["low", "max"]}}
+        cfg["crew"][0].update(effort="high", model="opus", args=["--verbose", "it's"])
+        cfg["crew"][1].update(effort="low", args=["-c", "model_reasoning_effort=high"])
+        cfg["crew"][4].update(agent="mine", effort="high", model="m1", cwd="sub")
+    t.edit_crew("demo", change)
+    b = t.crew_tab()
+    rex = t.fake_rex()
+    rex.blocks[b["dev"]]["resume"] = [{"chosen": True, "command": ["claude", "--resume", "S1"]}]
+    rex.save()
+    for args in (["dev"], ["dev", "--fresh"], ["leader"], ["rev"], ["rev", "--fresh"],
+                 ["rev", "--fresh"], ["oc"], ["oc", "--fresh"], ["oc"], ["sh"], ["my"],
+                 ["my", "--fresh"], ["my"], ["nobody"], []):
+        t.run_cli("restart", *args, cwd=root)
+    t.run_cli("log", "--json", cwd=root)
+    rex = t.fake_rex()
+    rex.blocks[b["dev"]]["status"] = [{"state": "working", "msg": "Editing  a file"}]
+    rex.save()
+    t.run_cli("restart", "dev", cwd=root)
+    t.run_cli("restart", "dev", "--force", cwd=root)
+    rex = t.fake_rex()
+    del rex.blocks[b["rev"]]
+    rex.save()
+    t.run_cli("restart", "rev", cwd=root)
+    t.run_cli("status", "--json", cwd=root)
+
+
+@scenario
 def values_that_arent_utf8(t):
     root = t.init_crew()
     other = t.project_dir("other")

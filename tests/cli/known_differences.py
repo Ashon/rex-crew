@@ -108,6 +108,11 @@ PYTHON_KNOWN_DIFFERENCES = {
         "status",
         "a command line from ps that isn't UTF-8 has U+FFFD for those bytes; Python reads "
         "no command line, so no launch record"),
+    "restart-preset-format-spec": (
+        "restart",
+        "a preset argument with more than a name in braces ({name!r}, {name:>8}, "
+        "{name[0]}, {name.x}) is left as written; Python formats the first three as "
+        "str.format does and gives an AttributeError on the last"),
 }
 
 

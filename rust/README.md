@@ -39,6 +39,7 @@ you send the chunk for review. Don't copy it into a command file.
 | `screen.rs` | `prompt_input`: whether the user has typed into an agent's input box, from its screen's escape sequences (the VT fixtures); `background_on_screen`: the background tasks Claude Code's footer counts | porter |
 | `rows.rs` | `member_rows`: one row per member (pane, state, pending messages, effort and model with their source, a re-crew that waits) for `status` and, later, the overview and `recrew`; `row_state`; `launched_record` / `remember_launched` (what a running agent was started with, read once from `ps`), `flag_value`, `recrew_pending_label` | porter |
 | `sessions.rs` | `sync_sessions` / `learn_session`: the agent session of each pane (`session_from_command` from Rex's resume record, `find_codex_session` from Codex's rollout files) | porter |
+| `start.rs` | starting an agent in a pane: its command line by the agent's preset (`fill`, `start_argv` / `resume_argv`, effort and model, the first prompt), `launch` (typed at the shell), `stop_agent`, `restart_busy` / `restart_member` | porter |
 | `snapshot.rs` | `write_snapshot`: the status snapshot the status line reads (its reader is `mail.rs`'s `read_snapshot`; a test checks the reader keeps all of it) | porter |
 | `rexconf.rs` | Rex's init.lua: `rex_config_path`, `rex_loader_problem` (our lines there load a module that is gone) | porter |
 | `ids.rs` | `token(nbytes)` (secrets.token_hex), with the tests' seeded ids (`REX_CREW_TEST_SEED`) | porter |

@@ -12,7 +12,7 @@ use std::time::UNIX_EPOCH;
 
 use serde_json::{json, Value};
 
-use crate::agents::{agent_of, leader_cfg, member_cwd, name_of, preset};
+use crate::agents::{leader_cfg, member_cwd, name_of};
 use crate::error::Result;
 use crate::jsonfmt;
 use crate::paths::{expanduser, join, realpath, var_set};
@@ -182,7 +182,7 @@ pub fn find_codex_session(
 
 /// learn_session(rex, project, member, proc): record the agent session
 /// running in a pane, so it can be resumed. Whether the state changed.
-fn learn_session(
+pub fn learn_session(
     rex: &Rex,
     project: &mut Project,
     member: &Value,
@@ -203,7 +203,7 @@ fn learn_session(
     if is_shell_process(proc) {
         return Ok(false);
     }
-    let preset = preset(project, agent_of(member))?;
+    let preset = crate::start::member_preset(project, member)?;
     let mut found = None;
     match preset.get("session").and_then(Value::as_str) {
         Some("reported") => {

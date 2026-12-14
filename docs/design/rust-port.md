@@ -800,6 +800,24 @@ harm to live crews today, or what the switch itself needs, is still fixed in Pyt
   names that are nobody's, a pane that is gone, one that won't close, what the state keeps).
   No crash was found in it; the fake rex learned to fail a `block close` (`"fails":
   ["close"]`).
+- **Phase 5, `restart`** (`tests/cli/test_restart.py` pins the whole command line typed for
+  each kind of agent and a preset of the user's own, and what the state and the log record;
+  `rust/src/start.rs` is the start layer `up`, `open` and `recrew` will share). Where the
+  native build decides: a preset argument with more than a name in braces (`{name!r}`,
+  `{name:>8}`, `{name[0]}`, `{name.x}`) stays as written, where the Python formats the first
+  three as `str.format` does and crashes on the last (known difference
+  `restart-preset-format-spec`); and `stop_agent` signals the pane's foreground program only
+  when its pid is above 1, where the Python passes whatever Rex answered to `os.kill` (-1:
+  every process of the user). Crew files changed by hand that no test meets, where the
+  native build decides: a member's `"args"` given as a string (the Python types each letter)
+  or holding non-strings (a TypeError); a preset's `"start"`, `"resume"` or `"resume_last"`
+  given as a string (letters) or holding non-strings (an AttributeError); a preset
+  `"prompt"` of null or false (a TypeError); `"model_args"` or `"effort_args"` given as a
+  string (letters); a slot `"session"` that is true but not text (the Python resumes with
+  it; natively it is no session, as for `status-session-not-text`); a `"rename"` or
+  `"session_prefix"` that isn't text (the Python crashes); and a member's `"effort"` or
+  `"model"` that isn't text (the Python uses it as the member's own setting; natively the
+  crew default applies).
 - **Other programs' output that isn't UTF-8** gives a traceback (UnicodeDecodeError from
   `subprocess.run(text=True)`, which also decodes with the locale's encoding). rex's own output
   is fixed (4.3). Left for the chunk that pins each command, to fix the same way (UTF-8,

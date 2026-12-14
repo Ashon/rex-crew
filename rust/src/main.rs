@@ -41,6 +41,7 @@ mod screen;
 mod selfstart;
 mod sessions;
 mod snapshot;
+mod start;
 #[allow(dead_code)] // open_tab: for up/open (phase 5)
 mod tabs;
 #[allow(dead_code)]
