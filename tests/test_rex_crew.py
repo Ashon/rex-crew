@@ -4064,7 +4064,9 @@ class LauncherTest(unittest.TestCase):
                     "XDG_CACHE_HOME": self.cache,
                     "REX_CREW_HOME": os.path.join(self.tmp, "state"),
                     "REX_CREW_CONFIG_HOME": os.path.join(self.tmp, "config"),
-                    "REX_CREW_HOSTS": "", "REX_BIN": os.path.join(self.tmp, "no-rex")}
+                    "REX_CREW_HOSTS": "", "REX_BIN": os.path.join(self.tmp, "no-rex"),
+                    # The launcher is the Python's: ported commands stay there.
+                    "REX_CREW_IMPL": "python"}
 
     def run_cli(self, script, *argv, stdin="", cwd=None, env=None):
         return subprocess.run([script] + list(argv), input=stdin, capture_output=True,

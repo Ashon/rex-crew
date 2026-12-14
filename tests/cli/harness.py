@@ -145,6 +145,7 @@ def target():
     build = source_build()
     ported = os.environ.get("REX_CREW_TEST_NATIVE")
     if not ported:
+        checked_native(build)
         return build
     if _NATIVE_TARGET is None:
         _NATIVE_TARGET = native.stage(build, ported.split(),
@@ -153,6 +154,21 @@ def target():
 
 
 _PORTED = {}
+_CHECKED = set()
+
+
+def checked_native(build):
+    """A checkout whose REX_CREW_PORTED names commands runs them with its
+    libexec/rex-crew-native: the tests would quietly run the Python without
+    it, and old code with an old one. So it must be there and newer than the
+    files it is built from (cli/native.py stale())."""
+    if build in _CHECKED or os.path.realpath(build) != os.path.realpath(DEFAULT_BIN):
+        return
+    _CHECKED.add(build)
+    if ported_commands(build):
+        why = native.stale(os.path.join(ROOT, "libexec", "rex-crew-native"))
+        if why:
+            raise SystemExit("rex-crew tests: %s: run rust/install-native" % why)
 
 
 def ported_commands(build):

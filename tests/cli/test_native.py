@@ -98,7 +98,8 @@ class NativeBinaryTest(unittest.TestCase):
 
     def test_an_unported_command_is_refused_whole(self):
         # recrew: the last command to be ported (docs/design/rust-port.md).
-        p = self.run_native("recrew", "--plan", "-")
+        # Forced native, it is refused; else the Python runs it (test_dispatch).
+        p = self.run_native("recrew", "--plan", "-", env=dict(BARE, REX_CREW_IMPL="native"))
         self.assertEqual(p.returncode, 1)
         self.assertEqual(p.stdout, "")
         self.assertEqual(p.stderr, "rex-crew: `recrew` isn't in the native build yet; "

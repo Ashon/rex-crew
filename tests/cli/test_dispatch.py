@@ -13,6 +13,7 @@ import subprocess
 import sys
 import unittest
 
+from cli import native
 from cli.harness import CliCase, source_build
 
 NATIVE = """#!/bin/sh
@@ -73,16 +74,46 @@ class DispatchTest(CliCase):
     def python_version(self):
         return (0, "rex-crew %s\n" % self.version, "")
 
-    def test_the_shipped_list_is_empty(self):
-        m = PORTED_RE.findall(read(source_build()))
-        self.assertEqual(m, [""])
+    def test_the_shipped_list_is_what_the_native_build_runs(self):
+        # One list (rust-port.md 6.1): the native build has every command it
+        # names, and compiled in the same list.
+        shipped = PORTED_RE.findall(read(source_build()))
+        self.assertEqual(len(shipped), 1)
+        self.assertTrue(shipped[0].split(), "the switch: PORTED names commands")
+        built = native.native_bin()
+        def ask(flag):
+            return subprocess.run([built, flag], capture_output=True, text=True,
+                                  env=self.env).stdout
+        self.assertEqual(sorted(set(shipped[0].split()) - set(ask("--native").split())), [])
+        self.assertEqual(ask("--ported"), shipped[0] + "\n")
 
-    def test_the_shipped_list_never_dispatches(self):
-        # The real build beside a native binary: still all Python.
+    def test_the_shipped_list_dispatches(self):
+        # The real build beside a native binary: its listed commands go there.
         self.write(self.bin, read(source_build()), 0o755)
         for how in ("command", "python"):
             with self.subTest(how=how):
-                self.assertEqual(self.run_as(how, "version"), self.python_version())
+                self.assertEqual(self.run_as(how, "version"), (0, "native: [version]\n", ""))
+                code, out, _ = self.run_as(how, "cycle", "--help")
+                self.assertEqual(code, 0)
+                self.assertTrue(out.startswith("usage: rex-crew cycle"), out)
+
+    def test_a_native_build_without_the_command_hands_it_to_python(self):
+        # A checkout pulled but not rebuilt: its PORTED names a command the
+        # binary doesn't have. The Python runs it, without sending it back.
+        shutil.copy2(native.native_bin(), self.native)
+        source = PORTED_RE.sub('REX_CREW_PORTED="version cycle"', read(source_build()))
+        self.write(self.bin, source, 0o755)
+        python = self.run_as("command", "cycle", "--help", env={"REX_CREW_IMPL": "python"})
+        self.assertEqual(python[0], 0)
+        for how in ("command", "python"):
+            with self.subTest(how=how):
+                self.assertEqual(self.run_as(how, "cycle", "--help"), python)
+                self.assertTrue(self.python_started(), "the Python ran it")
+                self.assertEqual(self.run_as(how, "version")[1], "rex-crew %s\n" % self.version)
+        # Forced native, it is refused whole as before.
+        code, out, err = self.run_as("command", "cycle", "--help", env={"REX_CREW_IMPL": "native"})
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("`cycle` isn't in the native build yet", err)
 
     def test_a_ported_command_runs_native(self):
         for how in ("command", "python"):

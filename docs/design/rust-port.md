@@ -828,6 +828,17 @@ cost.
   - Under `REX_CREW_IMPL=native`, a command the binary doesn't run yet is refused whole
     (exit 1, "`send` isn't in the native build yet; REX_CREW_IMPL=python runs it"), never
     half run.
+  - Sent by the stub's `PORTED` instead, such a command means a binary older than the stub (a
+    checkout pulled and not yet rebuilt). The binary then runs the Python itself
+    (`${REX_CREW_PYTHON}`, else `self_python()`, `-X utf8 bin/rex-crew`) with
+    `REX_CREW_NATIVE_LACKS=COMMAND`. Python's `run_native()` pops that variable and doesn't
+    send the command back, so nothing the command starts inherits it.
+  - The first `PORTED` list (2026-12-15) is every command on main that was parity-green:
+    `version whoami log config statusline mail brief peek set add remove init move send
+    report`; `status` and `overview` join as they land. The tests refuse to run a checkout
+    whose `PORTED` names commands without a `libexec/rex-crew-native` newer than every file it
+    is built from (`tests/cli/native.py` `stale()`): they would quietly test the Python, or old
+    code.
 - **Run as `python3 bin/rex-crew`** (old Lua with `python =`, old relays, 0.4.x's
   `[self_python(), stable_script(), "update", "--reload-now"]`): `main()` checks the same
   `PORTED` list and `os.execv`s the native binary, else runs the Python as today.

@@ -35,7 +35,9 @@ Default: A is bin/rex-crew as a command; B is `/usr/bin/python3 bin/rex-crew`,
 so the runner checks something before the native build exists. With
 --b-native COMMANDS, B is a staged copy of A's build whose REX_CREW_PORTED
 names those commands, beside libexec/rex-crew-native (cli/native.py): they
-run natively, the rest in Python, through the real dispatch.
+run natively, the rest in Python, through the real dispatch. A is then a
+staged copy whose REX_CREW_PORTED is empty: all Python, whatever A's own
+list sends native.
 
     python3 tests/parity.py                       # every scenario, mixed runs, contention
     python3 tests/parity.py --b-native "version statusline"
@@ -1287,11 +1289,15 @@ def run_parity(args, chosen):
         try:
             staged = native.stage(a.build, args.b_native.split(),
                                   os.path.join(os.path.dirname(folder), "native"))
+            # A is the Python: its own PORTED (the switch) would send it native too.
+            python = native.stage(a.build, [], os.path.join(os.path.dirname(folder), "python"))
         except BaseException:
             shutil.rmtree(os.path.dirname(folder), True)
             raise
         b = Side(staged, "B")
         b.spec = "%s with %s native" % (a.spec, " ".join(args.b_native.split()))
+        spec, a = a.spec, Side(python, "A")
+        a.spec = "%s with nothing native" % spec
     else:
         b = Side(args.b, "B")
     stage = os.path.join(os.path.dirname(folder), "build", "bin", "rex-crew")

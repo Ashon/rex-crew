@@ -37,6 +37,8 @@ def stage(build, ported, dest):
     native = native_bin()
     if not os.access(native, os.X_OK):
         raise SystemExit("no native build at %s: run rust/install-native" % native)
+    if native == os.path.join(REPO, "libexec", "rex-crew-native") and stale(native):
+        raise SystemExit("%s: run rust/install-native" % stale(native))
     with open(build) as f:
         text = f.read()
     if ported_line(text) is None:
@@ -59,3 +61,21 @@ def stage(build, ported, dest):
     if os.path.isdir(rex) and not os.path.isdir(os.path.join(dest, "rex")):
         shutil.copytree(rex, os.path.join(dest, "rex"))
     return stub
+
+
+def stale(binary):
+    """Why binary can't stand for this checkout's Rust (None when it can):
+    missing, or older than a file it is built from. Only for the checkout's
+    own build: an installed one (REX_CREW_TEST_BIN elsewhere) isn't checked."""
+    if not os.access(binary, os.X_OK):
+        return "there is no native build at %s" % binary
+    built = os.path.getmtime(binary)
+    rust = os.path.join(REPO, "rust")
+    sources = [os.path.join(REPO, "bin", "rex-crew"), os.path.join(rust, "build.rs"),
+               os.path.join(rust, "Cargo.toml"), os.path.join(rust, "Cargo.lock")]
+    for folder, _, names in os.walk(os.path.join(rust, "src")):
+        sources += [os.path.join(folder, n) for n in names if n.endswith(".rs")]
+    newer = [p for p in sources if os.path.exists(p) and os.path.getmtime(p) > built]
+    if newer:
+        return "%s is older than %s" % (binary, os.path.relpath(newer[0], REPO))
+    return None
