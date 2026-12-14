@@ -458,7 +458,9 @@ class CliCase(unittest.TestCase):
 
     def argv(self, args):
         if self.mode == "python":
-            return [self.interpreter or sys.executable, self.build()] + list(args)
+            # -X utf8, as the stub's launcher runs it (a direct run without it
+            # re-executes itself so: test_utf8_mode covers that).
+            return [self.interpreter or sys.executable, "-X", "utf8", self.build()] + list(args)
         return [self.build()] + list(args)
 
     def run_cli(self, *args, stdin="", cwd=None, env=None, timeout=60):

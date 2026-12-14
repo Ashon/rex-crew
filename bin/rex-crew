@@ -46,7 +46,11 @@ if [ -n "$REX_CREW_PORTED" ] && [ "${REX_CREW_IMPL:-}" != python ] ||
             fi ;;
     esac
 fi
-exec "${REX_CREW_PYTHON:-python3}" -c '
+# -X utf8: Python's UTF-8 mode, whatever the locale (rust-port.md 6.1): files,
+# pipes, stdin and stdout are UTF-8, as the native build's are, so Korean text
+# under LC_ALL=ko_KR.eucKR or en_US.ISO8859-1 is written and printed, not a
+# UnicodeEncodeError halfway through a command.
+exec "${REX_CREW_PYTHON:-python3}" -X utf8 -c '
 import sys
 if sys.path and sys.path[0] == "":
     del sys.path[0]  # not the current directory: a json.py there must not shadow the stdlib
@@ -3205,12 +3209,12 @@ def self_command(*args, script=None):
     background refresh, the deferred reload, the smoke test): the stub
     (bin/rex-crew, by stable_script()) run as a command, so the dispatch in
     its prelude decides which side runs it (rust-port.md 6.1). Start it with
-    self_env(). A stub that isn't executable runs as `python3 FILE`, whose
-    main() dispatches the same way."""
+    self_env(). A stub that isn't executable runs as `python3 -X utf8 FILE`,
+    whose main() dispatches the same way, in UTF-8 mode as the stub runs it."""
     script = script or stable_script()
     if os.access(script, os.X_OK):
         return [script] + list(args)
-    return [self_python(), script] + list(args)
+    return [self_python(), "-X", "utf8", script] + list(args)
 
 
 def self_env(env=None):
@@ -9431,5 +9435,22 @@ def main(argv=None):
     return 0
 
 
+def utf8_mode_argv():
+    """The argv that runs this command again in Python's UTF-8 mode, or None
+    when this run is in it already (the stub's launcher passes -X utf8) or
+    can't be started again. A direct `python3 bin/rex-crew` gets here: the
+    tests' Python path, a hand-run one."""
+    if sys.flags.utf8_mode or not sys.executable or not os.path.exists(sys.executable):
+        return None
+    return ([sys.executable] + subprocess._args_from_interpreter_flags()
+            + ["-X", "utf8"] + sys.argv)
+
+
 if __name__ == "__main__":
+    utf8_argv = utf8_mode_argv()
+    if utf8_argv:
+        try:
+            os.execv(utf8_argv[0], utf8_argv)
+        except OSError:
+            pass    # this run goes on in the locale's encoding
     sys.exit(main())

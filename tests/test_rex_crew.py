@@ -1594,7 +1594,7 @@ class RelayCodeWatchTest(TempHomeCase):
 
         with mock_attr(rc.subprocess, "run", run):
             self.assertIsNone(rc.smoke_test("/x/rex-crew"))
-        self.assertEqual(calls, [([sys.executable, "/x/rex-crew", "version"],
+        self.assertEqual(calls, [([sys.executable, "-X", "utf8", "/x/rex-crew", "version"],
                                   rc.RELAY_CODE_SMOKE)])
 
         def slow(argv, **kw):
@@ -1627,7 +1627,7 @@ class RelayCodeWatchTest(TempHomeCase):
                 mock_attr(rc.sys, "argv", ["/x/rex-crew", "-p", "/r", "relay"]):
             rc.restart_relay(lock, self.said.append)
         self.assertEqual(calls, [(sys.executable,
-                                  [sys.executable, "/x/rex-crew", "-p", "/r", "relay"],
+                                  [sys.executable, "-X", "utf8", "/x/rex-crew", "-p", "/r", "relay"],
                                   sys.executable)])
         self.assertTrue(lock.closed)
         self.assertIn("restarting the relay", self.said[0])
@@ -1681,7 +1681,7 @@ class RelayCodeWatchTest(TempHomeCase):
                 mock_attr(rc.sys, "executable", gone):
             rc.restart_relay(lock, self.said.append)
             self.assertEqual(rc.self_python(), linked)
-        self.assertEqual(calls, [(linked, [linked, "/x/rex-crew", "-p", "/r", "relay"], linked)])
+        self.assertEqual(calls, [(linked, [linked, "-X", "utf8", "/x/rex-crew", "-p", "/r", "relay"], linked)])
         # Neither there: /usr/bin/python3, then python3 on PATH, each only if
         # it runs Python 3.8 or later.
         os.remove(linked)
@@ -5717,18 +5717,18 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual((p.returncode, p.stdout.strip()), (0, "rex-crew %s" % rc.VERSION), p.stderr)
 
     def test_runs_as_a_direct_run_would(self):
-        main = 'if __name__ == "__main__":\n    sys.exit(main())'
+        main = '\n    sys.exit(main())'      # the __main__ block's last line
         probe = self.copy(lambda t: t.replace(main, (
-            'if __name__ == "__main__":\n'
-            '    print(json.dumps([sys.argv, __file__, __name__, sys.stdin.read(),\n'
-            '                      os.path.realpath(sys.path[0])]))\n'
+            '\n    print(json.dumps([sys.argv, __file__, __name__, sys.stdin.read(),\n'
+            '                      os.path.realpath(sys.path[0]), sys.flags.utf8_mode]))\n'
             '    sys.exit(int(sys.argv[2]) if len(sys.argv) > 2 else 0)')))
         link = os.path.join(self.tmp, "bin", "rex-crew")
         os.symlink(probe, link)
         p = self.run_cli(link, "a b", "3", stdin="from stdin")
         self.assertEqual(p.returncode, 3, p.stderr)
-        argv, file, name, stdin, path0 = json.loads(p.stdout)
+        argv, file, name, stdin, path0, utf8_mode = json.loads(p.stdout)
         self.assertEqual(argv, [link, "a b", "3"])
+        self.assertEqual(utf8_mode, 1)  # -X utf8: the launcher's, no re-exec
         self.assertEqual((file, name, stdin), (link, "__main__", "from stdin"))
         self.assertEqual(path0, os.path.realpath(self.tmp))  # the script's own folder
 

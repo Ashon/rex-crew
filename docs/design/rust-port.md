@@ -723,6 +723,14 @@ cost.
   - If the subcommand is in `PORTED`, `REX_CREW_IMPL` isn't `python` and the native binary is
     executable, it execs `NATIVE "$@"`.
   - Otherwise it runs the Python loader, as in 0a, with `${REX_CREW_PYTHON:-python3}`.
+  - The Python always runs in its UTF-8 mode (`-X utf8`; the leader, 2026-12-14), as the
+    native build reads and writes UTF-8 whatever the locale. The loader line passes it; so do
+    `self_command()`'s `python3 -X utf8 FILE` fallback (both sides) and the Rex module's
+    command when it names a Python. A direct `python3 bin/rex-crew` without it re-executes
+    itself with it (`utf8_mode_argv()`). Before, under `LC_ALL=ko_KR.eucKR` or
+    `en_US.ISO8859-1`, a Korean report was filed and then a `UnicodeEncodeError` while
+    logging it, and `mail` and `log` couldn't print it. UTF-8 mode also gives stdin and stdout
+    `surrogateescape`: a word that isn't UTF-8 is written back as its bytes, as natively.
   - The native binary is `../libexec/rex-crew-native` from the resolved stub, in the keg and in
     a checkout alike. In a checkout, `install.sh` and `update` build with `cargo build --release
     --locked`, run the built binary's `version` and check that it matches the stub's `VERSION`,

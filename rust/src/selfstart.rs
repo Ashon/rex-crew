@@ -173,13 +173,14 @@ pub fn self_python() -> String {
 }
 
 /// self_command(args): the argv that starts rex-crew again: the stub run
-/// as a command, or `PYTHON STUB` when it isn't executable.
+/// as a command, or `PYTHON -X utf8 STUB` when it isn't executable (UTF-8
+/// mode, as the stub runs the Python).
 pub fn self_command(args: &[&str]) -> Vec<String> {
     let script = stable_script();
     let mut argv = if is_executable(&script) {
         vec![script]
     } else {
-        vec![self_python(), script]
+        vec![self_python(), "-X".to_string(), "utf8".to_string(), script]
     };
     argv.extend(args.iter().map(|a| a.to_string()));
     argv

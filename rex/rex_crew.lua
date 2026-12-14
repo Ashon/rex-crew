@@ -177,7 +177,8 @@ local function crew_runner(cfg)
   -- printed JSON saying why).
   return function(argv, timeout, allow_fail)
     local cmd = {}
-    if cfg.python then cmd[#cmd + 1] = cfg.python end
+    -- -X utf8: Python's UTF-8 mode, as the stub's launcher runs it.
+    if cfg.python then cmd[#cmd + 1] = cfg.python; cmd[#cmd + 1] = "-X"; cmd[#cmd + 1] = "utf8" end
     cmd[#cmd + 1] = cfg.cli
     for _, a in ipairs(argv) do cmd[#cmd + 1] = a end
     local endpoint, instance = this_server()
