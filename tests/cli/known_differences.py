@@ -55,6 +55,10 @@ PYTHON_KNOWN_DIFFERENCES = {
         "an init.lua that isn't UTF-8 is \"INIT isn't valid UTF-8; nothing was changed\" "
         "(also with --uninstall); Python reads it with the locale's encoding: a "
         "UnicodeDecodeError traceback"),
+    "update-git-not-utf8": (
+        "update",
+        "git output that isn't UTF-8 (a commit message, a branch name): native shows U+FFFD; "
+        "Python reads it as strict UTF-8, a UnicodeDecodeError traceback"),
     "install-rex-crlf-kept": (
         "install-rex",
         "the user's own lines in init.lua stay byte for byte (\\r\\n, a lone \\r), also when "

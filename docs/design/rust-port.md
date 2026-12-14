@@ -904,6 +904,23 @@ harm to live crews today, or what the switch itself needs, is still fixed in Pyt
   Parity: `close_projects`). The relay is asked to stop through `NAME.relay.stop` outside the
   project lock, as in the Python, and the second quiet check runs under it. The fake Rex's
   world takes `"unsupported"`: API methods that fail as an older Rex's do.
+- **Phase 6, `update`** (pinned by `tests/cli/test_update_git.py`, `test_update.py`,
+  `test_update_native.py` and `test_relay_stop.py`): the native side runs a git checkout and a
+  Homebrew install whole (the refusals, "up to date", `--check`, the merge or the upgrade,
+  the reload now or from an action later, whether Rex runs the rex_crew.lua on disk, the
+  native rebuild, the plugin record, the relays' restart and the stuck relays, `--json`,
+  `--reload-now` and `--reload-report`). `--host`, `--all-hosts` and `--restart-idle` are the
+  last part; until it lands they are refused whole ("`update --host` isn't in the native build
+  yet; REX_CREW_IMPL=python runs it") and `update` stays out of `PORTED`. What git, brew and
+  claude print is read as UTF-8 with U+FFFD (Python: a traceback, known difference
+  `update-git-not-utf8`). Rex answers of another shape than Rex gives are read as none where
+  the Python would crash: crew_open's `keywords` or `source` that isn't a string; a
+  `diagnostics` that isn't a list is one problem (Python joins a string's characters). A
+  `brew outdated` answer whose `formulae` isn't a list, or holds something that isn't an
+  object, is refused ("`brew outdated rex-crew`'s answer isn't understood"), so a format
+  change can't hide an upgrade; an `installed_versions` that is a string is that version
+  (Python takes its last character); a plugin entry's `readFromFolder` that is neither a
+  string nor empty is "couldn't read `claude plugin list --json`".
 - **Other programs' output that isn't UTF-8** gives a traceback (UnicodeDecodeError from
   `subprocess.run(text=True)`, which also decodes with the locale's encoding). rex's own output
   is fixed (4.3). Left for the chunk that pins each command, to fix the same way (UTF-8,
@@ -911,8 +928,8 @@ harm to live crews today, or what the switch itself needs, is still fixed in Pyt
   - the project status line's setup, which reads `git rev-parse --git-path`
     (`exclude_from_git`; a path may hold any bytes);
   - phases 3 and 5, every command that reads a pane's process: `ps -o command=`;
-  - phase 6, `update` / `install-rex`: `git`, `brew`, `claude plugin list --json` and the
-    plugin commands, and the relay's `version` check of a new build.
+  - phase 6, the relay's `version` check of a new build (`update`'s git, brew and claude
+    output is native now: above).
   `move` asks git too (`ls-files`, `check-ignore`), and reads only its exit status: what git
   prints is never decoded there (`git_says`), and the native side does the same.
 
