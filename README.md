@@ -579,7 +579,10 @@ display.
   to the root, for example a git worktree, or an absolute path, so one crew
   can span several repos.
 - `brief` and `brief.md` beside `crew.json`: notes every member reads in its
-  brief.
+  brief. `brief` is a string, or a list of lines. Notes rex-crew can't use (a
+  `brief` of another type, a `brief.md` it can't read or that isn't UTF-8)
+  are left out with a warning: `rex-crew brief` always prints the role and
+  protocol.
 - `effort` and `model` (on a member or the leader) and `defaults`: see below.
 - `agents`: new agents, or overrides of the built-in presets below.
 

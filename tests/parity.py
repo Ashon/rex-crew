@@ -629,11 +629,13 @@ def brief_notes(t):
     t.run_cli("brief", "nobody", cwd=root)
     with open(notes, "wb") as f:
         f.write(b"caf\xe9\n")
-    t.run_cli("brief", "dev", cwd=root)  # not UTF-8: refused
+    t.run_cli("brief", "dev", cwd=root)  # not UTF-8: left out, with a line on stderr
     t.run_cli("brief", cwd=root)
     os.remove(notes)
-    t.edit_crew("demo", lambda c: c.update(brief=["notes"]))
-    t.run_cli("brief", cwd=root)  # not a string: refused
+    t.edit_crew("demo", lambda c: c.update(brief=["notes", "", " as lines \u2713"]))
+    t.run_cli("brief", cwd=root)  # a list of lines
+    t.edit_crew("demo", lambda c: c.update(brief={"notes": 5}))
+    t.run_cli("brief", cwd=root)  # not a string: left out
     t.run_cli("brief", "dev", cwd=root)
     repo = t.project_dir("repo")
     t.run_cli("init", "--in-repo", "--name", "repo", "--crew", "solo:shell", cwd=repo)

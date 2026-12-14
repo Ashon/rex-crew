@@ -6379,9 +6379,15 @@ def cmd_brief(args):
             "",
             "Reply to this brief with one short line confirming your role, then end your turn.",
         ]
+    # Every pane is told to run this for its role and protocol, so notes that
+    # can't be used never stop it: they are left out, with a line on stderr.
+    left_out = "; left out of the project notes"
     extra = project.config.get("brief") or ""
+    if isinstance(extra, list) and all(isinstance(v, str) for v in extra):
+        extra = "\n".join(extra)  # notes written as a list of lines
     if not isinstance(extra, str):
-        raise CrewError("%s: \"brief\" must be a string" % project.config_path)
+        warn_once("%s: \"brief\" must be a string or a list of strings%s" % (project.config_path, left_out))
+        extra = ""
     extra = extra.strip()
     brief_file = project.brief_path
     if os.path.isfile(brief_file):
@@ -6389,7 +6395,9 @@ def cmd_brief(args):
             with open(brief_file, encoding="utf-8") as f:
                 extra = (extra + "\n\n" + f.read().strip()).strip()
         except UnicodeDecodeError:
-            raise CrewError("%s isn't valid UTF-8" % brief_file)
+            warn_once("%s isn't valid UTF-8%s" % (brief_file, left_out))
+        except OSError as e:
+            warn_once("%s: %s%s" % (brief_file, e.strerror or e, left_out))
     if extra:
         lines += ["", "## Project notes", extra]
     print("\n".join(lines))

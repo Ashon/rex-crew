@@ -162,6 +162,33 @@ class NonUtf8ValuesTest(CliCase):
         self.refused("--root", "init", "--in-repo", "--root", os.path.join(self.other, self.BAD))
         self.refused("--root", "init", "--force", "--root", self.BAD, "--leader", self.BAD)
 
+    def test_the_order_of_the_checks(self):
+        """Two problems at once: which one is named. The native side keeps
+        this order."""
+        def says(err, *args):
+            r = self.fails(*args, cwd=self.root)
+            self.assertEqual((r.out, r.err), ("", "rex-crew: %s\n" % err))
+            self.assertUnchanged(self.before)
+        utf8 = "%s isn't valid UTF-8"
+        # add: the name, then the values, then the agent and its settings.
+        says("bad crew name 'Bad Name'", "add", "Bad Name", "--role", self.BAD)
+        says(utf8 % "--role", "add", "new", "--role", self.BAD, "--agent", "nosuch")
+        says(utf8 % "--model", "add", "dev", "--model", self.BAD, "--effort", "loud")
+        # set: the project, then the value, then who it is for.
+        says("no project named 'nope'; run `rex-crew projects` to list them",
+             "-p", "nope", "set", "model", self.BAD)
+        says(utf8 % "the value", "set", "model", self.BAD, "--for", "nobody")
+        says(utf8 % "the value", "set", "model", self.BAD, "--for", "dev", "--agent", "codex")
+        says(utf8 % "the value", "set", "effort", self.BAD, "--agent", "codex")
+        # init: the options, then the root, then the name and everything else.
+        says(utf8 % "--model", "init", "--root", self.other, "--model", self.BAD, "--name",
+             "Bad Name")
+        says(utf8 % "--root", "init", "--root", os.path.join(self.other, self.BAD), "--name",
+             "Bad Name")
+        says(utf8 % "--leader", "init", "--leader", self.BAD)   # before "already exists"
+        says(utf8 % "--effort", "init", "--root", self.other, "--effort", self.BAD, "--crew",
+             "a", "a")
+
     def test_names_keep_their_own_errors(self):
         for args, err in (
                 (["add", self.BAD], "bad crew name 'a\\udcffb'"),

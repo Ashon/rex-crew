@@ -65,32 +65,72 @@ class BriefNotesTest(CliCase):
         for falsy in (None, 0, False, [], {}, ""):
             with self.subTest(brief=falsy):
                 self.edit_crew("demo", lambda c: c.update(brief=falsy))
-                self.assertIsNone(self.project_notes())
+                r = self.brief()
+                self.assertEqual(r.err, "")
+                self.assertNotIn("## Project notes", r.out)
+        # Notes written as a list of lines.
+        self.edit_crew("demo", lambda c: c.update(brief=["  one", "", "two \u2713  "]))
+        r = self.brief("dev")
+        self.assertEqual(r.err, "")
+        self.assertTrue(r.out.endswith("\n\n## Project notes\none\n\ntwo \u2713\n"), r)
+
+    def test_a_brief_that_cant_be_used_never_stops_the_brief(self):
+        # Every pane is told to run `brief` for its role and protocol.
         path = self.home_crew_path("demo")
-        for bad in (5, True, ["notes"], {"a": 1}, 1.5):
+        for bad in (5, True, {"a": 1}, 1.5, ["notes", 5], [["notes"]]):
             with self.subTest(brief=bad):
-                self.edit_crew("demo", lambda c: c.update(brief=bad))
-                for args in ([], ["dev"]):
-                    r = self.fails("brief", *args, cwd=self.root)
-                    self.assertEqual((r.out, r.err),
-                                     ("", 'rex-crew: %s: "brief" must be a string\n' % path))
-                # Only brief reads it: the rest of rex-crew works.
-                self.ok("config", "--path", cwd=self.root)
-                self.ok("log", cwd=self.root)
+                self.left_out_with(lambda: self.edit_crew("demo", lambda c: c.update(brief=bad)),
+                                   '%s: "brief" must be a string or a list of strings' % path)
+        # brief.md is still read.
+        self.write_notes(b"from the file\n")
+        self.left_out_with(lambda: self.edit_crew("demo", lambda c: c.update(brief=5)),
+                           '%s: "brief" must be a string or a list of strings' % path, "from the file\n")
+
+    def left_out_with(self, spoil, said, notes=None):
+        """After spoil(), each brief is whole: what it is without any notes,
+        then the notes that could be used, and one line on stderr about the
+        ones that couldn't."""
+        self.edit_crew("demo", lambda c: c.update(brief=""))
+        kept = None
+        if os.path.exists(self.notes):
+            os.chmod(self.notes, 0o644)
+            with open(self.notes, "rb") as f:
+                kept = f.read()
+            os.remove(self.notes)
+        plain = {args: self.brief(*args).out for args in ((), ("dev",))}
+        if kept is not None:
+            self.write_notes(kept)
+        spoil()
+        for args, whole in plain.items():
+            r = self.brief(*args)
+            self.assertEqual(r.err,
+                             "rex-crew: warning: %s; left out of the project notes\n" % said)
+            self.assertEqual(r.out, whole if notes is None else
+                             whole + "\n## Project notes\n" + notes)
 
     def test_notes_that_arent_utf8(self):
         self.write_notes(b"caf\xe9 notes\n")
-        for args in ([], ["dev"]):
-            r = self.fails("brief", *args, cwd=self.root)
-            self.assertEqual((r.out, r.err), ("", "rex-crew: %s isn't valid UTF-8\n" % self.notes))
+        self.left_out_with(lambda: None, "%s isn't valid UTF-8" % self.notes)
+        # What crew.json holds is still there.
+        self.left_out_with(lambda: self.edit_crew("demo", lambda c: c.update(brief="kept")),
+                           "%s isn't valid UTF-8" % self.notes, "kept\n")
 
     def test_notes_that_cant_be_read(self):
         if os.geteuid() == 0:
             self.skipTest("root reads everything")
         self.write_notes(b"secret\n")
-        os.chmod(self.notes, 0)
-        r = self.fails("brief", cwd=self.root)
-        self.assertEqual((r.out, r.err), ("", "rex-crew: %s: Permission denied\n" % self.notes))
+        self.left_out_with(lambda: os.chmod(self.notes, 0),
+                           "%s: Permission denied" % self.notes)
+
+    def test_both_notes_unusable(self):
+        path = self.home_crew_path("demo")
+        self.write_notes(b"\xff")
+        self.edit_crew("demo", lambda c: c.update(brief={"a": 1}))
+        r = self.brief("dev")
+        self.assertEqual(r.err, "".join(
+            "rex-crew: warning: %s; left out of the project notes\n" % said for said in
+            ('%s: "brief" must be a string or a list of strings' % path, "%s isn't valid UTF-8" % self.notes)))
+        self.assertTrue(r.out.endswith("then end your turn.\n"), r)
 
 
 @both_paths
