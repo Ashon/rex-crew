@@ -847,7 +847,8 @@ cost.
     send the command back, so nothing the command starts inherits it.
   - The first `PORTED` list (2026-12-15) is every command on main that was parity-green:
     `version whoami log config statusline mail brief peek set add remove init move send
-    report`; `status` and `overview` join as they land. The tests refuse to run a checkout
+    report`; `status` and `overview` join as they land, and `install-rex` joined once its
+    parity scenario (`install_rex_round_trip`) was on main. The tests refuse to run a checkout
     whose `PORTED` names commands without a `libexec/rex-crew-native` newer than every file it
     is built from (`tests/cli/native.py` `stale()`): they would quietly test the Python, or old
     code.
