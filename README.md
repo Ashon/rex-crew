@@ -478,9 +478,10 @@ message was filed, `send`/`report` only warns; the relay tries again.
 | `rex-crew mail read N` | One message by number |
 | `rex-crew mail all` | The history, `*` for unread (`-n N` for the last N, default 50; `0` for all) |
 
-Each takes `--json`. The leader's status line shows `✉ N unread`, and
-`rex-crew status` shows the leader's mail. Reports an older rex-crew left
-pending for the leader are moved into the mailbox once.
+Each takes `--json`; write it last (`rex-crew mail read 3 --json`). The
+leader's status line shows `✉ N unread`, and `rex-crew status` shows the
+leader's mail. Reports an older rex-crew left pending for the leader are
+moved into the mailbox once.
 
 ### Status lines
 

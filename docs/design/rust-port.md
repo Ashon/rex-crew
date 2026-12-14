@@ -594,6 +594,22 @@ implementation**. Today 137 test lines go through `cli()` or `main()`; the rest 
    optional `nargs="*"` argument required, 3.12 doesn't), so the native build can match only
    one wording. Help output (`-h`, exit 0) is compared by its usage line and command list
    only, or not at all: Python 3.10 renamed "optional arguments:" to "options:".
+   The Pythons also *read* some command lines differently, and the native side reads them as
+   3.9 does (`rust/src/args.rs`, as `cli.rs` does for the front). The pure fixture
+   `argparse.json` lists them (`cases_3_9`):
+   - an optional positional after an option stays empty on 3.9, so `mail read --json 5` and
+     `mail read -n 2 7` are "unrecognized arguments: 5"/"7" there (and natively), and work on
+     3.12 and later. `mail` is the only command with two optional positionals. Decided
+     (leader): leave it, and write the options last wherever a doc, a skill or a hint shows
+     one (`mail read 5 --json`), which every Python and the native side read alike;
+   - a second `--` is a word on 3.9 and dropped by later Pythons (`mail -- read --`);
+   - letters after `-h` (`log -hx`) are a usage error on 3.9 and the help later.
+
+   Two readings of 3.9's were bugs and are fixed in the Python (`GuardedParser`), so every
+   Python and the native side agree: `-h=` was an IndexError traceback from argparse, now the
+   usage error later Pythons give; and a `--` that is itself the value, an option's own
+   (`--role=--`, `-n=--`) or a positional's one word (`set -- effort --`), became an empty
+   list (written to crew.json as `"role": []`, or a TypeError), now the text `--`.
 7. Before each command, its side's build is copied to one path both sides share
    (`build/bin/rex-crew` in the run's temp folder, with the build's `../rex` and
    `../libexec/rex-crew-native` copied along, since `package_root()` looks there). Every path a build prints is then the same bytes on both sides,

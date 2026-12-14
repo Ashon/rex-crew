@@ -8797,7 +8797,36 @@ def positive_seconds(text):
     return value
 
 
-class CrewParser(argparse.ArgumentParser):
+class GuardedParser(argparse.ArgumentParser):
+    """argparse, without two things Python 3.9's does and later ones don't:
+    a crash on "-h=" (it indexes the empty text after the "="; -h is the only
+    short flag rex-crew has), and a "--" that is itself the value stored as
+    an empty list: an option's own (--role=--), or the one word of a
+    positional after the "--" that ends the options (`set -- effort --`).
+    There the value is the text "--"."""
+
+    def _get_values(self, action, arg_strings):
+        if arg_strings == ["--"] and (action.nargs is None or
+                                      (action.option_strings and action.nargs == "*")):
+            value = self._get_value(action, "--")
+            self._check_value(action, value)
+            return value if action.nargs is None else [value]
+        return super()._get_values(action, arg_strings)
+
+    def parse_known_args(self, args=None, namespace=None):
+        try:
+            return self.guarded_parse(args, namespace)
+        except IndexError:
+            # Only that crash: any other IndexError is a bug to see.
+            if "-h=" not in (sys.argv[1:] if args is None else args):
+                raise
+            self.error("argument -h/--help: ignored explicit argument ''")
+
+    def guarded_parse(self, args, namespace):
+        return super().parse_known_args(args, namespace)
+
+
+class CrewParser(GuardedParser):
     """A subcommand parser. With intermixed set, options may come after the
     positionals too: `send NAME --from ME "msg"` (agents type it that way)
     works like `send --from ME NAME "msg"`. Plain argparse takes NAME, gives the
@@ -8805,11 +8834,11 @@ class CrewParser(argparse.ArgumentParser):
 
     intermixed = False
 
-    def parse_known_args(self, args=None, namespace=None):
+    def guarded_parse(self, args, namespace):
         # A "--" (before a message word that starts with "-") gets the plain
         # parser: Python 3.9's intermixed parser drops it.
         if not self.intermixed or "--" in (args or ()):
-            return super().parse_known_args(args, namespace)
+            return super().guarded_parse(args, namespace)
         # parse_known_intermixed_args calls parse_known_args itself on older
         # Pythons: the flag is off for those inner calls.
         self.intermixed = False
@@ -8822,7 +8851,7 @@ class CrewParser(argparse.ArgumentParser):
 def build_parser():
     # allow_abbrev=False everywhere: an option is taken only by its full name
     # (--proj isn't --project), as the native build will.
-    p = argparse.ArgumentParser(
+    p = GuardedParser(
         prog="rex-crew", allow_abbrev=False,
         description="Run an agent crew (leader + crew panes) in one Rex tab per project.")
     p.add_argument("-p", "--project", help="project name or path (default: this pane's "

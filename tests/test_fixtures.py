@@ -6,10 +6,14 @@ the case passes when NAME(*args) == want. A few files need an adapter (below).
 vt/*.vt are raw `format vt` screens, read as UTF-8 with nothing translated.
 """
 
+import argparse
+import contextlib
 import datetime
+import io
 import json
 import os
 import shutil
+import sys
 import tempfile
 import unittest
 from importlib.machinery import SourceFileLoader
@@ -99,6 +103,81 @@ def rex_text(hex_bytes):
     return rc.rex_text(bytes.fromhex(hex_bytes))
 
 
+ARGPARSE_TYPES = {"int": int, "positive_seconds": rc.positive_seconds}
+
+
+def argparse_parser(spec):
+    """The parsers bin/rex-crew's build_parser() would make for one command
+    described by spec: {"command", "usage", "args": [{"opt": [flags], or
+    "pos": name, and "flag", "append", "nargs", "type", "choices", "default",
+    "dest", "metavar", "hidden"}], "exclusive": [[flags of a required
+    group]]}. Returns (top, sub)."""
+    top = rc.GuardedParser(prog="rex-crew", allow_abbrev=False)
+    top.add_argument("-p", "--project")
+    subs = top.add_subparsers(dest="command", metavar="COMMAND", parser_class=rc.CrewParser)
+    sp = subs.add_parser(spec["command"], allow_abbrev=False)
+    groups = {}
+    for flags in spec.get("exclusive", []):
+        group = sp.add_mutually_exclusive_group(required=True)
+        groups.update((flag, group) for flag in flags)
+    for arg in spec["args"]:
+        kw = {}
+        if arg.get("flag"):
+            kw["action"] = "store_true"
+        if arg.get("append"):
+            kw["action"] = "append"
+        if arg.get("type"):
+            kw["type"] = ARGPARSE_TYPES[arg["type"]]
+        if arg.get("hidden"):
+            kw["help"] = argparse.SUPPRESS
+        for key in ("nargs", "choices", "default", "dest", "metavar"):
+            if key in arg:
+                kw[key] = arg[key]
+        if "pos" in arg:
+            sp.add_argument(arg["pos"], **kw)
+        else:
+            groups.get(arg["opt"][0], sp).add_argument(*arg["opt"], **kw)
+    return top, sp
+
+
+def argparse_bytes(value):
+    """Text as the fixture holds it: itself, or {"hex"} when it has bytes
+    that aren't UTF-8 (argv's surrogates)."""
+    if isinstance(value, list):
+        return [argparse_bytes(v) for v in value]
+    if isinstance(value, str):
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            return {"hex": value.encode("utf-8", "surrogateescape").hex()}
+    return value
+
+
+def argparse_case(command, argv):
+    """What the parser for one of argparse.json's specs makes of argv (its items text, or {"hex"} for other
+    bytes): {"values"}, {"help": True}, or for a usage error (exit 2) what
+    usage_error_key() keeps of it."""
+    from cli.harness import usage_error_key
+    spec = load("argparse")["specs"][command] if isinstance(command, str) else command
+    top, sp = argparse_parser(spec)
+    usage = sp.format_usage().rstrip("\n")
+    if usage != spec["usage"]:
+        return {"usage is": usage}
+    argv = [bytes.fromhex(a["hex"]).decode("utf-8", "surrogateescape") if isinstance(a, dict)
+            else a for a in argv]
+    out, err = io.StringIO(), io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            ns = top.parse_args([spec["command"]] + argv)
+    except SystemExit as e:
+        if e.code == 0:
+            return {"help": True}
+        return usage_error_key(err.getvalue().encode("utf-8", "backslashreplace").decode("utf-8"))
+    values = dict(vars(ns))
+    del values["command"], values["project"]
+    return {"values": {k: argparse_bytes(v) for k, v in values.items()}}
+
+
 JSON_SHAPES = {"pretty": {"indent": 2, "ensure_ascii": False}, "compact": {"ensure_ascii": False},
                "compact-ascii": {}, "tight-ascii": {"separators": (",", ":")}}
 
@@ -142,6 +221,7 @@ ADAPTERS = {
     "cycle": None,         # a file of its own shape: see test_cycle
     "find_codex_session": None,  # a tree of files per case: see test_find_codex_session
     "rex_text": rex_text,
+    "argparse": argparse_case,
 }
 
 
@@ -160,6 +240,16 @@ class PureFixturesTest(unittest.TestCase):
             for case in fixture["cases"]:
                 with self.subTest(fixture=name, case=case["name"]):
                     self.assertEqual(fn(*case["args"]), case["want"])
+
+    def test_argparse_as_3_9_reads_it(self):
+        """The cases only Python 3.9 reads this way: the native side follows it."""
+        cases = load("argparse")["cases_3_9"]
+        self.assertGreaterEqual(len(cases), 14)
+        if sys.version_info[:2] != (3, 9):
+            self.skipTest("these are Python 3.9's readings")
+        for case in cases:
+            with self.subTest(case=case["name"]):
+                self.assertEqual(argparse_case(*case["args"]), case["want"])
 
     def test_prompt_input(self):
         cases = load("prompt_input")["cases"]

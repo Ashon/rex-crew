@@ -19,6 +19,7 @@ you send the chunk for review. Don't copy it into a command file.
 |---|---|---|
 | `main.rs` | `--ported`/`--native`, front parse, dispatch through `cmd::TABLE` | dev |
 | `cli.rs` | the front parser (argparse 3.9's behaviour), `shown()` (`\udcXX`), usage errors | dev |
+| `args.rs` | a command's own options and words, as its argparse parser reads them (3.9's behaviour): `Spec` -> `Args`, the help, or a usage error. `argparse.json` pins it against real argparse | porter |
 | `out.rs` | all stdout/stderr writes; SIGPIPE only for stdout | dev |
 | `jsonfmt.rs` | `json.dumps` in the four shapes (design 4.5), `float_repr` | dev |
 | `paths.rs` | `os.path.join`, env reads, `config_home`, `state_home` | dev |
@@ -110,7 +111,7 @@ python3 tests/parity.py -k statusline --b-native statusline   # one scenario
 ```
 
 `cargo test` also replays the pure fixtures it has a port for (`json_dumps`, `now_iso`,
-`parse_iso`, `text_width`, `cut_to_width`, `posixpath`, `py_repr`, ...). A new pure function's fixture goes in `tests/fixtures/pure/NAME.json`, with an
+`parse_iso`, `text_width`, `cut_to_width`, `posixpath`, `py_repr`, `argparse`, ...). A new pure function's fixture goes in `tests/fixtures/pure/NAME.json`, with an
 adapter in `tests/test_fixtures.py` if it isn't a plain bin/rex-crew function.
 
 The Unicode tables come from Python's `unicodedata`, whose version follows the Python (3.9 has
@@ -142,7 +143,10 @@ The crew that builds rex-crew runs on rex-crew, so a slip here breaks the tools 
 ## Porting a command
 
 1. Read its Python and its tests. List what isn't pinned yet, and pin that first (rule 1).
-2. Add `cmd/NAME.rs` and its line in `cmd::TABLE`.
+2. Add `cmd/NAME.rs` and its line in `cmd::TABLE`. Its options are an `args::Spec` built from
+   its `add_argument` calls, with the usage lines and help copied from the Python's
+   (`rex-crew NAME -h`); add the spec to `argparse.json`'s generator cases if it has a shape
+   the fixture doesn't cover yet.
 3. Get `tests/run.py --native NAME` and `parity.py --b-native NAME` green. Every difference is
    either fixed or, rarely, a decided known difference written in design 4.5.
 4. Send the chunk for review. Adding NAME to `REX_CREW_PORTED` in `bin/rex-crew` is the last step,
