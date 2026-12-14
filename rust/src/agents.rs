@@ -11,6 +11,7 @@ use crate::fsx::read_json;
 use crate::paths::{basename, expanduser, join, join_all, normpath, var_set};
 use crate::project::{get_str, Project, SETTINGS};
 use crate::pyrepr::{is_space, str_repr, strip};
+use crate::selfstart::{cli_name, shlex_quote};
 
 const CODEX_STATUS_LINE: &str = "tui.status_line=[\"thread-title\",\"run-state\",\
                                  \"model-with-reasoning\",\"context-remaining\",\"git-branch\"]";
@@ -100,6 +101,14 @@ pub fn preset(project: &Project, agent: &str) -> Result<Map<String, Value>> {
 /// known_preset(project, agent): None for an agent nobody defined.
 pub fn known_preset(project: &Project, agent: &str) -> Option<Map<String, Value>> {
     preset(project, agent).ok()
+}
+
+/// project.cli(): how agents should call rex-crew for this project. The
+/// project is named by its path, not looked up from the pane: agents may
+/// run their tools outside the pane, or in a sandbox that can't read
+/// rex-crew's state.
+pub fn cli(project: &Project) -> String {
+    format!("{} -p {}", cli_name(), shlex_quote(project.selector()))
 }
 
 /// project.leader_cfg(): the leader as a member, named "leader".

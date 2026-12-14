@@ -50,25 +50,14 @@ pub fn py_str(value: Option<&Value>) -> String {
     }
 }
 
-/// short(text, width): on one line, cut to width characters with "…".
-pub fn short(text: Option<&Value>, width: usize) -> String {
-    let text = match text {
-        Some(Value::String(s)) => s.clone(),
-        // From a file: shown as Python shows it.
-        Some(other) if pyrepr::truthy(other) => pyrepr::repr(other),
+/// short(text, width) for a value from a file: a str on one line, cut to
+/// width characters with "…"; anything else as Python shows it.
+pub fn short(text: Option<&Value>, width: i64) -> String {
+    match text {
+        Some(Value::String(s)) => pyrepr::short(s, width),
+        Some(other) if pyrepr::truthy(other) => pyrepr::short(&pyrepr::repr(other), width),
         _ => String::new(),
-    };
-    let words: Vec<&str> = text
-        .split(pyrepr::is_space)
-        .filter(|w| !w.is_empty())
-        .collect();
-    let text = words.join(" ");
-    if text.chars().count() <= width {
-        return text;
     }
-    let mut cut: String = text.chars().take(width.saturating_sub(1)).collect();
-    cut.push('…');
-    cut
 }
 
 /// entries[-lines:], as Python slices: the last `lines`, all of them for 0,

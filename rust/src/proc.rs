@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
@@ -26,8 +26,17 @@ use std::time::{Duration, Instant};
 pub struct Output {
     /// The exit code; None when a signal ended it.
     pub code: Option<i32>,
+    /// The signal that ended it, if one did.
+    pub signal: Option<i32>,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
+}
+
+impl Output {
+    /// subprocess's returncode: the exit code, or minus the signal's number.
+    pub fn returncode(&self) -> i32 {
+        self.code.unwrap_or_else(|| -self.signal.unwrap_or(0))
+    }
 }
 
 #[derive(Debug)]
@@ -177,6 +186,7 @@ pub fn run(mut cmd: Command, input: Option<&[u8]>, timeout: Duration) -> Result<
     drop(feeder); // done or stuck on a full pipe nobody reads: not waited for
     Ok(Output {
         code: status.code(),
+        signal: status.signal(),
         stdout,
         stderr,
     })

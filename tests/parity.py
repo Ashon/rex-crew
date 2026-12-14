@@ -20,7 +20,8 @@ Compared per run:
 Mixed runs alternate the builds command by command (A writes, B reads, and
 the reverse), and must match the A-only run. The contention check has N
 processes of each build file mail at once: the mailbox must hold every
-message, once, on whole lines, with gapless numbers.
+message, once, on whole lines, with gapless numbers. Then N of each build
+read it at once: every message is taken once, and the marks count them all.
 
 A side is a build, optionally run by a given Python:
     BUILD                 run as a command (its shebang, or a native binary)
@@ -977,6 +978,8 @@ def contention(a, b, n, folder):
         want = sorted("%s %d" % (s.name, i) for i in range(n) for s in (a, b))
         if texts != want:
             problems.append("messages lost or doubled: %r" % texts)
+        if not problems:
+            problems += readers(case, (a, b), n, root)
     finally:
         case.doCleanups()
         shutil.rmtree(folder, True)
@@ -984,6 +987,35 @@ def contention(a, b, n, folder):
             os.environ.pop("REX_CREW_TEST_BIN", None)
         else:
             os.environ["REX_CREW_TEST_BIN"] = saved
+    return problems
+
+
+def readers(case, sides, n, root):
+    """n processes of each side take the leader's next message at once, from a
+    mailbox of 2n: each message is taken once, and the marks count them all
+    (the mailbox lock is one lock for both sides). Problems, as lines."""
+    problems, procs = [], []
+    for i in range(n):
+        for side in sides:
+            case.use(side)
+            procs.append(subprocess.Popen(case.argv(["mail", "next", "--json"]), cwd=root,
+                                          env=dict(case.env), stdout=subprocess.PIPE,
+                                          stderr=subprocess.PIPE))
+    taken = []
+    for p in procs:
+        out, err = p.communicate(timeout=120)
+        if p.returncode != 0:
+            problems.append("a `mail next` failed (%d): %s" % (p.returncode, err.decode()[:200]))
+            continue
+        taken.append((json.loads(out).get("message") or {}).get("seq"))
+    taken.sort(key=lambda seq: seq or 0)   # None: "no unread mail"
+    if taken != list(range(1, 2 * n + 1)):
+        problems.append("messages read twice or not at all: %r" % taken)
+    with open(os.path.join(case.state_home, "projects", "demo.mail.json")) as f:
+        marks = json.load(f)
+    read = {k: marks.get(k) for k in ("upto", "extra", "reads")}
+    if read != {"upto": 2 * n, "extra": [], "reads": 2 * n}:
+        problems.append("the marks after %d reads: %r" % (2 * n, read))
     return problems
 
 
@@ -1059,7 +1091,8 @@ def main(argv=None):
                 for p in problems:
                     print("  " + p)
             else:
-                print("ok   contention (%d of each side filing mail at once)" % args.contention)
+                print("ok   contention (%d of each side filing mail at once, then reading it)"
+                      % args.contention)
     finally:
         shutil.rmtree(os.path.dirname(folder), True)
     print("parity: %s" % ("%d differ" % failed if failed else "everything matched"))

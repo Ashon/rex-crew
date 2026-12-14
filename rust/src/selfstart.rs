@@ -61,6 +61,38 @@ pub fn stable_script() -> String {
     brew_bin(&update_self()).unwrap_or_else(own_stub)
 }
 
+/// shlex.quote(text).
+pub fn shlex_quote(text: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
+    if !text.is_empty() && text.chars().all(plain) {
+        return text.to_string();
+    }
+    format!("'{}'", text.replace('\'', "'\"'\"'"))
+}
+
+/// cli_name(): the rex-crew command as other agents' shells can run it. The
+/// bare name when the user's PATH finds this stub; a copy in a Claude Code
+/// plugin's bin/ doesn't count (it is on PATH for Claude's own tools only),
+/// so other agents get the full path instead.
+pub fn cli_name() -> String {
+    let me = own_stub();
+    let path = crate::paths::var("PATH").unwrap_or_default();
+    for dir in path.split(':') {
+        if dir.is_empty() || format!("{}/", dir).contains("/.claude/plugins/") {
+            continue;
+        }
+        let cand = join(dir, "rex-crew");
+        if is_file(&cand) && is_executable(&cand) {
+            if realpath(&cand) == me {
+                return "rex-crew".to_string();
+            }
+            break;
+        }
+    }
+    // stable_script(me): REX_CREW_TEST_SELF doesn't count here.
+    shlex_quote(&brew_bin(&me).unwrap_or(me))
+}
+
 /// macOS's /usr/bin/python3 runs the developer tools' Python: true when
 /// there is one. Without it, running /usr/bin/python3 opens an install
 /// dialog. The developer folder is found as `xcode-select -p` finds it

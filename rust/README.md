@@ -19,7 +19,7 @@ you send the chunk for review. Don't copy it into a command file.
 |---|---|---|
 | `main.rs` | `--ported`/`--native`, front parse, dispatch through `cmd::TABLE` | dev |
 | `cli.rs` | the front parser (argparse 3.9's behaviour), `shown()` (`\udcXX`), usage errors | dev |
-| `agents.rs` | `AGENT_PRESETS`, `preset`/`known_preset`, `leader_cfg`, `member_cwd`, `member_setting`, `agent_own_default` (the agents' own settings files), `settings_summary` | porter |
+| `agents.rs` | `AGENT_PRESETS`, `preset`/`known_preset`, `leader_cfg`, `member_cwd`, `member_setting`, `agent_own_default` (the agents' own settings files), `settings_summary`, `cli(project)` | porter |
 | `args.rs` | a command's own options and words, as its argparse parser reads them (3.9's behaviour): `Spec` -> `Args`, the help, or a usage error. `argparse.json` pins it against real argparse | porter |
 | `out.rs` | all stdout/stderr writes; SIGPIPE only for stdout | dev |
 | `jsonfmt.rs` | `json.dumps` in the four shapes (design 4.5), `float_repr` | dev |
@@ -34,8 +34,8 @@ you send the chunk for review. Don't copy it into a command file.
 | `project.rs` | home crews, the registry, `validate_config`, `Project` (reading), `find_crew_config`, the crews folder | dev |
 | `identity.rs` | `identify_block`, `env_identity`, `resolve_project`, `caller_identity`, `statusline_identity` | dev |
 | `mail.rs` | `last_mail_seq`, `mail_state`, `unread_mail_count`, `read_snapshot` (reading only; filing is phase 3) | dev |
-| `rex.rs` | `find_rex`; the calls (`Rex.run`/`api`/`block_call`) come with the first command that makes one | dev (porter adds the calls) |
-| `selfstart.rs` | starting rex-crew again through the stub (rule 14): `stable_script`, `self_python`, `self_command`, `self_env`, `outliving_env` | dev |
+| `rex.rs` | `find_rex`; `run_rex`, `check_pinned_server`, `Rex::new`/`run`, `block_target` (`Rex.api` and `block_call` come with the first command that makes one) | dev (`find_rex`), porter (the calls) |
+| `selfstart.rs` | starting rex-crew again through the stub (rule 14): `stable_script`, `self_python`, `self_command`, `self_env`, `outliving_env`; `cli_name` and `shlex_quote` (what `agents::cli(project)` prints for other agents to run) | dev |
 | `relay.rs` | the relay's files, `relay_running`, `ensure_relay` as the status line calls it (the relay itself stays in Python until its phase) | dev |
 | `cmd/mod.rs` | `TABLE`: every native command; `resolve(inv)` (the crew `-p` names, refusing a `-p` that isn't UTF-8) and `ended(result)` (a `CrewError` as "rex-crew: TEXT", exit 1) | shared: one line per command |
 | `cmd/NAME.rs` | one command: its options, output and exit | whoever ports it |

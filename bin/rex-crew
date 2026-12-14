@@ -555,9 +555,11 @@ def check_pinned_server(rex_bin):
         return
     code, out, err = run_rex(rex_bin, ["whoami", "--json"], 10)
     try:
-        have = (json.loads(out) or {}).get("instance_id") if code == 0 else None
+        answer = json.loads(out) if code == 0 else None
     except ValueError:
-        have = None
+        answer = None
+    # An answer that isn't an object names no server.
+    have = answer.get("instance_id") if isinstance(answer, dict) else None
     if have != want:
         raise CrewError("the rex CLI reaches server %s (REX_SERVER=%s), not the one that ran "
                         "this action (%s); refusing to act on it"
