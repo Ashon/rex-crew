@@ -11,6 +11,9 @@ N at a time, with one summary at the end. The same tests as
 The environment is passed on as it is (REX_CREW_TEST_BIN, REX_CREW_HOSTS, a
 decoy HOME). Every test makes its own temp folders, so classes never share
 files. Exit status: 0 when every class passed.
+
+One run at a time on this machine: a second run.py or parity.py waits for
+the first (tests/runlock.py; REX_CREW_TEST_LOCK=off runs without the lock).
 """
 
 import argparse
@@ -23,6 +26,14 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from runlock import machine_lock  # noqa: E402
+
+# Workers: one per CPU. Alone on an idle 8-core Mac, a full python3 run
+# (1217 tests) took 348 s at -j 2, 250 at 3, 220 at 4, 187 at 6 and 166 at 8:
+# more is faster. What overloads the machine is several runs at once, which
+# the lock below prevents.
+DEFAULT_JOBS = os.cpu_count() or 4
 
 
 def classes(filters):
@@ -75,7 +86,8 @@ def run_class(name, ids, python, whole):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("filters", nargs="*", help="only test ids containing one of these")
-    ap.add_argument("-j", type=int, default=os.cpu_count() or 4, help="workers (default: CPUs)")
+    ap.add_argument("-j", type=int, default=DEFAULT_JOBS,
+                    help="workers (default: %(default)s)")
     ap.add_argument("--python", default=sys.executable, help="the Python to run tests with")
     ap.add_argument("-v", action="store_true", help="print every class as it finishes")
     ap.add_argument("--native", metavar="COMMANDS",
@@ -88,6 +100,12 @@ def main(argv=None):
     if not groups:
         print("run: no test matches", file=sys.stderr)
         return 1
+    words = argv if argv is not None else sys.argv[1:]
+    with machine_lock("run.py %s(-j %d)" % ("".join(w + " " for w in words), args.j)):
+        return run_groups(groups, args)
+
+
+def run_groups(groups, args):
     t0 = time.monotonic()
     results = []
     with ThreadPoolExecutor(max_workers=args.j) as pool:

@@ -56,6 +56,7 @@ sys.path.insert(0, HERE)
 
 from cli import harness, native  # noqa: E402
 from cli.harness import CliCase  # noqa: E402
+from runlock import machine_lock  # noqa: E402
 
 FIXTURES = os.path.join(HERE, "fixtures")
 
@@ -1146,6 +1147,11 @@ def main(argv=None):
     if not chosen:
         print("parity: no scenario matches %s" % " ".join(args.k), file=sys.stderr)
         return 1
+    with machine_lock("parity.py " + " ".join(argv if argv is not None else sys.argv[1:])):
+        return run_parity(args, chosen)
+
+
+def run_parity(args, chosen):
     folder = os.path.join(os.path.realpath(tempfile.mkdtemp(prefix="rex-crew-parity-")), "t")
     a = Side(args.a, "A")
     if args.b_native:
