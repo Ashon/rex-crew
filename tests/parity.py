@@ -964,6 +964,55 @@ def up_from_a_shell(t):
 
 
 @scenario
+def up_layouts_and_a_second_tab(t):
+    """up: the layout Rex is asked for (two columns, members added later, a
+    leader ratio as text), a preset's pane environment, panes started and
+    labelled again, the crew status line next to the user's own, --json, a
+    second tab refused and then taken with --force (one pane won't move),
+    and --lead."""
+    root = t.init_crew(crew=("dev:claude", "rev:shell", "qa:shell", "ops:shell", "doc:mine"))
+
+    def change(cfg):
+        cfg["agents"] = {"mine": {"start": [], "env": {"MINE": "{name}/{project}", "NONE": "",
+                                                       "REX_CREW_NAME": "over"}}}
+        cfg["layout"] = {"leader_ratio": " 0.3 "}
+    t.edit_crew("demo", change)
+    settings = os.path.join(root, ".claude", "settings.local.json")
+    t.write_json(settings, {"statusLine": {"type": "command", "command": "my-line"}})
+    rex = t.fake_rex()
+    main = rex.session("main")
+    rex.block(rex.window(main, "work"), "term", block_id="block:me")
+    here = {"REX_BLOCK": "block:me"}
+    t.run_cli("up", cwd=root, env=here)
+    t.run_cli("add", "x1", "--agent", "shell", cwd=root)
+    t.run_cli("add", "x2", "--agent", "shell", cwd=root)
+    t.run_cli("up", "--json", cwd=root, env=here)
+    st = t.state("demo")
+    rex = t.fake_rex()
+    rex.blocks[st["crew"]["dev"]["block_id"]]["process"] = {
+        "foreground": {"argv0": "-zsh", "name": "zsh"}}
+    rex.blocks[st["crew"]["qa"]["block_id"]]["label"] = "renamed"
+    rex.save()
+    with open(settings, "w") as f:
+        f.write("{nope")
+    t.run_cli("up", cwd=root, env=here)
+    os.remove(settings)
+    t.run_cli("up", cwd=root, env=here)
+    rex = t.fake_rex()
+    rex.blocks[st["crew"]["rev"]["block_id"]]["fails"] = ["close"]
+    rex.block(rex.window(main, "other"), "shell", block_id="block:other")
+    rex.save()
+    other = {"REX_BLOCK": "block:other"}
+    t.run_cli("up", cwd=root, env=other)
+    t.run_cli("up", cwd=root, env={"REX_BLOCK": st["crew"]["qa"]["block_id"]})
+    t.run_cli("up", "--force", "--json", cwd=root, env=other)
+    t.edit_crew("demo", lambda c: c.update(leader={"agent": "here"}, agents={
+        "here": {"start": ["sh", "-c", "echo leading", "{name}"]}}))
+    t.run_cli("up", "--lead", cwd=root, env=other)
+    t.run_cli("status", "--json", cwd=root)
+
+
+@scenario
 def peek_and_restart(t):
     root = t.init_crew()
     b = t.crew_tab()

@@ -23,6 +23,7 @@ mod identity;
 mod ids;
 #[allow(dead_code)]
 mod jsonfmt;
+mod layout;
 mod mail;
 mod mailbox;
 mod msglog;
@@ -42,7 +43,7 @@ mod selfstart;
 mod sessions;
 mod snapshot;
 mod start;
-#[allow(dead_code)] // open_tab: for up/open (phase 5)
+#[allow(dead_code)] // open_tab: for cycle (phase 5)
 mod tabs;
 #[allow(dead_code)]
 mod timefmt;

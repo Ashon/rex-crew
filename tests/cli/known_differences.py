@@ -113,6 +113,18 @@ PYTHON_KNOWN_DIFFERENCES = {
         "a preset argument with more than a name in braces ({name!r}, {name:>8}, "
         "{name[0]}, {name.x}) is left as written; Python formats the first three as "
         "str.format does and gives an AttributeError on the last"),
+    "up-layout-shape": (
+        "up",
+        "a \"layout\" in crew.json that is true but no object gives the default leader "
+        "ratio; Python's leader_ratio gives an AttributeError"),
+    "up-preset-env-not-text": (
+        "up",
+        "a preset's \"env\" value that isn't a string is left out of the pane's "
+        "environment; Python's fill gives an AttributeError"),
+    "up-statusline-shape": (
+        "up",
+        "a \"statusLine\" in .claude/settings.local.json that is true but no object is "
+        "the user's own and kept; Python gives an AttributeError"),
 }
 
 

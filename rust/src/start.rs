@@ -10,6 +10,7 @@ use crate::agents::{
     agent_of, cli, effective_setting, effort_levels, member_cwd, member_setting, name_of, preset,
     raw_setting_args, str_list, uses_placeholder, Source,
 };
+use crate::claudeline::CLAUDE_STATUSLINE_MARK;
 use crate::cmd::log::{py_str, read_log};
 use crate::crew_err;
 use crate::error::Result;
@@ -32,8 +33,7 @@ const LEADER_PROMPT: &str = "You lead the rex-crew project '{project}'. You orch
 piece of work goes to a crew member, and you don't do it yourself. \
 Run `{cli} brief leader` now and follow it.";
 
-/// What the status line command ends with, and how often Claude Code runs it.
-const CLAUDE_STATUSLINE_MARK: &str = "statusline --claude";
+/// How often Claude Code runs the status line command.
 const STATUSLINE_REFRESH: u64 = 5;
 
 /// The names a preset's arguments can hold in braces, and what goes there.
@@ -145,15 +145,7 @@ fn setting_args(project: &Project, member: &Value, preset: &Map<String, Value>) 
 /// reads; the leader keeps them.
 fn claude_settings(member: &Value) -> String {
     let mut settings = Map::new();
-    settings.insert(
-        "statusLine".to_string(),
-        json!({
-            "type": "command",
-            "command": format!("{} {}", cli_name(), CLAUDE_STATUSLINE_MARK),
-            "padding": 0,
-            "refreshInterval": STATUSLINE_REFRESH,
-        }),
-    );
+    settings.insert("statusLine".to_string(), claude_statusline_setting());
     if name_of(member) != "leader" {
         settings.insert("promptSuggestionEnabled".to_string(), json!(false));
     }
@@ -196,6 +188,17 @@ pub fn member_preset(project: &Project, member: &Value) -> Result<Map<String, Va
             project.config_path
         )),
     }
+}
+
+/// claude_statusline_setting(): the "statusLine" setting that runs the
+/// crew status line.
+pub fn claude_statusline_setting() -> Value {
+    json!({
+        "type": "command",
+        "command": format!("{} {}", cli_name(), CLAUDE_STATUSLINE_MARK),
+        "padding": 0,
+        "refreshInterval": STATUSLINE_REFRESH,
+    })
 }
 
 /// session_values(project, member, session).
@@ -338,7 +341,7 @@ fn slot_field(project: &Project, name: &str, key: &str) -> Value {
 /// agent_argv(project, member, slot, fresh): the start or resume command
 /// for a member; records what it chose in the member's slot. None for a
 /// plain shell pane.
-fn agent_argv(
+pub fn agent_argv(
     project: &mut Project,
     member: &Value,
     mut fresh: bool,

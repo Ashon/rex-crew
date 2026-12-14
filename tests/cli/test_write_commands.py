@@ -75,7 +75,9 @@ class UpTest(FakeTabCase):
                                                     "config": self.home_crew_path("demo")}})
         self.assertEqual(self.detached(), [{"argv": ["-p", os.path.dirname(
             self.home_crew_path("demo")), "relay"], "cwd": root}])
-        if self.mode == "python":  # the interpreter it runs under, passed on
+        if self.mode == "python" and not self.runs_natively("up"):
+            # The interpreter it runs under, passed on (the native build
+            # picks one as design 6.1 says).
             self.assertEqual(self.detached_pythons(), [self.interpreter or sys.executable])
 
     def test_up_again_changes_nothing_in_rex(self):

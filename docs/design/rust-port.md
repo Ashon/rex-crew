@@ -818,6 +818,17 @@ harm to live crews today, or what the switch itself needs, is still fixed in Pyt
   `"session_prefix"` that isn't text (the Python crashes); and a member's `"effort"` or
   `"model"` that isn't text (the Python uses it as the member's own setting; natively the
   crew default applies).
+- **Phase 5, `up`** (`tests/cli/test_up.py` pins the layout Rex is asked for, each pane's
+  environment, leading from a second tab, panes started and labelled again, the crew status
+  line in `.claude/settings.local.json`, `--json` and `--lead`; `rust/src/layout.rs` holds
+  what `open` will share). Where the native build decides, each a known difference: a
+  `"layout"` in crew.json that is true but no object (default leader ratio), a preset `"env"`
+  value that isn't a string (left out of the pane's environment), and a `"statusLine"` that is
+  true but no object (the user's own, kept); the Python gives an AttributeError over each.
+  Not met by a test: Rex answering a new tab without panes is a one-line error natively (an
+  IndexError in the Python), and a project folder that is gone when `--lead` starts the
+  leader is "rex-crew: PATH: STRERROR" (a traceback in the Python). The relay `up` starts
+  runs under the Python design 6.1 picks, where the Python passes on its own interpreter.
 - **Other programs' output that isn't UTF-8** gives a traceback (UnicodeDecodeError from
   `subprocess.run(text=True)`, which also decodes with the locale's encoding). rex's own output
   is fixed (4.3). Left for the chunk that pins each command, to fix the same way (UTF-8,

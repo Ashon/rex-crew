@@ -328,6 +328,12 @@ impl Rex {
         Ok(found)
     }
 
+    /// rex._sessions = None: a session was made, so the list is asked for
+    /// again.
+    pub fn forget_sessions(&self) {
+        *self.sessions.borrow_mut() = None;
+    }
+
     /// rex.blocks_index(): every placed block by its id.
     pub fn blocks_index(&self) -> Result<HashMap<String, Placed>> {
         let mut index = HashMap::new();
@@ -581,6 +587,12 @@ impl<'a> World<'a> {
             blocks: rex.blocks_index()?,
             procs: RefCell::new(HashMap::new()),
         })
+    }
+
+    /// world.forget(block): its foreground program is asked for again
+    /// (an agent was just started in it).
+    pub fn forget(&self, block: &str) {
+        self.procs.borrow_mut().remove(block);
     }
 
     /// world.alive(block): the pane is there.
