@@ -13,6 +13,7 @@ use crate::project::Project;
 pub mod add;
 pub mod brief;
 pub mod config;
+pub mod cycle;
 pub mod down;
 pub mod init;
 pub mod install_rex;
@@ -65,6 +66,7 @@ pub const TABLE: &[(&str, Run)] = &[
     ("up", up::run),
     ("open", open::run),
     ("projects", projects::run),
+    ("cycle", cycle::run),
 ];
 
 /// The command's entry point, if this binary runs it.

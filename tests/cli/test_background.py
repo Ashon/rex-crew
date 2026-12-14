@@ -68,6 +68,7 @@ class StatuslineRefreshTest(CliCase):
         self.assertEqual(self.rex_calls(), [])
 
 
+@both_paths
 class CycleTest(CliCase):
 
     def test_cycle_switches_the_app_and_refreshes_in_the_background(self):
@@ -110,6 +111,7 @@ FAR = {"name": "far", "root": "/w/far", "crew": ["a"], "config": True,
        "tab": {"session_id": "rs", "window_id": "rw", "blocks": ["rb"]}}
 
 
+@both_paths
 class CycleCacheTest(CliCase):
     """How `cycle` uses the other hosts' cached tab list: as is while it's
     fresh (15 s), with a background refresh while it's old (600 s), and with

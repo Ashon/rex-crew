@@ -847,6 +847,16 @@ harm to live crews today, or what the switch itself needs, is still fixed in Pyt
   test, where the native build decides: a `--host` that isn't UTF-8 is a one-line error, and
   this machine's projects with an "updated_at" that is a number or another non-text value sort
   as never updated (the Python gives a traceback comparing it with text).
+- **`cycle`** (`tests/cli/test_cycle.py` pins the tab order, the move from a pane or a session,
+  showing the target here and on another host, and `--app`'s skipped hosts, notices, the only
+  tab staying and the slow hosts it remembers; `CycleTest` and `CycleCacheTest` in
+  `test_background.py`, now on both paths, the cache and its refresh; the pure fixture
+  `cycle.json` is replayed by `cargo test`). Not met by a test, where the native build decides:
+  in the cache or a host's rows, a tab that isn't an object counts as none, a row that isn't
+  an object, a host that isn't text and rows under it that aren't a list are left out, and a
+  tab without "session_id" or "window_id" gives null there; in cycle-slow-hosts.json, an entry
+  that isn't an object or an "at" that isn't a number counts as never slow, and a "why" that
+  isn't text is shown as Python's str() would (the Python gives a traceback over each).
 - **Other programs' output that isn't UTF-8** gives a traceback (UnicodeDecodeError from
   `subprocess.run(text=True)`, which also decodes with the locale's encoding). rex's own output
   is fixed (4.3). Left for the chunk that pins each command, to fix the same way (UTF-8,

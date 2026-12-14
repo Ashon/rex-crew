@@ -179,7 +179,6 @@ pub fn local_app(
 /// or couldn't list its apps) rather than a quick refusal.
 pub struct NotShown {
     pub why: String,
-    #[allow(dead_code)] // the cycle keys (chunk E) read it
     pub slow: bool,
 }
 

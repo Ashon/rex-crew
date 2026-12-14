@@ -140,6 +140,13 @@ pub fn local_project_rows(tabs: bool) -> Result<Vec<Row>> {
     Ok(rows)
 }
 
+/// A host that was left out, and why ({"host", "reason"} in the cycle
+/// keys' cache).
+pub struct Skipped {
+    pub host: String,
+    pub reason: String,
+}
+
 /// What a host answered: its host id and rows, or why it was skipped.
 type HostAnswer = std::result::Result<(Option<Value>, Vec<Row>), String>;
 
@@ -148,14 +155,13 @@ type HostAnswer = std::result::Result<(Option<Value>, Vec<Row>), String>;
 /// label_row(). Each host is asked in parallel; one that is down, slow
 /// (past timeout) or without rex-crew is skipped, and so is one that turns
 /// out to be this machine.
-/// Returns the rows, and for each host left out the reason.
 pub fn all_host_rows(
     rex_bin: &str,
     hosts: Option<Vec<String>>,
     timeout: f64,
     include_local: bool,
     tabs: bool,
-) -> Result<(Vec<Row>, Vec<String>)> {
+) -> Result<(Vec<Row>, Vec<Skipped>)> {
     let mut rows: Vec<Row> = if include_local {
         local_project_rows(tabs)?
             .into_iter()
@@ -217,7 +223,10 @@ pub fn all_host_rows(
         let (host_id, mut remote) = match answer {
             Ok(found) => found,
             Err(reason) => {
-                skipped.push(reason);
+                skipped.push(Skipped {
+                    host: h.clone(),
+                    reason,
+                });
                 continue;
             }
         };
@@ -225,7 +234,10 @@ pub fn all_host_rows(
             if truthy(id) && truthy(me) && py_eq(id, me) {
                 // This machine, under another name or because Rex fell back
                 // to the local server when the host's address didn't answer.
-                skipped.push(format!("{}: answered as this machine", h));
+                skipped.push(Skipped {
+                    host: h.clone(),
+                    reason: format!("{}: answered as this machine", h),
+                });
                 continue;
             }
         }
@@ -266,7 +278,7 @@ fn cmd_projects(
         let (rows, skipped) = all_host_rows(&rex_bin, Some(hosts), timeout, include_local, tabs)?;
         let mut err = String::new();
         for s in &skipped {
-            err += &format!("rex-crew: skipped {}\n", s);
+            err += &format!("rex-crew: skipped {}\n", s.reason);
         }
         out::eprint(&err);
         if as_json {

@@ -1013,6 +1013,51 @@ def up_layouts_and_a_second_tab(t):
 
 
 @scenario
+def cycle_round_the_tabs(t):
+    """cycle: the order of the open tabs here and (from the cache) on other
+    hosts, the move from a pane or a session, showing the target, and --app's
+    skipped hosts, notices and the slow hosts it remembers."""
+    t.virtual_clock(wall=1767323045.0)
+    root = t.init_crew("demo", crew=("dev:shell",))
+    t.init_crew("alpha", crew=())
+    demo, alpha = t.crew_tab("demo"), t.crew_tab("alpha")
+
+    def far(name, host, session, window):
+        short = host.split(".")[0]
+        return {"name": name, "host": host, "host_name": short,
+                "label": "%s \u00b7 %s" % (name, short),
+                "tab": {"session_id": session, "window_id": window, "blocks": ["blk-" + name]}}
+    t.write_json(os.path.join(t.state_home, "cycle-hosts.json"), {
+        "at": 1767323045.0 - 20, "hosts": ["pro.ts.net", "air.ts.net"], "skipped": [],
+        "rows": {"pro.ts.net": [far("q", "pro.ts.net", "rs", "rq"), far("p", "pro.ts.net", "rs", "rp")],
+                 "air.ts.net": [far("z", "air.ts.net", "as", "az"), {"name": "shut", "tab": None}]}})
+    app = {"client_id": "client:app-1", "info": {"kind": "app", "label": "Mac"}}
+    rex = t.fake_rex()
+    rex.answers["client ls"] = {"clients": [app]}
+    rex.remotes["pro.ts.net"] = {"answers": {"client ls": {"clients": [
+        dict(app, client_id="client:there-9")]}}}
+    rex.remotes["air.ts.net"] = {"answers": {"client ls": {"clients": []}}}
+    rex.save()
+    for args, block in ((["next"], demo["leader"]), (["prev"], alpha["leader"]),
+                        (["next", "--json"], "blk-p"), (["prev", "--no-focus", "--json"], None),
+                        (["next", "--session", "as", "--no-focus"], None),
+                        (["next", "--no-hosts", "--json"], demo["leader"]),
+                        (["next", "--client", "client:x"], alpha["leader"]),
+                        (["next", "--app", "--no-focus", "--json"], "blk-q"),
+                        (["next", "--app", "--no-focus"], "blk-q"),
+                        (["prev", "--app", "--no-focus", "--json"], alpha["leader"]),
+                        ([], None), (["sideways"], None)):
+        t.run_cli("cycle", *args, cwd=root, env={"REX_BLOCK": block})
+    rex = t.fake_rex()
+    rex.remotes["pro.ts.net"]["answers"]["client ls"] = {"code": 1, "err": "error: no route"}
+    rex.save()
+    t.run_cli("cycle", "next", "--app", "--no-focus", "--json", cwd=root,
+              env={"REX_BLOCK": demo["leader"]})
+    t.run_cli("cycle", "next", "--app", "--no-focus", "--json", cwd=root,
+              env={"REX_BLOCK": demo["leader"]})
+
+
+@scenario
 def open_here_and_on_another_host(t):
     """open: a tab from nothing (Rex's first session, or a new one), repaired,
     shown by an app; and --host: opened there and switched to, the reasons it
