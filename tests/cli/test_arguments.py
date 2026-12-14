@@ -11,7 +11,7 @@ everywhere, so the text is one text for the Python and the native build."""
 
 import unittest
 
-from cli.harness import CliCase, both_paths, usage_error_key
+from cli.harness import SLOW, CliCase, both_paths, usage_error_key
 
 
 @both_paths
@@ -70,10 +70,13 @@ class HelpWidthTest(CliCase):
     """Usage and help read the same in a pane of any width."""
 
     WIDTHS = (None, "20", "40", "80", "100", "250", "0", "x")
+    # One formatter makes every parser's text: a plain run sweeps the widths
+    # for the first case of each test, the rest at the pane's default width
+    # (every case at every width with --slow).
 
-    def texts(self, *args, **kw):
+    def texts(self, *args, sweep=True, **kw):
         seen = {}
-        for width in self.WIDTHS:
+        for width in self.WIDTHS if sweep or SLOW else (None,):
             env = {} if width is None else {"COLUMNS": width}
             r = self.run_cli(*args, env=env, **kw)
             seen.setdefault((r.code, r.out, r.err), []).append(width)
@@ -81,10 +84,10 @@ class HelpWidthTest(CliCase):
 
     def test_help(self):
         root = self.init_crew()
-        for args in (["-h"], ["mail", "-h"], ["log", "--help"], ["add", "-h"], ["statusline", "-h"],
-                     ["send", "-h"]):
+        for i, args in enumerate((["-h"], ["mail", "-h"], ["log", "--help"], ["add", "-h"],
+                                  ["statusline", "-h"], ["send", "-h"])):
             with self.subTest(args=args):
-                seen = self.texts(*args, cwd=root)
+                seen = self.texts(*args, cwd=root, sweep=i < 2)
                 self.assertEqual(len(seen), 1, sorted(seen.values(), key=str))
                 (code, out, err), = seen
                 self.assertEqual((code, err), (0, ""))
@@ -92,9 +95,10 @@ class HelpWidthTest(CliCase):
 
     def test_usage_on_an_error(self):
         root = self.init_crew()
-        for args in (["statusline", "--base", "off"], ["add"], ["mail", "--nope"], ["nope"]):
+        for i, args in enumerate((["statusline", "--base", "off"], ["add"], ["mail", "--nope"],
+                                  ["nope"])):
             with self.subTest(args=args):
-                seen = self.texts(*args, cwd=root)
+                seen = self.texts(*args, cwd=root, sweep=i < 2)
                 self.assertEqual(len(seen), 1, sorted(seen.values(), key=str))
                 (code, out, err), = seen
                 self.assertEqual((code, out), (2, ""))

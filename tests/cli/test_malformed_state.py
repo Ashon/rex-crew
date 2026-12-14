@@ -6,7 +6,7 @@ rule: a crash is a bug, fixed in Python, matched by the native side)."""
 import json
 import os
 
-from cli.harness import CliCase, both_paths
+from cli.harness import SLOW, CliCase, both_paths
 
 
 @both_paths
@@ -64,9 +64,10 @@ class MalformedStateTest(CliCase):
                 # Its panes are no longer known: the state was how they were.
                 self.assertEqual(self.clean("statusline", env=env).out, "")
                 self.assertEqual(self.clean("whoami", env=env).out, "not a rex-crew pane\n")
-                self.assertEqual(self.clean("-p", "demo", "statusline", "dev").code, 0)
                 self.assertEqual(self.clean("overview").code, 0)
-                self.assertEqual(self.clean("projects").code, 0)
+                if SLOW:
+                    self.assertEqual(self.clean("-p", "demo", "statusline", "dev").code, 0)
+                    self.assertEqual(self.clean("projects").code, 0)
 
     def test_mail_state_of_another_shape(self):
         for i in range(3):
@@ -101,17 +102,21 @@ class MalformedStateTest(CliCase):
         return path
 
     def messaging_works(self):
+        """One command of each family reads the file: messaging, status,
+        brief, the status line (every command of each with --slow)."""
         env = {"REX_BLOCK": self.blocks["dev"]}
         r = self.clean("send", "--from", "leader", "dev", "hi")
         self.assertEqual(r.code, 0, r)
+        self.assertEqual(self.clean("status").code, 0)
+        self.assertEqual(self.clean("brief", "dev").code, 0)
+        self.assertEqual(self.clean("statusline", "--claude", env=env, stdin="{}").code, 0)
+        if not SLOW:
+            return
         self.assertEqual(self.clean("report", "--from", "dev", "done").code, 0)
         self.assertEqual(self.clean("send", "--from", "dev", "rev", "ping").code, 0)
         self.assertEqual(self.clean("mail").code, 0)
-        self.assertEqual(self.clean("status").code, 0)
-        self.assertEqual(self.clean("brief", "dev").code, 0)
         self.assertEqual(self.clean("-p", "demo", "statusline", "dev").code, 0)
         self.assertEqual(self.clean("statusline", env=env).code, 0)
-        self.assertEqual(self.clean("statusline", "--claude", env=env, stdin="{}").code, 0)
 
     def test_a_role_that_isnt_a_string_reads_as_text(self):
         for role, shown in ((["line one", "line two"], "line one line two"), (5, None),

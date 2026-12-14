@@ -114,7 +114,12 @@ def main(argv=None):
     ap.add_argument("--native", metavar="COMMANDS",
                     help="run these commands (space-separated) on the native build: sets "
                     "REX_CREW_TEST_NATIVE (see cli/native.py)")
+    ap.add_argument("--slow", action="store_true",
+                    help="also the exhaustive sweeps (REX_CREW_TEST_SLOW=1): every command "
+                    "per malformed file, every width per help text; the daily run on main")
     args = ap.parse_args(argv)
+    if args.slow:
+        os.environ["REX_CREW_TEST_SLOW"] = "1"  # the workers inherit it
     if args.native:
         os.environ["REX_CREW_TEST_NATIVE"] = args.native  # the workers inherit it
     groups = classes(args.filters)

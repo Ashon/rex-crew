@@ -38,7 +38,9 @@ def pairs(argv):
     return [argv[i:i + 2] for i in range(len(argv) - 1)]
 
 
-@both_paths
+# Both ways on every run: what only the stub's start path computes (the hints'
+# cli_name(), the detached argv) is checked here against the python3 path.
+@both_paths(always=True)
 class UpTest(FakeTabCase):
 
     def test_up_from_a_shell_pane(self):
