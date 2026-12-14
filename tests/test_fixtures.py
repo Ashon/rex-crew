@@ -94,6 +94,11 @@ def user_setup_options_case(text):
     return {"found": rc.user_setup_options(text, warn=warned.append), "warned": warned}
 
 
+def rex_text(hex_bytes):
+    """rex_text() of the bytes the hex stands for."""
+    return rc.rex_text(bytes.fromhex(hex_bytes))
+
+
 JSON_SHAPES = {"pretty": {"indent": 2, "ensure_ascii": False}, "compact": {"ensure_ascii": False},
                "compact-ascii": {}, "tight-ascii": {"separators": (",", ":")}}
 
@@ -136,6 +141,7 @@ ADAPTERS = {
     "background_on_screen": None,  # the same: see test_background_on_screen
     "cycle": None,         # a file of its own shape: see test_cycle
     "find_codex_session": None,  # a tree of files per case: see test_find_codex_session
+    "rex_text": rex_text,
 }
 
 

@@ -529,6 +529,13 @@ def block_target(block):
     return ["-s", block, "-b", block]
 
 
+def rex_text(data):
+    """What rex printed, as text: UTF-8 whatever the locale says, U+FFFD for
+    bytes that aren't (a pane's screen may hold any), and \\r\\n or a lone \\r
+    as \\n, as subprocess's text mode reads them."""
+    return data.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+
+
 def check_pinned_server(rex_bin):
     """When an action runs rex-crew, rex_crew.lua names the server that ran it
     (REX_CREW_SERVER_INSTANCE) and points REX_SERVER at it. Make sure the rex
@@ -560,12 +567,13 @@ class Rex:
 
     def run(self, args, input_text=None, check=True):
         try:
-            p = subprocess.run([self.bin] + list(args), input=input_text,
-                               capture_output=True, text=True, timeout=30)
+            p = subprocess.run([self.bin] + list(args), capture_output=True, timeout=30,
+                               input=None if input_text is None else input_text.encode("utf-8"))
         except subprocess.TimeoutExpired:
             raise CrewError("rex %s timed out" % " ".join(args[:3]))
         except OSError as e:  # REX_BIN names a file that's gone, or can't run
             raise CrewError("can't run rex at %s: %s" % (self.bin, e.strerror or e))
+        p.stdout, p.stderr = rex_text(p.stdout), rex_text(p.stderr)
         if check and p.returncode != 0:
             msg = (p.stderr or p.stdout).strip() or "exit status %d" % p.returncode
             raise CrewError("rex %s: %s" % (" ".join(args[:3]), msg))
@@ -6450,14 +6458,15 @@ def label_row(row, host=None):
 def run_rex(rex_bin, argv, timeout, env=None):
     """Run rex; return (returncode, stdout, error text). Never raises."""
     try:
-        p = subprocess.run([rex_bin] + list(argv), capture_output=True, text=True,
-                           timeout=timeout, env=env)
+        p = subprocess.run([rex_bin] + list(argv), capture_output=True, timeout=timeout,
+                           env=env)
     except subprocess.TimeoutExpired:
         return None, "", "no answer within %ds" % max(1, round(timeout))
     except OSError as e:
         return None, "", str(e)
-    err = (p.stderr or "").strip() or (p.stdout or "").strip() or "exit status %d" % p.returncode
-    return p.returncode, p.stdout, (err if p.returncode != 0 else "")
+    out, err = rex_text(p.stdout), rex_text(p.stderr)
+    err = err.strip() or out.strip() or "exit status %d" % p.returncode
+    return p.returncode, out, (err if p.returncode != 0 else "")
 
 
 def first_line(text):

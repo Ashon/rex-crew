@@ -377,6 +377,12 @@ the same way (`REX_BIN`, `find_rex`), and so is the pinned-server check. std's `
 timeout, so `proc.rs` spawns the child, polls `try_wait` and kills it at the deadline. Host
 fan-out uses one thread per host plus a deadline, the same as now.
 
+What rex prints is text through one function on each side, `rex_text()` and `proc::text`: UTF-8
+whatever the locale says, U+FFFD for each part that isn't UTF-8 (a pane's screen, a label or
+another host's answer may hold any bytes; this was a traceback), and `\r\n` or a lone `\r` as
+`\n`, as Python's text mode read them. `tests/fixtures/pure/rex_text.json` pins it byte by
+byte, and `tests/cli/test_rex_text.py` that the commands use it.
+
 ### 4.4 Locking and writes during side-by-side running
 
 - **Locks:**
@@ -650,6 +656,16 @@ by the chunk that pins that command before it is ported:
   `….json.tmp` in the outbox. The fix: either refuse it in one line ("the message isn't valid
   UTF-8") or decode with errors="replace". Remove the tmp file on any failed write. The native
   side then matches.
+- **Other programs' output that isn't UTF-8** gives a traceback (UnicodeDecodeError from
+  `subprocess.run(text=True)`, which also decodes with the locale's encoding). rex's own output
+  is fixed (4.3). Left for the chunk that pins each command, to fix the same way (UTF-8,
+  U+FFFD):
+  - phase 1, `statusline --claude`: the user's own status line command;
+  - phase 2, `move`: `git check-ignore` and `git rev-parse --git-path` (a path may hold any
+    bytes);
+  - phases 3 and 5, every command that reads a pane's process: `ps -o command=`;
+  - phase 6, `update` / `install-rex`: `git`, `brew`, `claude plugin list --json` and the
+    plugin commands, and the relay's `version` check of a new build.
 
 The total is roughly **65–85 crew-days**. Phases 0a–1 (≈ 20–30 days) remove the status line
 cost.

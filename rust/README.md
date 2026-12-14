@@ -92,6 +92,9 @@ Two people never write the same module at the same time.
     or opened. send, report, mail, status, statusline and the relay keep working. Writing crew.json
     puts back what the user wrote. New fields follow the same rule. Reserve load-time refusals for
     what every command needs: the crew's own name and shape.
+16. **What rex prints is read through `proc::text`** (the Python's `rex_text()`): UTF-8 whatever
+    the locale, U+FFFD for bytes that aren't, `\r\n` and a lone `\r` as `\n`. `proc::run` gives
+    bytes; never `String::from_utf8(...)` on them yourself.
 
 ## Build, test, compare
 

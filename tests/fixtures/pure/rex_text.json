@@ -1,0 +1,307 @@
+{
+ "function": "rex_text",
+ "about": "rex_text(bytes): what rex printed, as text. Each case's argument is the bytes in hex. UTF-8 whatever the locale; each maximal part of a sequence that isn't UTF-8 becomes one U+FFFD (Python's errors=\"replace\", Rust's from_utf8_lossy); then \\r\\n and a lone \\r become \\n, as subprocess's text mode reads them. Native: proc::text.",
+ "cases": [
+  {
+   "name": "empty",
+   "args": [
+    ""
+   ],
+   "want": ""
+  },
+  {
+   "name": "ascii",
+   "args": [
+    "68690a"
+   ],
+   "want": "hi\n"
+  },
+  {
+   "name": "two, three and four bytes",
+   "args": [
+    "c3a920e29c9320ed959c20f09f98800a"
+   ],
+   "want": "\u00e9 \u2713 \ud55c \ud83d\ude00\n"
+  },
+  {
+   "name": "U+FFFD itself stays",
+   "args": [
+    "efbfbd"
+   ],
+   "want": "\ufffd"
+  },
+  {
+   "name": "a byte order mark stays",
+   "args": [
+    "efbbbf7b7d"
+   ],
+   "want": "\ufeff{}"
+  },
+  {
+   "name": "NUL and other controls stay",
+   "args": [
+    "00011b5b6d7f090b0c"
+   ],
+   "want": "\u0000\u0001\u001b[m\u007f\t\u000b\f"
+  },
+  {
+   "name": "the last code point",
+   "args": [
+    "f48fbfbf"
+   ],
+   "want": "\udbff\udfff"
+  },
+  {
+   "name": "U+D7FF and U+E000, around the surrogates",
+   "args": [
+    "ed9fbfee8080"
+   ],
+   "want": "\ud7ff\ue000"
+  },
+  {
+   "name": "a lone continuation byte",
+   "args": [
+    "618062"
+   ],
+   "want": "a\ufffdb"
+  },
+  {
+   "name": "three continuation bytes: one mark each",
+   "args": [
+    "80bf80"
+   ],
+   "want": "\ufffd\ufffd\ufffd"
+  },
+  {
+   "name": "a lead byte at the end",
+   "args": [
+    "61c3"
+   ],
+   "want": "a\ufffd"
+  },
+  {
+   "name": "two of three at the end: one mark",
+   "args": [
+    "61e282"
+   ],
+   "want": "a\ufffd"
+  },
+  {
+   "name": "three of four at the end: one mark",
+   "args": [
+    "61f09f98"
+   ],
+   "want": "a\ufffd"
+  },
+  {
+   "name": "two of four at the end: one mark",
+   "args": [
+    "f09f"
+   ],
+   "want": "\ufffd"
+  },
+  {
+   "name": "a lead byte, then ASCII",
+   "args": [
+    "c341"
+   ],
+   "want": "\ufffdA"
+  },
+  {
+   "name": "two of three, then ASCII: one mark",
+   "args": [
+    "e28241"
+   ],
+   "want": "\ufffdA"
+  },
+  {
+   "name": "three of four, then ASCII: one mark",
+   "args": [
+    "f09f9841"
+   ],
+   "want": "\ufffdA"
+  },
+  {
+   "name": "a lead byte, then a lead byte",
+   "args": [
+    "c3c3a9"
+   ],
+   "want": "\ufffd\u00e9"
+  },
+  {
+   "name": "two of three, then a whole character",
+   "args": [
+    "e282e282ac"
+   ],
+   "want": "\ufffd\u20ac"
+  },
+  {
+   "name": "overlong NUL in two bytes",
+   "args": [
+    "c080"
+   ],
+   "want": "\ufffd\ufffd"
+  },
+  {
+   "name": "overlong in two bytes, C1",
+   "args": [
+    "c1bf"
+   ],
+   "want": "\ufffd\ufffd"
+  },
+  {
+   "name": "overlong in three bytes",
+   "args": [
+    "e08080"
+   ],
+   "want": "\ufffd\ufffd\ufffd"
+  },
+  {
+   "name": "overlong slash in three bytes",
+   "args": [
+    "e080af"
+   ],
+   "want": "\ufffd\ufffd\ufffd"
+  },
+  {
+   "name": "overlong in three bytes, the last one",
+   "args": [
+    "e09fbf"
+   ],
+   "want": "\ufffd\ufffd\ufffd"
+  },
+  {
+   "name": "overlong in four bytes",
+   "args": [
+    "f0808080"
+   ],
+   "want": "\ufffd\ufffd\ufffd\ufffd"
+  },
+  {
+   "name": "overlong in four bytes, the last one",
+   "args": [
+    "f08fbfbf"
+   ],
+   "want": "\ufffd\ufffd\ufffd\ufffd"
+  },
+  {
+   "name": "an encoded high surrogate",
+   "args": [
+    "eda080"
+   ],
+   "want": "\ufffd\ufffd\ufffd"
+  },
+  {
+   "name": "an encoded low surrogate",
+   "args": [
+    "edbfbf"
+   ],
+   "want": "\ufffd\ufffd\ufffd"
+  },
+  {
+   "name": "an encoded surrogate pair (CESU-8)",
+   "args": [
+    "eda0bdedb880"
+   ],
+   "want": "\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd"
+  },
+  {
+   "name": "past U+10FFFF",
+   "args": [
+    "f4908080"
+   ],
+   "want": "\ufffd\ufffd\ufffd\ufffd"
+  },
+  {
+   "name": "F5 to FF never start a character",
+   "args": [
+    "f5808080f888808080fc8480808080feff"
+   ],
+   "want": "\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd"
+  },
+  {
+   "name": "bad bytes between good ones",
+   "args": [
+    "6f6b20fffe206c696e650a"
+   ],
+   "want": "ok \ufffd\ufffd line\n"
+  },
+  {
+   "name": "Latin-1 text",
+   "args": [
+    "636166e90a"
+   ],
+   "want": "caf\ufffd\n"
+  },
+  {
+   "name": "CRLF becomes LF",
+   "args": [
+    "610d0a620d0a"
+   ],
+   "want": "a\nb\n"
+  },
+  {
+   "name": "a lone CR becomes LF",
+   "args": [
+    "610d62"
+   ],
+   "want": "a\nb"
+  },
+  {
+   "name": "CR at the end",
+   "args": [
+    "610d"
+   ],
+   "want": "a\n"
+  },
+  {
+   "name": "CR CR LF: two lines",
+   "args": [
+    "610d0d0a62"
+   ],
+   "want": "a\n\nb"
+  },
+  {
+   "name": "LF CR: two lines",
+   "args": [
+    "610a0d62"
+   ],
+   "want": "a\n\nb"
+  },
+  {
+   "name": "CRLF CRLF",
+   "args": [
+    "0d0a0d0a"
+   ],
+   "want": "\n\n"
+  },
+  {
+   "name": "only CR",
+   "args": [
+    "0d"
+   ],
+   "want": "\n"
+  },
+  {
+   "name": "CR after a bad byte, and before one",
+   "args": [
+    "ff0d0aff0dff"
+   ],
+   "want": "\ufffd\n\ufffd\n\ufffd"
+  },
+  {
+   "name": "CR inside a cut sequence",
+   "args": [
+    "e20d820a"
+   ],
+   "want": "\ufffd\n\ufffd\n"
+  },
+  {
+   "name": "NEL and the line separators are not newlines",
+   "args": [
+    "c285e280a8e280a90b0c"
+   ],
+   "want": "\u0085\u2028\u2029\u000b\f"
+  }
+ ]
+}

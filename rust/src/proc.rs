@@ -32,6 +32,16 @@ pub enum RunError {
     Os(std::io::Error),
 }
 
+/// What rex printed, as text (the Python's rex_text): UTF-8 whatever the
+/// locale says, U+FFFD for each part that isn't (a pane's screen may hold
+/// any bytes), and \r\n or a lone \r as \n, as subprocess's text mode reads
+/// them. Every reader of rex's stdout or stderr goes through it.
+pub fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+}
+
 /// Read from to its end on a thread of its own; the result comes on the
 /// channel (a thread left behind at a timeout ends with this process).
 fn drain(mut from: impl Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
@@ -104,6 +114,32 @@ pub fn run(mut cmd: Command, input: Option<&[u8]>, timeout: Duration) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The shared fixture: what bin/rex-crew's rex_text() gives.
+    #[test]
+    fn text_fixture() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../tests/fixtures/pure/rex_text.json"
+        );
+        let fixture: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let cases = fixture["cases"].as_array().unwrap();
+        assert!(cases.len() >= 40);
+        for case in cases {
+            let hex = case["args"][0].as_str().unwrap();
+            let bytes: Vec<u8> = (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                .collect();
+            assert_eq!(
+                text(&bytes),
+                case["want"].as_str().unwrap(),
+                "{}",
+                case["name"]
+            );
+        }
+    }
 
     fn sh(script: &str) -> Command {
         let mut cmd = Command::new("/bin/sh");
