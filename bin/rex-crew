@@ -1314,6 +1314,7 @@ def identity_state_readable():
 def resolve_project(explicit=None):
     """Pick the project from --project, the caller's pane, or the directory."""
     if explicit:
+        refuse_non_utf8(("the project's name or path", explicit))
         if os.path.isdir(explicit) or os.sep in explicit:
             if crews_dir_name(explicit) is not False:
                 return project_in_crews_dir(explicit)

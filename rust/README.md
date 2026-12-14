@@ -19,6 +19,7 @@ you send the chunk for review. Don't copy it into a command file.
 |---|---|---|
 | `main.rs` | `--ported`/`--native`, front parse, dispatch through `cmd::TABLE` | dev |
 | `cli.rs` | the front parser (argparse 3.9's behaviour), `shown()` (`\udcXX`), usage errors | dev |
+| `agents.rs` | `AGENT_PRESETS`, `preset`/`known_preset`, `leader_cfg`, `member_cwd`, `member_setting`, `agent_own_default` (the agents' own settings files), `settings_summary` | porter |
 | `args.rs` | a command's own options and words, as its argparse parser reads them (3.9's behaviour): `Spec` -> `Args`, the help, or a usage error. `argparse.json` pins it against real argparse | porter |
 | `out.rs` | all stdout/stderr writes; SIGPIPE only for stdout | dev |
 | `jsonfmt.rs` | `json.dumps` in the four shapes (design 4.5), `float_repr` | dev |
@@ -33,7 +34,7 @@ you send the chunk for review. Don't copy it into a command file.
 | `project.rs` | home crews, the registry, `validate_config`, `Project` (reading), `find_crew_config`, the crews folder | dev |
 | `identity.rs` | `identify_block`, `env_identity`, `resolve_project`, `caller_identity`, `statusline_identity` | dev |
 | `mail.rs` | `last_mail_seq`, `mail_state`, `unread_mail_count`, `read_snapshot` (reading only; filing is phase 3) | dev |
-| `cmd/mod.rs` | `TABLE`: every native command | shared: one line per command |
+| `cmd/mod.rs` | `TABLE`: every native command; `resolve(inv)` (the crew `-p` names, refusing a `-p` that isn't UTF-8) and `ended(result)` (a `CrewError` as "rex-crew: TEXT", exit 1) | shared: one line per command |
 | `cmd/NAME.rs` | one command: its options, output and exit | whoever ports it |
 
 Later phases add `rex.rs` (calling rex), `vt.rs`, `log.rs`, `mailbox.rs`, `outbox.rs`, `relay.rs`
@@ -146,7 +147,8 @@ The crew that builds rex-crew runs on rex-crew, so a slip here breaks the tools 
 2. Add `cmd/NAME.rs` and its line in `cmd::TABLE`. Its options are an `args::Spec` built from
    its `add_argument` calls, with the usage lines and help copied from the Python's
    (`rex-crew NAME -h`); add the spec to `argparse.json`'s generator cases if it has a shape
-   the fixture doesn't cover yet.
+   the fixture doesn't cover yet. Find the crew with `cmd::resolve(inv)` and end with
+   `cmd::ended(result)`.
 3. Get `tests/run.py --native NAME` and `parity.py --b-native NAME` green. Every difference is
    either fixed or, rarely, a decided known difference written in design 4.5.
 4. Send the chunk for review. Adding NAME to `REX_CREW_PORTED` in `bin/rex-crew` is the last step,

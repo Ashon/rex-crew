@@ -10,6 +10,8 @@ mod out;
 // Foundations not used by a ported command yet: each loses its allow once
 // one is (phase 1 parts 4-6).
 #[allow(dead_code)]
+mod agents;
+#[allow(dead_code)]
 mod args;
 #[allow(dead_code)]
 mod error;

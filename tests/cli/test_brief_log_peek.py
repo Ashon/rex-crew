@@ -284,6 +284,9 @@ class ArgumentsThatArentUtf8Test(CliCase):
     bytes shown as \\udcXX (how Python's argv keeps them)."""
 
     BAD = b"a\xffb".decode("utf-8", "surrogateescape")
+    # -p: refused before anything looks for it (a path can't be followed as
+    # text, and nothing rex-crew wrote has such a name).
+    NO_PROJECT = "the project's name or path isn't valid UTF-8"
 
     def setUp(self):
         super().setUp()
@@ -298,18 +301,30 @@ class ArgumentsThatArentUtf8Test(CliCase):
                  "no message a\\udcffb in the mailbox (`rex-crew mail all` lists them)"),
                 (["mail", "read", "#" + self.BAD, "--json"],
                  "no message #a\\udcffb in the mailbox (`rex-crew mail all` lists them)"),
-                (["-p", self.BAD, "config"],
-                 "no project named 'a\\udcffb'; run `rex-crew projects` to list them"),
-                (["-p", self.BAD, "log"],
-                 "no project named 'a\\udcffb'; run `rex-crew projects` to list them")):
+                (["-p", self.BAD, "config"], self.NO_PROJECT),
+                (["-p", self.BAD, "log"], self.NO_PROJECT),
+                (["-p", self.BAD, "statusline"], self.NO_PROJECT)):
             with self.subTest(args=args[:-1]):
                 r = self.fails(*args, cwd=self.root)
                 self.assertEqual((r.out, r.err), ("", "rex-crew: %s\n" % err))
 
     def test_a_path(self):
-        r = self.fails("-p", "/nowhere/" + self.BAD, "brief", cwd=self.root)
-        self.assertEqual(r.out, "")
-        self.assertTrue(r.err.startswith("rex-crew: no crew for /nowhere/a\\udcffb: no "), r)
+        # Nowhere, or in the crew's own folder (which a path that is UTF-8
+        # would find the crew from): refused alike.
+        for path in ("/nowhere/" + self.BAD, os.path.join(self.root, self.BAD)):
+            for command in (["brief"], ["config", "--path"]):
+                with self.subTest(path=path, command=command):
+                    r = self.fails("-p", path, *command, cwd=self.root)
+                    self.assertEqual((r.out, r.err), ("", "rex-crew: %s\n" % self.NO_PROJECT))
+
+    def test_commands_that_never_look_for_the_project(self):
+        self.assertEqual(self.ok("-p", self.BAD, "whoami", cwd=self.root).out,
+                         "not a rex-crew pane\n")
+        self.assertEqual(self.ok("-p", self.BAD, "version", cwd=self.root).err, "")
+        # Claude Code's status line never fails: the info line alone.
+        r = self.ok("-p", self.BAD, "statusline", "--claude", "--base", "show",
+                    stdin=json.dumps({"model": {"display_name": "Opus"}}), cwd=self.root)
+        self.assertEqual(r.err, "")
 
     def test_a_host(self):
         r = self.ok("projects", "--host", self.BAD, "--json", cwd=self.root)

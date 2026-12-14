@@ -4,8 +4,16 @@
 //! from one command file into another.
 
 use crate::cli::Invocation;
+use crate::crew_err;
+use crate::error::Result;
+use crate::identity::resolve_project;
+use crate::out;
+use crate::project::Project;
 
+pub mod config;
+pub mod log;
 pub mod version;
+pub mod whoami;
 
 /// A command's entry point: the global options and the command's own
 /// arguments, as the front parser left them.
@@ -14,7 +22,12 @@ pub type Run = fn(&Invocation);
 /// Every command this binary runs. Adding one is its file plus one line
 /// here; `rex-crew-native --native` lists them, and a test checks that the
 /// stub's REX_CREW_PORTED names none that's missing.
-pub const TABLE: &[(&str, Run)] = &[("version", version::run)];
+pub const TABLE: &[(&str, Run)] = &[
+    ("version", version::run),
+    ("whoami", whoami::run),
+    ("log", log::run),
+    ("config", config::run),
+];
 
 /// The command's entry point, if this binary runs it.
 pub fn find(name: &str) -> Option<Run> {
@@ -24,4 +37,27 @@ pub fn find(name: &str) -> Option<Run> {
 /// The names in TABLE, space-separated.
 pub fn names() -> String {
     TABLE.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(" ")
+}
+
+/// How a command ends: nothing more to say, or the Python's CrewError
+/// ("rex-crew: TEXT" on stderr, exit 1).
+pub fn ended(result: Result<()>) {
+    if let Err(e) = result {
+        out::eprint(&format!("rex-crew: {}\n", e));
+        out::exit(1);
+    }
+}
+
+/// resolve_project(args.project): the crew -p names, or this pane's, or this
+/// directory's. A -p that isn't UTF-8 names nothing rex-crew could have
+/// written, and is refused as the Python refuses it.
+pub fn resolve(inv: &Invocation) -> Result<Project> {
+    let explicit = match &inv.project {
+        None => None,
+        Some(p) => Some(
+            p.to_str()
+                .ok_or_else(|| crew_err!("the project's name or path isn't valid UTF-8"))?,
+        ),
+    };
+    resolve_project(explicit)
 }

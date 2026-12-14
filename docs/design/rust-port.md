@@ -447,6 +447,12 @@ byte, and `tests/cli/test_rex_text.py` that the commands use it.
 - **A known difference:** "PATH is not valid JSON: DETAIL" gives Python's json wording as
   DETAIL ("Expecting value: line 1 column 1 (char 0)") and serde's on the native side. Tests
   compare up to the colon.
+- **A `-p` that isn't UTF-8 is refused** by `resolve_project()` on both sides, before anything
+  looks for it: "rex-crew: the project's name or path isn't valid UTF-8", exit 1 (the standing
+  rule for option values that aren't UTF-8). Native paths are text, so such a path couldn't be
+  followed as the Python followed it, and no crew rex-crew wrote has such a name or folder
+  (`init` refuses one). Commands that never look for the project (`whoami`, `version`) and
+  `statusline --claude` (which never fails) are as before.
 - **Known differences in reading JSON** that rex-crew never writes. Python's json reads `NaN`,
   `Infinity`, lone surrogate escapes and integers past 64 bits; serde_json refuses the first
   three as "not valid JSON" and reads big integers as floats. `float(str)` (a snapshot's
