@@ -415,7 +415,10 @@ if argv[:2] != ["-o", "command="] or pid is None:
     sys.exit(2)
 if command is None:
     sys.exit(1)  # no such process, as ps says it
-print(command)
+if isinstance(command, dict):  # {"hex": ...}: a command line of any bytes
+    sys.stdout.buffer.write(bytes.fromhex(command["hex"]) + b"\n")
+else:
+    print(command)
 '''
 
 # Other commands rex-crew runs (claude, brew, xcode-select): each answers from

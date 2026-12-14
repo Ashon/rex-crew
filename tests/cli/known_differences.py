@@ -67,6 +67,47 @@ PYTHON_KNOWN_DIFFERENCES = {
         "overview",
         "a mailbox that can't be read (a folder in its place) is no mail; Python's "
         "OSError traceback leaves out every crew"),
+    "status-recrew-pending-shape": (
+        "status",
+        "a \"recrew_pending\" in the state that isn't an object, or an entry of it that "
+        "isn't one, is left out; Python's member_rows gives a TypeError"),
+    "status-session-not-text": (
+        "status",
+        "a \"session\" in the state that is a list or an object is nobody's session; "
+        "Python's look-up of a Codex member's session gives a TypeError (unhashable)"),
+    "status-started-at-not-text": (
+        "status",
+        "a \"started_at\" that isn't text is no time; Python's strptime gives a TypeError"),
+    "status-pending-without-to": (
+        "status",
+        "a pending log entry without \"to\" is counted for nobody; Python gives a KeyError"),
+    "status-preset-flags-shape": (
+        "status",
+        "a preset's \"effort_flags\" or \"model_flags\" that isn't a list of strings is "
+        "the strings of a list, else none; Python gives a TypeError or reads a string's "
+        "letters as flags"),
+    "status-leader-cwd-not-text": (
+        "status",
+        "the leader's \"cwd\" that isn't text is none when Claude Code's own effort or "
+        "model is looked up; Python's expanduser gives a TypeError"),
+    "status-rollout-shape": (
+        "status",
+        "a Codex rollout whose first line isn't what Codex writes (not an object, a "
+        "payload, id or cwd of another type) isn't the pane's session, and the line is the "
+        "bytes up to the first newline; Python gives an AttributeError or TypeError, and "
+        "reads text, so other bytes in the first 8 KiB hide the file"),
+    "status-codex-equal-timestamps": (
+        "status",
+        "Codex rollouts with equal timestamps go by path; Python takes them in the order "
+        "of a set, which changes from run to run"),
+    "status-codex-home-brackets": (
+        "status",
+        "a CODEX_HOME with [ or * in its name finds its rollouts; Python's glob takes the "
+        "name for a pattern and finds none"),
+    "status-ps-not-utf8": (
+        "status",
+        "a command line from ps that isn't UTF-8 has U+FFFD for those bytes; Python reads "
+        "no command line, so no launch record"),
 }
 
 

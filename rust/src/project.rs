@@ -234,8 +234,10 @@ pub fn home_crews_on(root: &str, but: Option<&str>) -> Vec<String> {
         .collect()
 }
 
-/// read_project_state(path): an object whose "crew" maps names to records
-/// and whose "leader", when there is one, is a record.
+/// read_project_state(path): an object whose "crew" maps names to records,
+/// whose "leader", when there is one, is a record, and whose
+/// "recrew_pending", when there is one, maps names to records. Parts of
+/// another shape are left out (the next save drops them).
 pub fn read_project_state(path: &str) -> Result<Map<String, Value>> {
     let mut st = match read_or_empty(path)? {
         Value::Object(m) => m,
@@ -254,6 +256,13 @@ pub fn read_project_state(path: &str) -> Result<Map<String, Value>> {
     st.insert("crew".to_string(), Value::Object(crew));
     if st.get("leader").is_some_and(|l| !l.is_object()) {
         st.shift_remove("leader");
+    }
+    match st.get_mut("recrew_pending") {
+        Some(Value::Object(pend)) => pend.retain(|_, v| v.is_object()),
+        Some(_) => {
+            st.shift_remove("recrew_pending");
+        }
+        None => {}
     }
     Ok(st)
 }
@@ -609,6 +618,34 @@ impl Project {
         rec.and_then(Value::as_object)
     }
 
+    /// project.slot(name) as the Python's makes one: the record is there
+    /// from now on, empty and at the end when there was none.
+    pub fn ensure_slot(&mut self, name: &str) {
+        if name == "leader" {
+            if !self.state.get("leader").is_some_and(Value::is_object) {
+                self.state.insert("leader".to_string(), json!({}));
+            }
+        } else if let Some(Value::Object(crew)) = self.state.get_mut("crew") {
+            // "crew" is an object: read_project_state() made it one.
+            if !crew.get(name).is_some_and(Value::is_object) {
+                crew.insert(name.to_string(), json!({}));
+            }
+        }
+    }
+
+    /// project.slot(name)[key] = value.
+    pub fn set_slot(&mut self, name: &str, key: &str, value: Value) {
+        self.ensure_slot(name);
+        let rec = if name == "leader" {
+            self.state.get_mut("leader")
+        } else {
+            self.state.get_mut("crew").and_then(|c| c.get_mut(name))
+        };
+        if let Some(Value::Object(rec)) = rec {
+            rec.insert(key.to_string(), value);
+        }
+    }
+
     /// check_startable(names): the one-line error when the leader or a member
     /// about to be started in a pane has an "agent" or "cwd" that can't be
     /// used.
@@ -715,8 +752,9 @@ impl Project {
         self.try_lock().map_err(CrewError::from)
     }
 
-    /// lock(), for a caller that tells the Python's OSError (the lock file
-    /// can't be made here: an agent's sandbox) from its CrewError.
+    /// lock(), for a caller that tells the Python's OSErrors (File, Flock:
+    /// the lock file can't be made or locked here, as in an agent's
+    /// sandbox) from its CrewError (State).
     pub fn try_lock(&mut self) -> std::result::Result<Locked<'_>, NoLock> {
         let path = project_file(&self.name, ".lock");
         makedirs_named(&dirname(&path)).map_err(NoLock::File)?;
@@ -820,7 +858,9 @@ pub fn load_project_by_name(name: &str) -> Result<Project> {
         return Project::load(&home_config_path(name));
     }
     let reg = load_registry()?;
-    let Some(entry) = reg.get(name) else {
+    // `if not entry`: an entry with nothing in it (its "root" and "config"
+    // weren't strings, and load_registry() left them out) is no project.
+    let Some(entry) = reg.get(name).filter(|e| truthy(e)) else {
         return Err(no_such_project(name));
     };
     match registered_config(entry) {

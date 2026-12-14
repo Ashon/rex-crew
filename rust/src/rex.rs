@@ -377,6 +377,23 @@ impl Rex {
             .map(str::to_string))
     }
 
+    /// rex.resume_command(block): the command of the resume record Rex
+    /// chose for the pane ("command", else "reported_command"), as rex
+    /// gave it.
+    pub fn resume_command(&self, block: &str) -> Result<Option<Value>> {
+        let data = self.block_call(block, "program_resume_records", None)?;
+        let Some(Value::Array(records)) = data.as_ref().and_then(|d| d.get("records")) else {
+            return Ok(None);
+        };
+        for rec in records.iter().filter_map(Value::as_object) {
+            if rec.get("chosen").is_some_and(pyrepr::truthy) {
+                let given = |key: &str| rec.get(key).filter(|v| pyrepr::truthy(v)).cloned();
+                return Ok(given("command").or_else(|| rec.get("reported_command").cloned()));
+            }
+        }
+        Ok(None)
+    }
+
     /// rex.program_state(block, session): the agent's reported state (see
     /// program_state() below).
     pub fn program_state(
@@ -436,7 +453,7 @@ pub fn is_shell_process(proc: Option<&Value>) -> bool {
 }
 
 /// Apps whose program_status records with an id are background tasks.
-const TASK_RECORD_APPS: [&str; 1] = ["claude-code"];
+pub const TASK_RECORD_APPS: [&str; 1] = ["claude-code"];
 
 /// TASKS_LEFT_RE, r"\d+ [a-z ]+ still running$" matched from the start:
 /// what Claude Code's root record reads once its turn is over while

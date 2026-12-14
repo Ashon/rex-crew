@@ -113,6 +113,12 @@ class FakeRexTest(CliCase):
         rex.save()
         self.assertEqual(run(rex.pid(b)).stdout, "claude --effort high\n")
         self.assertEqual(self.ps_calls()[-1]["argv"], ["-o", "command=", "-p", str(rex.pid(b))])
+        # A command line of any bytes.
+        rex.ps[str(rex.pid(b))] = {"hex": b"claude \xff".hex()}
+        rex.save()
+        p = subprocess.run([ps, "-o", "command=", "-p", str(rex.pid(b))], env=self.env,
+                           capture_output=True)
+        self.assertEqual(p.stdout, b"claude \xff\n")
 
 
 class WorldEditsTest(CliCase):

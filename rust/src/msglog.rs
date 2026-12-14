@@ -377,6 +377,53 @@ pub fn write_outbox(project: &Project, sender: &str, targets: &[&str], text: &st
     Ok(())
 }
 
+/// project.outbox(): the root's outbox folder. Older versions queued
+/// messages right in it; they are still read from there.
+pub fn outbox(project: &Project) -> String {
+    join_all(&[&project.root, CONFIG_DIR, OUTBOX_DIR])
+}
+
+/// project.outboxes(): every folder the relay reads: this project's
+/// subfolders, and the root's outbox itself for messages queued by older
+/// versions.
+pub fn outboxes(project: &Project) -> Vec<String> {
+    let mut boxes = vec![outbox(project)];
+    let names = std::iter::once("leader".to_string()).chain(project.members().iter().map(|m| {
+        crate::project::get_str(m, "name")
+            .unwrap_or_default()
+            .to_string()
+    }));
+    for name in names {
+        let found = outbox_for(project, &name);
+        if !boxes.contains(&found) {
+            boxes.push(found);
+        }
+    }
+    boxes
+}
+
+/// outbox_files(project): every queued message file of the project, as
+/// full paths, oldest first.
+pub fn outbox_files(project: &Project) -> Vec<String> {
+    let mut found: Vec<(String, String)> = Vec::new();
+    for outbox in outboxes(project) {
+        let Ok(names) = fs::read_dir(&outbox) else {
+            continue;
+        };
+        for name in names.flatten() {
+            // A name that isn't UTF-8 ends in ".json" as bytes or not at all.
+            let name = name.file_name();
+            let bytes = name.as_encoded_bytes();
+            if bytes.ends_with(b".json") && !bytes.starts_with(b".") {
+                let name = name.to_string_lossy().into_owned();
+                found.push((name.clone(), join(&outbox, &name)));
+            }
+        }
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found.into_iter().map(|(_, path)| path).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -126,7 +126,7 @@ pub fn leader_cfg(project: &Project) -> Value {
     Value::Object(leader)
 }
 
-fn name_of(member: &Value) -> &str {
+pub fn name_of(member: &Value) -> &str {
     get_str(member, "name").unwrap_or_default()
 }
 
@@ -190,7 +190,8 @@ pub fn str_list(value: Option<&Value>) -> Vec<&str> {
     }
 }
 
-fn present(preset: &Map<String, Value>, key: &str) -> bool {
+/// preset.get(key) is not None.
+pub fn present(preset: &Map<String, Value>, key: &str) -> bool {
     preset.get(key).is_some_and(|v| !v.is_null())
 }
 
@@ -611,8 +612,41 @@ pub fn agent_own_default(project: &Project, member: &Value, key: &str) -> Option
     }
 }
 
+/// effective_setting(project, member, key): what a member's agent runs
+/// with, as (value, source, where): source is "member" (or "leader"),
+/// "defaults", "user default" (where = the agent's own settings file),
+/// "agent default" (no value: the agent's built-in), "plain shell" (no
+/// agent runs there to take one) or "not taken" (the agent has no such
+/// option, as OpenCode has no effort).
+pub fn effective_setting(
+    project: &Project,
+    member: &Value,
+    key: &str,
+) -> (Option<String>, &'static str, Option<String>) {
+    if let Some(preset) = known_preset(project, agent_of(member)) {
+        if !present(&preset, "start") {
+            return (None, "plain shell", None);
+        }
+        if !setting_supported(&preset, key) {
+            return (None, "not taken", None); // the agent has no such option
+        }
+    }
+    if let Some((value, source)) = member_setting(project, member, key) {
+        let source = match source {
+            Source::Own if name_of(member) == "leader" => "leader",
+            Source::Own => "member",
+            Source::CrewDefault => "defaults",
+        };
+        return (Some(value), source, None);
+    }
+    match agent_own_default(project, member, key) {
+        Some((value, place)) => (Some(value), "user default", Some(place)),
+        None => (None, "agent default", None),
+    }
+}
+
 /// "%-Ns" % text: padded on the right to N characters.
-fn padded(text: &str, width: usize) -> String {
+pub fn padded(text: &str, width: usize) -> String {
     let len = text.chars().count();
     format!("{}{}", text, " ".repeat(width.saturating_sub(len)))
 }

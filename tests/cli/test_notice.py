@@ -270,6 +270,21 @@ class NotAsRexCrewWritesThemTest(NoticeCase):
                 # Typed 0.6 s (Claude Code's submit delay) before now.
                 self.assertAlmostEqual(notice["time"], self.clock()["wall"] - 0.6, places=6)
 
+    def test_a_mailbox_changed_by_hand(self):
+        """Senders that aren't text are one when Python's == says so (1, 1.0
+        and true), and the next message counts on from the last number, also
+        past 2**63."""
+        self.fresh_mailbox()
+        with open(os.path.join(self.state_home, "projects", "demo.mail.jsonl"), "w") as f:
+            for seq, sender in ((10 ** 19 - 2, 1), (10 ** 19 - 1, 1.0), (10 ** 19, True)):
+                f.write(json.dumps({"seq": seq, "id": "x", "at": "2026-01-02T03:04:00Z",
+                                    "from": sender, "text": "t"}) + "\n")
+        r = self.report("one")
+        self.assertEqual((r.code, r.err), (0, ""), r)
+        self.assertEqual(self.mailbox()[-1]["seq"], 10 ** 19 + 1)
+        self.assertEqual(self.told(), [self.notice_text % (4, "1, dev")])
+        self.assertEqual(self.mail_state()["notice"]["seq"], 10 ** 19 + 1)
+
     def test_counts_and_a_time_of_another_type_read_as_none(self):
         """"reads", "seq" and "repeats" that aren't whole numbers (0 or more)
         and a "time" that isn't a number are 0: the notice is long ago, so it

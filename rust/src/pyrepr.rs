@@ -117,6 +117,48 @@ pub fn truthy(v: &Value) -> bool {
     }
 }
 
+/// a == b for what json.loads gives: a number equals another of the same
+/// value whatever its type (1 == 1.0), and True and False are 1 and 0.
+pub fn py_eq(a: &Value, b: &Value) -> bool {
+    enum Num {
+        Int(i128),
+        Float(f64),
+    }
+    fn num(v: &Value) -> Option<Num> {
+        match v {
+            Value::Bool(b) => Some(Num::Int(*b as i128)),
+            Value::Number(n) => match (n.as_i64(), n.as_u64(), n.as_f64()) {
+                (Some(i), _, _) => Some(Num::Int(i as i128)),
+                (_, Some(u), _) => Some(Num::Int(u as i128)),
+                (_, _, Some(f)) => Some(Num::Float(f)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    fn whole(i: i128, f: f64) -> bool {
+        f.fract() == 0.0 && f.abs() < 1e38 && f as i128 == i
+    }
+    match (num(a), num(b)) {
+        (Some(Num::Int(x)), Some(Num::Int(y))) => return x == y,
+        (Some(Num::Float(x)), Some(Num::Float(y))) => return x == y,
+        (Some(Num::Int(i)), Some(Num::Float(f))) | (Some(Num::Float(f)), Some(Num::Int(i))) => {
+            return whole(i, f)
+        }
+        (Some(_), None) | (None, Some(_)) => return false,
+        (None, None) => {}
+    }
+    match (a, b) {
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(p, q)| py_eq(p, q))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len() && x.iter().all(|(k, p)| y.get(k).is_some_and(|q| py_eq(p, q)))
+        }
+        _ => a == b,
+    }
+}
+
 /// str.isspace() for one character: Rust's whitespace plus the ASCII
 /// separators U+001C..U+001F, which Python counts and Rust doesn't.
 pub fn is_space(c: char) -> bool {

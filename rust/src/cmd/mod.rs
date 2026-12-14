@@ -23,6 +23,7 @@ pub mod remove;
 pub mod report;
 pub mod send;
 pub mod set;
+pub mod status;
 pub mod statusline;
 pub mod version;
 pub mod whoami;
@@ -51,6 +52,7 @@ pub const TABLE: &[(&str, Run)] = &[
     ("send", send::run),
     ("report", report::run),
     ("install-rex", install_rex::run),
+    ("status", status::run),
 ];
 
 /// The command's entry point, if this binary runs it.

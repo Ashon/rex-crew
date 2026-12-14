@@ -478,6 +478,19 @@ byte, and `tests/cli/test_rex_text.py` that the commands use it.
   record that is a number), the Python's `Rex` class is a traceback in many places; the native
   side reads such a part as no answer (no process, no records, no such pane). Left as it is:
   the Python isn't fixed for answers Rex doesn't give.
+- **A known difference: the wording of a failed write** (phase 3). When the disk is full or a
+  file can't be renamed, the Python's error comes from `os.write`, `os.fsync` or the file
+  object and names no file ("rex-crew: No space left on device"); a failed rename names both
+  ("... 'A' -> 'B'"). The native side always names the one file it was writing
+  ("PATH: No space left on device"). Same exit status, same files left behind; only the line
+  differs, and the native one says more.
+- **A known difference: Codex rollouts under names that aren't UTF-8** (phase 3). With equal
+  timestamps the Python orders rollout paths as text (bytes that aren't UTF-8 as lone
+  surrogates) and the native side as bytes, so a tie between two such names can go the other
+  way; a `CODEX_HOME` that isn't UTF-8 finds no rollouts natively; and one with `[`, `*` or
+  `?` in it makes the Python's glob list the parent folder first (unreadable parent: nothing
+  found), which the native side doesn't need. None of these is a name Codex or rex-crew
+  writes.
 
 ### 4.6 The relay's binary swap
 
@@ -756,6 +769,27 @@ harm to live crews today, or what the switch itself needs, is still fixed in Pyt
   by a temporary file renamed over its real path, keeping its mode: the file is replaced, not
   rewritten in place, so a hard link to it no longer follows, and its owner and extended
   attributes are the new file's (a symbolic link is followed, as before).
+- **Phase 3, `status`: where the native build decides** (the Python is frozen since
+  2026-12-15; `tests/cli/test_status_rows.py` pins the native behaviour, and each case below
+  is an entry in `tests/cli/known_differences.py`). The Python gives a traceback, the native
+  build an answer, over files changed by hand: a "recrew_pending" in the state that isn't an
+  object, or an entry of it that isn't one (left out); a "session" that is a list or an
+  object while a Codex member's session is looked up (a session that isn't text is
+  nobody's); a "started_at" that isn't text (no time); a pending log entry without "to"
+  (counted for nobody); a preset's "effort_flags" / "model_flags" that isn't a list of
+  strings (the strings of a list, else none); the leader's "cwd" that isn't text (none); and
+  a Codex rollout whose first line isn't what Codex writes (not an object, a "payload" that
+  isn't one, an id that isn't a string, a "cwd" that isn't a path or holds a NUL: not this
+  pane's session; a "timestamp" that isn't a string reads as none). Where the Python answers
+  differently: rollouts with equal timestamps go by path natively (by the order of a Python
+  set there, which changes from run to run); a `CODEX_HOME` with `[` or `*` in its name
+  finds its rollouts natively (the Python's glob finds none); the first line of a rollout is
+  the bytes up to the first `\n`, read as UTF-8 (the Python reads text, so bytes that aren't
+  UTF-8 anywhere in the first 8 KiB hide the file and a lone `\r` ends the line); a command
+  line from `ps` that isn't UTF-8 has U+FFFD for those bytes natively (no command line, so
+  no launch record, in the Python); and the counts in Claude Code's "N shells still running"
+  and footer, and in "\u2191 N more" above a scrolled input box, are ASCII digits natively
+  (any Unicode digit in the Python).
 - **Other programs' output that isn't UTF-8** gives a traceback (UnicodeDecodeError from
   `subprocess.run(text=True)`, which also decodes with the locale's encoding). rex's own output
   is fixed (4.3). Left for the chunk that pins each command, to fix the same way (UTF-8,

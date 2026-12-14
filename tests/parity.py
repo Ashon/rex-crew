@@ -740,6 +740,219 @@ def status_and_statusline(t):
 
 
 @scenario
+def status_rows_and_what_it_learns(t):
+    """status over what it learns and shows: sessions (Rex's resume record,
+    Codex's rollouts), launch records read from ps, where a setting comes
+    from, a re-crew that waits, the tab without the leader's pane, the
+    init.lua warning; and over state, log, rollout and crew files changed by
+    hand."""
+    root = t.init_crew("demo", ("dev:claude", "rev:codex", "qa:codex", "oc:opencode",
+                                "sh:shell"))
+    b = t.crew_tab()
+    rex = t.fake_rex()
+
+    def status(known=None, **env):
+        t.run_cli("status", cwd=root, env=env, known=known)
+        t.run_cli("status", "--json", cwd=root, env=env)
+
+    def slot(st, name):
+        return st["leader"] if name == "leader" else st["crew"][name]
+
+    def set_slot(name, **fields):
+        def change(st):
+            slot(st, name).update(fields)
+        t.edit_state("demo", change)
+
+    def rollout(name, raw=None, day="2026/01/02", **payload):
+        path = os.path.join(t.env["CODEX_HOME"], "sessions", day, "rollout-%s.jsonl" % name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        meta = {"type": "session_meta", "payload": dict(
+            {"id": name.upper(), "cwd": root, "timestamp": "2026-01-02T03:03:10Z"}, **payload)}
+        with open(path, "wb") as f:
+            f.write(raw if raw is not None else (json.dumps(meta) + "\n{}\n").encode())
+
+    def no_rollouts():
+        for folder, _, names in os.walk(os.path.join(t.env["CODEX_HOME"], "sessions")):
+            for name in names:
+                os.unlink(os.path.join(folder, name))
+
+    def ps(member, command):
+        rex.ps[str(rex.pid(b[member]))] = command
+
+    # Sessions and launch records, learned and then answered from the state.
+    since = "2026-01-02T03:03:05Z"
+    rex.blocks[b["leader"]]["resume"] = [
+        {"chosen": False, "command": ["claude", "--resume", "OLD"]},
+        {"chosen": True, "reported_command": ["claude", "--resume", "L1"]}]
+    rex.blocks[b["dev"]]["resume"] = [
+        {"chosen": True, "command": ["claude", "--model", "x", "--resume", "S1"]}]
+    set_slot("rev", started_at=since)
+    set_slot("qa", started_at=since)
+    rollout("b", timestamp="2026-01-02T03:03:30Z")
+    rollout("a")
+    rollout("c", cwd=t.path("elsewhere"), timestamp="2026-01-02T03:03:00Z")
+    rollout("d", day="2025/12/31")
+    ps("dev", "claude --effort high --model=opus --resume S1")
+    ps("rev", "codex -c model_reasoning_effort=\"high\" -m 'gpt-6' resume A")
+    ps("qa", "codex --model")
+    t.write_json(os.path.join(t.env["CLAUDE_CONFIG_DIR"], "settings.json"),
+                 {"effortLevel": "low", "model": "sonnet"})
+    status()
+    ps("dev", "claude --effort max")
+    rex.blocks[b["dev"]]["resume"] = [{"chosen": True, "command": ["claude", "--resume"]}]
+    status()
+    rex.blocks[b["dev"]]["process"]["foreground"]["pid"] = 4242
+    rex.ps["4242"] = "claude --effort max --model haiku"
+    rex.blocks[b["dev"]]["resume"] = [{"chosen": True, "command": ["claude", "--resume", "S2"]}]
+    set_slot("leader", launched={"effort": "max", "pid": None, "model": None})
+    status(TZ="Pacific/Honolulu")
+
+    # Where a setting comes from, and one changed since the agent started.
+    def settings(c):
+        c["leader"]["effort"] = "max"
+        c["crew"][0]["model"] = "haiku"
+        c["crew"][1]["effort"] = "medium"
+        c["defaults"] = {"effort": "low", "model": {"codex": "gpt-6", "opencode": "x/y"}}
+    t.edit_crew("demo", settings)
+    status()
+
+    # What the agents say, and a re-crew that waits.
+    t.edit_crew("demo", lambda c: c["crew"][0].update(role="builds  the\tthing"))
+    rex.blocks[b["leader"]]["status"] = [{"state": "working", "msg": "x" * 61}]
+    rex.blocks[b["rev"]]["status"] = []
+    rex.blocks[b["qa"]]["status"] = [{"state": "blocked", "msg": " Allow\n  this? "}]
+    rex.blocks[b["sh"]]["process"] = {"foreground": {"argv0": "-zsh", "name": "zsh", "pid": 7}}
+    t.edit_state("demo", lambda st: st.update(recrew_pending={
+        "dev": {"action": "restart"}, "rev": {"action": "close"},
+        "sh": {"action": "restart"}, "gone": {"action": "close"}}))
+    status()
+    rex.blocks[b["dev"]]["status"] = [
+        {"state": "working", "msg": "2 shells still running", "app": "claude-code",
+         "updated_at": "2026-01-02T03:04:09Z"},
+        {"id": "b0", "state": "working", "app": "claude-code"},
+        {"id": "b1", "state": "working", "app": "claude-code"}]
+    status()
+    rex.blocks[b["dev"]]["status"] = [{"state": "idle", "app": "claude-code"}]
+    with open(os.path.join(FIXTURES, "vt", "22-claude-idle-three-shells.vt"), encoding="utf-8",
+              newline="") as f:
+        rex.blocks[b["dev"]]["vt"] = f.read()
+    status()
+    rex.blocks[b["dev"]]["vt"] = "· 12 background tasks · x\r\n\x1b[2m\x1b[0m\n \n"
+    status()
+    rex.blocks[b["dev"]]["vt"] = "3 shellss"
+    status()
+
+    # The warning about init.lua lines that load nothing.
+    marker = " -- rex-crew: managed line"
+    init_lua = os.path.join(t.env["XDG_CONFIG_HOME"], "rex", "init.lua")
+    os.makedirs(os.path.dirname(init_lua), exist_ok=True)
+    here = t.path("lua here")
+    os.makedirs(here, exist_ok=True)
+    open(os.path.join(here, "rex_crew.lua"), "w").close()
+    gone = t.path("gone")
+    for text in (
+            'do\n  package.path = "%s/?.lua;" .. path%s\nend%s\n' % (gone, marker, marker),
+            'do\n  package.path = "%s/?.lua;" .. path%s\nend%s\n' % (here, marker, marker),
+            'require("rex_crew").setup{}%s\n' % marker,
+            'x\r  package.path = "%s\\\\a\\"b\\nc/?.lua;" .. path%s\rmore' % (gone, marker),
+            'package.path = "a" package.path = "%s\\/?.lua;" .. path%s\n' % (gone, marker),
+            'package.path = "%s/?.lua;" .. path\nprint(1)%s\n' % (gone, marker),
+            b"\xff\n" + ('package.path = "%s/?.lua;" .. path%s\n' % (gone, marker)).encode()):
+        with open(init_lua, "wb") as f:
+            f.write(text if isinstance(text, bytes) else text.encode())
+        status()
+    mine = t.path("my-init.lua")
+    with open(mine, "w") as f:
+        f.write('package.path = "%s/?.lua;" .. path%s\n' % (gone, marker))
+    status(REX_CONFIG=mine)
+    os.unlink(init_lua)
+
+    # The tab without the leader's pane: where most of the crew's panes are.
+    first = rex.blocks[b["dev"]]["window_id"]
+    other = rex.window(rex.windows[first]["session_id"], "other")
+    del rex.blocks[b["leader"]]
+    rex.blocks[b["sh"]]["window_id"] = other
+    status()
+    for name in ("dev", "rev", "qa"):
+        rex.blocks[b[name]]["window_id"] = other
+    status()
+
+    # State changed by hand. From here on the native build decides: the
+    # Python gives a traceback over the first of these already, and the
+    # other keys of cli/known_differences.py that start with "status-"
+    # follow.
+    for odd in (5, "x", ["dev"], {"dev": 5, "rev": {"action": "close"}, "qa": {},
+                                  "oc": {"action": 5}, "sh": {"action": ["restart"]}}):
+        t.edit_state("demo", lambda st: st.update(recrew_pending=odd))
+        status(known="status-recrew-pending-shape")
+    set_slot("dev", session=["a"], launched={"pid": "x", "effort": ["a", 1.0, True]})
+    set_slot("qa", session=5, launched=[1], started_at=5)
+    set_slot("rev", session=None, started_at=True, block_id=7)
+    set_slot("oc", launched={"pid": None, "model": {"a": None}, "effort": "ignored"})
+    status()
+    set_slot("rev", started_at=since, block_id=b["rev"],
+             launched={"pid": 1.0, "effort": 2, "model": False})
+    set_slot("qa", session={"a": 1}, launched={"effort": 1.5, "model": ""})
+    status()
+    state_file(t, "demo.log.jsonl", {"status": "pending"}, {"status": "pending", "to": None},
+               {"status": "pending", "to": ["dev"], "text": "x"},
+               {"status": "pending", "to": "qa", "text": 5},
+               {"status": "pending", "to": "qa", "text": "x", "control": 1},
+               {"status": ["pending"], "to": "qa", "text": "x"})
+    rex.blocks[b["qa"]]["status"] = [{"state": "working"}]
+    status()
+
+    # Rollouts of another shape than Codex writes.
+    good = {"id": "A", "cwd": root, "timestamp": "2026-01-02T03:03:10Z"}
+
+    def meta(**payload):
+        return json.dumps({"type": "session_meta", "payload": dict(good, **payload)}).encode()
+    for raw in (b"[]", b"5", b"null", b"", b"\n" + meta(), b'{"type": "session_meta"}',
+                b'{"type": "session_meta", "payload": "x"}',
+                json.dumps({"type": 5, "payload": good}).encode(),
+                meta(cwd=5), meta(cwd=["a"]), meta(cwd="a\x00b"), meta(id=["a"]), meta(id=5),
+                meta(id={"a": 1}), meta(id=""), meta(id=5, session_id="S"),
+                meta().replace(b'"A"', b'"\xff"'), meta()[:-1], b"\xef\xbb\xbf" + meta(),
+                meta(id=None, session_id="S"), meta() + b"\r\n\xff\n", b" " + meta() + b" \r\n",
+                meta(timestamp=5), meta(cwd=None), meta(cwd=0)):
+        no_rollouts()
+        set_slot("rev", session=None)
+        rollout("a", raw=raw)
+        t.run_cli("status", "--json", cwd=root)
+    no_rollouts()
+    set_slot("rev", session=None)
+    for name in ("m", "b", "x"):
+        rollout(name)
+    rollout("z", timestamp=["2020"])
+    rollout("y", day="2026/01/01", timestamp="2026-01-01T00:00:00Z")
+    t.run_cli("status", "--json", cwd=root, env={"TZ": "Pacific/Honolulu"})
+    home = t.path("co[d]ex*")
+    t.env["CODEX_HOME"] = home
+    set_slot("rev", session=None)
+    rollout("a", id="BRACKETS")
+    t.run_cli("status", "--json", cwd=root)
+
+    # A command line that isn't UTF-8.
+    ps("dev", {"hex": b"claude --effort hi\xffgh --model \xe9 x\r\n".hex()})
+    set_slot("dev", launched=None, session=None)
+    t.run_cli("status", "--json", cwd=root)
+
+    # Presets of another shape; an agent nobody defined.
+    ps("dev", "claude --effort high --model=opus e x")
+    for flags in (5, True, "--effort", {"--effort": 1}, [5, None, "--effort"], [["--effort"]],
+                  ["e"], []):
+        t.edit_crew("demo", lambda c: c.update(agents={"claude": {"effort_flags": flags,
+                                                                  "session_flag": flags}}))
+        set_slot("dev", launched=None, session=None)
+        t.run_cli("status", "--json", cwd=root)
+    t.edit_crew("demo", lambda c: c.update(agents={"claude": {"session": 5, "start": 5},
+                                                   "codex": {"start": None}}))
+    status()
+    t.edit_crew("demo", lambda c: c["crew"][3].update(agent="nope"))
+    status()
+
+
+@scenario
 def up_from_a_shell(t):
     root = t.init_crew()
     rex = t.fake_rex()

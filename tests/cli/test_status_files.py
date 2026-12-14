@@ -71,6 +71,20 @@ class StatusFilesTest(SendCase):
         self.assertEqual((data["relay"], data["outbox"], data["mail"]), (False, 1, 2))
         self.assertEqual([m["pending"] for m in data["members"]], [0, 0, 1, 0])
 
+    def test_messages_an_older_version_queued_right_in_the_roots_outbox(self):
+        self.tab()
+        root = self.registry()["demo"]["root"]
+        legacy = os.path.join(root, ".rex-crew", "outbox")
+        os.makedirs(os.path.join(legacy, "demo"), exist_ok=True)
+        for name in ("1.json", "2.json", ".3.json", "4.txt"):
+            self.write_json(os.path.join(legacy, name), {"to": "dev", "text": "old"})
+        self.write_json(os.path.join(legacy, "demo", "5.json"), {"to": "dev", "text": "new"})
+        r = self.status()
+        self.assertEqual(r.lines()[1], "tab %s  relay stopped  outbox 3 waiting"
+                         % self.pane("dev")["window_id"])
+        self.assertEqual(self.status("--json").json()["outbox"], 3)
+        self.assertEqual(self.snapshot_file()["outbox"], 3)
+
     def test_it_retries_what_is_pending(self):
         self.tab()
         self.pane("dev")["status"] = [{"state": "blocked", "msg": "?"}]

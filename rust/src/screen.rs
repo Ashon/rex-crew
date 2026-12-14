@@ -3,6 +3,8 @@
 //! notice: any drift here types into a user's half-written prompt, so the
 //! screens of tests/fixtures/vt (real panes) are replayed below.
 
+use crate::pyrepr::is_space;
+
 /// One screen cell: its character, and whether it is dim (a suggestion).
 type Cell = (char, bool);
 
@@ -140,13 +142,13 @@ fn is_rule(cells: &[Cell]) -> bool {
     crate::pyrepr::strip(&text(cells)).starts_with('\u{2500}')
 }
 
-/// re.search("↑ ?\\d+ more", line): the rule of a box whose input is
+/// re.search("↑ ?[0-9]+ more", line): the rule of a box whose input is
 /// longer than it shows.
 fn more_above(line: &str) -> bool {
     line.match_indices('\u{2191}').any(|(at, arrow)| {
         let rest = &line[at + arrow.len()..];
         let rest = rest.strip_prefix(' ').unwrap_or(rest);
-        let digits = rest.chars().take_while(|c| c.is_numeric()).count();
+        let digits = rest.chars().take_while(char::is_ascii_digit).count();
         let after: String = rest.chars().skip(digits).collect();
         digits > 0 && after.starts_with(" more")
     })
@@ -210,10 +212,134 @@ pub fn prompt_input(vt: Option<&str>, marker: &str) -> Option<Input> {
     Some(Input::Empty)
 }
 
+/// One match of BACKGROUND_FOOTER_RE starting where `rest` does (after the
+/// line's start or a "·"): its count.
+///
+///   \s*([0-9]+)\s+(?:shells?|agents?|subagents?|background tasks?|tasks?)\s*(?:·|$)
+fn footer_count(rest: &str) -> Option<u64> {
+    let rest = rest.trim_start_matches(is_space);
+    let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let after = rest[digits..].trim_start_matches(is_space);
+    if digits == 0 || after.len() == rest.len() - digits {
+        return None;
+    }
+    let ends = |tail: &str| {
+        let tail = tail.trim_start_matches(is_space);
+        tail.is_empty() || tail.starts_with('\u{b7}')
+    };
+    let named = ["shell", "agent", "subagent", "background task", "task"]
+        .iter()
+        .filter_map(|word| after.strip_prefix(word))
+        .any(|tail| tail.strip_prefix('s').is_some_and(ends) || ends(tail));
+    // A count no pane shows (beyond 64 bits) reads as none.
+    named.then(|| rest[..digits].parse().unwrap_or(0))
+}
+
+/// background_on_screen(vt): how many background tasks Claude Code's footer
+/// (the screen's last non-empty line) says run, from a `format vt` screen;
+/// 0 for none or no screen. A count in the conversation above doesn't
+/// count.
+pub fn background_on_screen(vt: Option<&str>) -> u64 {
+    let Some(vt) = vt.filter(|vt| !vt.is_empty()) else {
+        return 0;
+    };
+    // re.sub(r"\x1b\[[0-9;:?]*[A-Za-z]", "", vt)
+    let mut text = String::with_capacity(vt.len());
+    let mut rest = vt;
+    while let Some(at) = rest.find("\x1b[") {
+        text.push_str(&rest[..at]);
+        let csi = &rest[at + 2..];
+        let params = csi
+            .find(|c: char| !(c.is_ascii_digit() || matches!(c, ';' | ':' | '?')))
+            .unwrap_or(csi.len());
+        if csi[params..].starts_with(|c: char| c.is_ascii_alphabetic()) {
+            rest = &csi[params + 1..];
+        } else {
+            text.push_str("\x1b[");
+            rest = csi;
+        }
+    }
+    text.push_str(rest);
+    let text = text.replace('\r', "");
+    let Some(line) = text
+        .split('\n')
+        .map(|l| l.trim_matches(is_space))
+        .rfind(|l| !l.is_empty())
+    else {
+        return 0;
+    };
+    // The leftmost match: from the line's start, else after a "·".
+    footer_count(line)
+        .or_else(|| {
+            line.match_indices('\u{b7}')
+                .find_map(|(at, dot)| footer_count(&line[at + dot.len()..]))
+        })
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn background_on_screen_fixture() {
+        let path = format!("{}/pure/background_on_screen.json", fixtures());
+        let fixture: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let cases = fixture["cases"].as_array().unwrap();
+        for case in cases {
+            let screen = case["screen"].as_str().map(|name| {
+                std::fs::read_to_string(format!("{}/vt/{}", fixtures(), name)).unwrap()
+            });
+            assert_eq!(
+                Some(background_on_screen(screen.as_deref())),
+                case["want"].as_u64(),
+                "{}",
+                case["name"]
+            );
+        }
+        assert!(cases.len() >= 5);
+    }
+
+    #[test]
+    fn more_above_counts_in_ascii_digits() {
+        assert!(more_above(
+            "\u{2500}\u{2500} \u{2191} 4 more \u{2500}\u{2500}"
+        ));
+        assert!(more_above("\u{2191}12 more"));
+        // [0-9], as the Python's pattern: not every digit Unicode knows.
+        assert!(!more_above("\u{2191} \u{663} more"));
+        assert!(!more_above("\u{2191} \u{bd} more"));
+        assert!(!more_above("\u{2191}  4 more"));
+        assert!(!more_above("\u{2191} more"));
+        assert!(!more_above("\u{2191} 4more"));
+    }
+
+    #[test]
+    fn the_footer() {
+        for (line, want) in [
+            ("3 shells", 3),
+            ("x \u{b7} 3 shells \u{b7} y", 3),
+            ("  12 background tasks  ", 12),
+            ("1 task\u{b7}", 1),
+            ("\u{b7}2 agents", 2),
+            ("x \u{b7} 1 subagent", 1),
+            ("3 shellss", 0),
+            ("3shells", 0),
+            ("x 3 shells", 0),
+            ("3 shells x", 0),
+            ("shells", 0),
+            ("3 shells \u{b7} 4 tasks", 3),
+            ("3 shell x \u{b7} 4 tasks", 4),
+            ("a\n\x1b[2m 2 shells \x1b[0m\r\n\n  \n", 2),
+            ("2 shells\x1b[1;1H", 2),
+            ("2 shells\x1b[1~", 0),
+            ("", 0),
+        ] {
+            assert_eq!(background_on_screen(Some(line)), want, "{:?}", line);
+        }
+        assert_eq!(background_on_screen(None), 0);
+    }
 
     fn fixtures() -> String {
         format!("{}/../tests/fixtures", env!("CARGO_MANIFEST_DIR"))

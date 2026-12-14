@@ -47,15 +47,22 @@ fn blank(line: &[u8]) -> bool {
         .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | b'\x0b' | b'\x0c'))
 }
 
-fn seq(msg: &Map<String, Value>) -> i64 {
-    msg["seq"].as_i64().unwrap_or(i64::MAX)
+/// int(msg["seq"]): parse_mail_line() kept only whole numbers. One past
+/// i64 (a mailbox changed by hand) is still the number the next message
+/// counts on from, as in the Python.
+fn seq(msg: &Map<String, Value>) -> i128 {
+    let seq = msg.get("seq");
+    seq.and_then(Value::as_i64)
+        .map(i128::from)
+        .or_else(|| seq.and_then(Value::as_u64).map(i128::from))
+        .unwrap_or(0)
 }
 
 /// last_mail_seq(project): the newest message's number, 0 for an empty or
 /// missing mailbox, read from the end of the file. Another error opening
 /// or reading it (a folder, no permission) is Err, as the Python's open()
 /// raises it.
-pub fn last_mail_seq(project: &Project) -> std::io::Result<i64> {
+pub fn last_mail_seq(project: &Project) -> std::io::Result<i128> {
     let mut f = match std::fs::File::open(mail_path(project)) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
@@ -126,7 +133,7 @@ fn count(st: &Map<String, Value>, key: &str) -> i128 {
 /// snapshot's count).
 pub fn unread_mail_count(project: &Project) -> std::io::Result<i64> {
     let st = mail_state(project);
-    let last = i128::from(last_mail_seq(project)?);
+    let last = last_mail_seq(project)?;
     let upto = count(&st, "upto").min(last);
     let read_past: i128 = st.get("extra").and_then(Value::as_array).map_or(0, |a| {
         a.iter()
@@ -188,7 +195,7 @@ pub fn read_snapshot(project: &Project) -> Option<Map<String, Value>> {
 /// as absent: "members" keeps its objects with a string "name"; a "state"
 /// that isn't a string is none; "pending", "outbox" and "mail" that aren't
 /// whole numbers are 0.
-fn clean_snapshot(mut snap: Map<String, Value>) -> Map<String, Value> {
+pub fn clean_snapshot(mut snap: Map<String, Value>) -> Map<String, Value> {
     let members: Vec<Value> = match snap.remove("members") {
         Some(Value::Array(a)) => a
             .into_iter()

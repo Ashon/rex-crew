@@ -30,7 +30,7 @@ use crate::mail::{
 use crate::msglog::{is_plain_shell, log_message, rewrite_log, submit_delay, Entry, Trouble};
 use crate::paths::dirname;
 use crate::project::Project;
-use crate::pyrepr::{strip, truthy};
+use crate::pyrepr::{py_eq, strip, truthy};
 use crate::rex::{is_shell_process, Rex, World};
 use crate::screen::{prompt_input, Input};
 use crate::timefmt::{nap, now_iso, wall};
@@ -85,7 +85,7 @@ fn mail_with_src(
             continue;
         };
         if msg.get("src").and_then(Value::as_str) != Some(src)
-            || msg.get("from") != Some(sender)
+            || !py_eq(msg.get("from").unwrap_or(&Value::Null), sender)
             || msg.get("text").and_then(Value::as_str) != Some(strip(text))
         {
             continue;
@@ -131,7 +131,7 @@ pub fn mail_message(project: &Project, sender: &Value, text: &str, how: Filing) 
             }
         }
         let mut msg = Map::new();
-        let next = i128::from(last_mail_seq(project).map_err(failed)?) + 1;
+        let next = last_mail_seq(project).map_err(failed)? + 1;
         msg.insert("seq".into(), number(next));
         msg.insert("id".into(), json!(token(4)));
         msg.insert("at".into(), json!(now_iso()));
@@ -276,7 +276,8 @@ fn mail_notice(project: &Project, unread: &[Message]) -> String {
     let mut senders: Vec<&Value> = Vec::new();
     for m in unread {
         let from = m.get("from").unwrap_or(&Value::Null);
-        if !senders.contains(&from) {
+        // `not in`: by ==, so 1, 1.0 and true are one sender.
+        if !senders.iter().any(|s| py_eq(s, from)) {
             senders.push(from);
         }
     }

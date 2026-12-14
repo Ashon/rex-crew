@@ -33,8 +33,12 @@ mod project;
 mod pyrepr;
 mod relay;
 mod rex;
+mod rexconf;
+mod rows;
 mod screen;
 mod selfstart;
+mod sessions;
+mod snapshot;
 #[allow(dead_code)]
 mod timefmt;
 mod width;
