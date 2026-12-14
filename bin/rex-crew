@@ -1074,6 +1074,13 @@ class Project:
             for d, key, read in put_back:
                 d[key] = read
 
+    def set_field(self, d, key, value):
+        """Set a member's field on purpose: save_config() writes this value,
+        also when it is what a bad one was read as (`add dev --agent claude`
+        is how a bad "agent" is repaired)."""
+        self.read_as = [r for r in self.read_as if not (r[0] is d and r[1] == key)]
+        d[key] = value
+
     def unusable(self, name):
         """The first field that keeps the leader or a member from being
         started: (key, the value as written), or None."""
@@ -4331,11 +4338,11 @@ def cmd_add(args):
         member = {"name": args.name, "agent": args.agent or "claude", "role": ""}
         project.config["crew"].append(member)
     if args.agent:
-        member["agent"] = args.agent
+        project.set_field(member, "agent", args.agent)
     if args.role is not None:
-        member["role"] = args.role
+        project.set_field(member, "role", args.role)
     if args.cwd is not None:
-        member["cwd"] = args.cwd
+        project.set_field(member, "cwd", args.cwd)
     if args.arg is not None:
         member["args"] = list(args.arg)
     project.preset(member["agent"])  # validates the agent name
@@ -4531,13 +4538,15 @@ def cmd_remove(args):
     project.save_config()
     with project.lock():
         rec = project.state["crew"].pop(args.name, None)
+        # A pane id that isn't text names no pane (a state file edited by hand).
+        block = text_or(rec.get("block_id"), None) if rec else None
         err = None
-        if args.close and rec and rec.get("block_id"):
-            err = Rex().close_block(rec["block_id"])
+        if args.close and block:
+            err = Rex().close_block(block)
         project.save_state()
     print("removed %s" % args.name)
     if err:
-        raise CrewError("but its pane %s is still open: %s" % (rec["block_id"], err))
+        raise CrewError("but its pane %s is still open: %s" % (block, err))
 
 
 def panes_to_start(project, world, adopt_block=None):

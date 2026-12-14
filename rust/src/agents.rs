@@ -1,16 +1,20 @@
 //! The agents a crew can run and what each takes: AGENT_PRESETS,
 //! Project.preset(), and a member's effort and model with where each comes
-//! from (member_setting(), agent_own_default(), settings_summary()), as
+//! from (member_setting(), agent_own_default(), settings_summary()), and
+//! setting one (check_setting(), apply_setting(), apply_default()), as
 //! bin/rex-crew has them.
+
+use std::collections::BTreeSet;
 
 use serde_json::{json, Map, Value};
 
+use crate::cmd::log::py_str;
 use crate::crew_err;
 use crate::error::Result;
 use crate::fsx::read_json;
 use crate::paths::{basename, expanduser, join, join_all, normpath, var_set};
 use crate::project::{get_str, Project, SETTINGS};
-use crate::pyrepr::{is_space, str_repr, strip};
+use crate::pyrepr::{is_space, str_repr, strip, truthy};
 use crate::selfstart::{cli_name, shlex_quote};
 
 const CODEX_STATUS_LINE: &str = "tui.status_line=[\"thread-title\",\"run-state\",\
@@ -201,6 +205,245 @@ pub fn uses_placeholder(preset: &Map<String, Value>, key: &str) -> bool {
 /// setting_supported(preset, key).
 pub fn setting_supported(preset: &Map<String, Value>, key: &str) -> bool {
     present(preset, &format!("{}_args", key)) || uses_placeholder(preset, key)
+}
+
+/// effort_levels(preset): the effort levels an agent takes; none when it
+/// takes any.
+pub fn effort_levels(preset: &Map<String, Value>) -> Vec<&str> {
+    str_list(preset.get("efforts"))
+}
+
+/// check_setting(project, agent, key, value): refuses an effort the agent
+/// doesn't accept; a note when it ignores the setting.
+pub fn check_setting(
+    project: &Project,
+    agent: &str,
+    key: &str,
+    value: &str,
+) -> Result<Option<String>> {
+    let preset = preset(project, agent)?;
+    if !setting_supported(&preset, key) {
+        return Ok(Some(format!(
+            "{} has no {} option; it is ignored for this agent",
+            agent, key
+        )));
+    }
+    let levels = effort_levels(&preset);
+    if key == "effort" && !levels.is_empty() && !levels.contains(&value) {
+        return Err(crew_err!(
+            "{} takes effort {}, not {}",
+            agent,
+            levels.join(", "),
+            str_repr(value)
+        ));
+    }
+    Ok(None)
+}
+
+/// CLEAR_VALUES: what clears a setting.
+pub fn clears(value: &str) -> bool {
+    value.is_empty() || value == "default"
+}
+
+/// apply_setting(project, target, key, value): set or clear (value
+/// "default") an effort or model on a member or the leader. `target` is a
+/// copy of its config for the caller to put back; the notes to print. (The
+/// Python's branch for a target without an "agent" is never taken: every
+/// member and the leader have one once the config is read.)
+pub fn apply_setting(
+    project: &Project,
+    target: &mut Map<String, Value>,
+    key: &str,
+    value: &str,
+) -> Result<Vec<String>> {
+    if clears(value) {
+        target.shift_remove(key);
+        return Ok(Vec::new());
+    }
+    let member = Value::Object(target.clone());
+    let agent = agent_of(&member);
+    let mut notes = Vec::new();
+    notes.extend(check_setting(project, agent, key, value)?);
+    let raw = raw_setting_args(&preset(project, agent)?, &member, key);
+    if !raw.is_empty() {
+        notes.push(format!(
+            "\"args\" sets the {} too ({}) and wins; remove it with `rex-crew add {} --arg ...` \
+             to use this setting",
+            key,
+            raw.join(" "),
+            member
+                .get("name")
+                .map(|n| py_str(Some(n)))
+                .unwrap_or_default()
+        ));
+    }
+    target.insert(key.to_string(), json!(value));
+    Ok(notes)
+}
+
+/// default_models(project): the crew's default model per agent. A plain
+/// string (from before) counts for the leader's agent only.
+pub fn default_models(project: &Project) -> Map<String, Value> {
+    match project.config.get("defaults").and_then(|d| d.get("model")) {
+        Some(Value::Object(models)) => models.clone(),
+        Some(Value::String(model)) if !model.is_empty() => {
+            let mut models = Map::new();
+            models.insert(agent_of(&leader_cfg(project)).to_string(), json!(model));
+            models
+        }
+        _ => Map::new(),
+    }
+}
+
+/// apply_default(project, key, value, agent): set or clear (value "default")
+/// a crew default in project.config. The effort is shared: refused when no
+/// agent of the crew (the leader's included) takes it, a note for those that
+/// don't. The model is per agent, the leader's agent unless given. The notes
+/// to print. Nothing is changed when it refuses.
+pub fn apply_default(
+    project: &mut Project,
+    key: &str,
+    value: &str,
+    agent: Option<&str>,
+) -> Result<Vec<String>> {
+    let mut defaults = match project.config.get("defaults") {
+        Some(Value::Object(d)) => d.clone(),
+        _ => Map::new(),
+    };
+    let leader_agent = agent_of(&leader_cfg(project)).to_string();
+    let member_agents: BTreeSet<String> = project
+        .members()
+        .iter()
+        .map(|m| agent_of(m).to_string())
+        .collect();
+    let agent = agent.filter(|a| !a.is_empty());
+    let mut notes = Vec::new();
+    if key == "effort" {
+        if agent.is_some() {
+            return Err(crew_err!(
+                "--agent goes with model; the effort default is shared and each agent checks it \
+                 against its own levels"
+            ));
+        }
+        if clears(value) {
+            defaults.shift_remove("effort");
+        } else {
+            let mut all = member_agents.clone();
+            all.insert(leader_agent.clone());
+            let (mut takers, mut levels) = (0, Vec::new());
+            for a in &all {
+                // Not built in or defined: passed through.
+                let Some(preset) = known_preset(project, a) else {
+                    takers += 1;
+                    continue;
+                };
+                if !setting_supported(&preset, "effort") {
+                    if member_agents.contains(a) {
+                        notes.push(format!("{} has no effort option; its members ignore it", a));
+                    }
+                    continue;
+                }
+                let takes = effort_levels(&preset);
+                if !takes.is_empty() && !takes.contains(&value) {
+                    levels.push(format!("{}: {}", a, takes.join(", ")));
+                    if member_agents.contains(a) {
+                        notes.push(format!(
+                            "{} doesn't take effort {}; its members start without it",
+                            a,
+                            str_repr(value)
+                        ));
+                    }
+                } else {
+                    takers += 1;
+                }
+            }
+            if takers == 0 && !levels.is_empty() {
+                return Err(crew_err!(
+                    "no agent of this crew takes effort {} ({})",
+                    str_repr(value),
+                    levels.join("; ")
+                ));
+            }
+            defaults.insert("effort".to_string(), json!(value));
+        }
+    } else {
+        // A named --agent must exist (a typo would store a model nobody
+        // gets); the leader's own agent passes through like it does
+        // everywhere else.
+        let preset = match agent {
+            Some(named) => Some(preset(project, named)?),
+            None => known_preset(project, &leader_agent),
+        };
+        let agent = agent.unwrap_or(&leader_agent);
+        let mut models = default_models(project);
+        if clears(value) {
+            models.shift_remove(agent);
+        } else {
+            if preset.is_some_and(|p| !setting_supported(&p, "model")) {
+                return Err(crew_err!("{} has no model option", agent));
+            }
+            models.insert(agent.to_string(), json!(value));
+            if !member_agents.contains(agent) {
+                notes.push(format!("no crew member runs {} yet", agent));
+            }
+        }
+        if models.is_empty() {
+            defaults.shift_remove("model");
+        } else {
+            defaults.insert("model".to_string(), Value::Object(models));
+        }
+    }
+    if let Value::Object(config) = &mut project.config {
+        if defaults.is_empty() {
+            config.shift_remove("defaults");
+        } else {
+            config.insert("defaults".to_string(), Value::Object(defaults));
+        }
+    }
+    Ok(notes)
+}
+
+/// default_reach(project, key, agent): which members a crew default reaches,
+/// as text.
+pub fn default_reach(project: &Project, key: &str, agent: Option<&str>) -> String {
+    let leader = leader_cfg(project);
+    let agent = agent.filter(|a| !a.is_empty()).unwrap_or(agent_of(&leader));
+    let (members, what): (Vec<&Value>, String) = if key == "model" {
+        (
+            project
+                .members()
+                .iter()
+                .filter(|m| agent_of(m) == agent)
+                .collect(),
+            format!("{} members", agent),
+        )
+    } else {
+        (
+            project.members().iter().collect(),
+            "crew members".to_string(),
+        )
+    };
+    let names = |own: bool| -> Vec<&str> {
+        members
+            .iter()
+            .filter(|m| m.get(key).is_some_and(truthy) == own)
+            .map(|m| name_of(m))
+            .collect()
+    };
+    let (yours, own) = (names(false), names(true));
+    let mut text = format!(
+        "{}: {}",
+        what,
+        if yours.is_empty() {
+            "none yet".to_string()
+        } else {
+            yours.join(", ")
+        }
+    );
+    if !own.is_empty() {
+        text.push_str(&format!("; {} keep their own", own.join(", ")));
+    }
+    text
 }
 
 /// raw_setting_args(preset, member, key): raw "args" that already set this

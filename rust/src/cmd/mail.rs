@@ -12,7 +12,7 @@ use crate::args::{self, Arg, Spec, Val};
 use crate::cli::{shown, Invocation};
 use crate::crew_err;
 use crate::error::Result;
-use crate::fsx::{makedirs, write_json, FsError};
+use crate::fsx::{makedirs_named, write_json, FsError};
 use crate::jsonfmt::{dumps, Shape};
 use crate::mail::{mail_path, mail_state, mail_state_path, parse_mail_line};
 use crate::out;
@@ -48,7 +48,7 @@ fn mail_lock(project: &Project) -> std::result::Result<File, FsError> {
         path: path.clone(),
         err,
     };
-    makedirs(std::path::Path::new(&dirname(&path))).map_err(failed)?;
+    makedirs_named(&dirname(&path))?;
     // open(path, "a"), as the Python opens it.
     let file = OpenOptions::new()
         .append(true)

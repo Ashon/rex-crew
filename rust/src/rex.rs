@@ -191,4 +191,23 @@ impl Rex {
         }
         Ok(ran)
     }
+
+    /// rex.close_block(block): close a pane wherever it is. None when it
+    /// closed, else why not.
+    pub fn close_block(&self, block: &str) -> Result<Option<String>> {
+        let ran = self.run(&["block", "close", "-s", block, block], None, false)?;
+        if ran.code == 0 {
+            return Ok(None);
+        }
+        let said = first_line(if ran.stderr.is_empty() {
+            &ran.stdout
+        } else {
+            &ran.stderr
+        });
+        Ok(Some(if said.is_empty() {
+            format!("exit status {}", ran.code)
+        } else {
+            said.to_string()
+        }))
+    }
 }

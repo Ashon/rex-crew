@@ -92,6 +92,28 @@ pub fn makedirs(path: &std::path::Path) -> std::io::Result<()> {
     }
 }
 
+/// os.makedirs(path, exist_ok=True) where the Python lets the OSError
+/// through: it names the folder mkdir failed on (OSError.filename), which
+/// may be one above path.
+pub fn makedirs_named(path: &str) -> Result<(), FsError> {
+    let at = std::path::Path::new(path);
+    if let Some(parent) = at.parent().and_then(|p| p.to_str()) {
+        if !parent.is_empty() && !std::path::Path::new(parent).exists() {
+            match makedirs_named(parent) {
+                Err(e) if e.err.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+                _ => {}
+            }
+        }
+    }
+    match fs::create_dir(at) {
+        Err(err) if !at.is_dir() => Err(FsError {
+            path: path.to_string(),
+            err,
+        }),
+        _ => Ok(()),
+    }
+}
+
 /// write_json(path, data): the parent made, the pretty shape plus "\n"
 /// written to PATH.tmp.PID, then renamed over PATH. When that fails, the
 /// temp file is removed and the error names PATH itself. A file where its

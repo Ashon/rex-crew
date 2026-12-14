@@ -149,6 +149,32 @@ class MalformedStateTest(CliCase):
                 self.assertEqual({k: dev[k] for k in fields}, fields)
                 self.set_dev(agent="claude", cwd=None)
 
+    def test_add_sets_a_field_even_to_what_the_bad_one_read_as(self):
+        # `add dev --agent claude` is how a bad "agent" is repaired. It said
+        # "updated" and left the file as it was, when the new value was what
+        # the bad one had been read as.
+        for fields, option, value in (({"agent": 5}, "--agent", "claude"),
+                                      ({"agent": ""}, "--agent", "claude"),
+                                      ({"agent": 5}, "--agent", "codex"),
+                                      ({"role": ["a", "b"]}, "--role", "a b"),
+                                      ({"role": 5}, "--role", ""),
+                                      ({"cwd": 5}, "--cwd", "sub")):
+            with self.subTest(fields=fields, value=value):
+                path = self.set_dev(**fields)
+                self.ok("add", "dev", option, value, cwd=self.root)
+                dev = [m for m in self.read_json(path)["crew"] if m["name"] == "dev"][0]
+                self.assertEqual(dev[option[2:]], value)
+                self.set_dev(agent="claude", cwd=None, role="")
+        # A field the command doesn't name stays as written.
+        path = self.set_dev(agent=5, cwd=7, role=["a"])
+        self.ok("add", "dev", "--effort", "high", cwd=self.root)
+        dev = [m for m in self.read_json(path)["crew"] if m["name"] == "dev"][0]
+        self.assertEqual((dev["agent"], dev["cwd"], dev["role"]), (5, 7, ["a"]))
+        self.ok("add", "dev", "--role", "x", cwd=self.root)
+        dev = [m for m in self.read_json(path)["crew"] if m["name"] == "dev"][0]
+        self.assertEqual((dev["agent"], dev["cwd"], dev["role"]), (5, 7, "x"))
+        self.set_dev(agent="claude", cwd=None, role="")
+
     def test_a_bad_leader_agent_reads_as_the_one_started(self):
         path = self.home_crew_path("demo")
         for agent in (None, 5, ""):

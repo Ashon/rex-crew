@@ -2,19 +2,21 @@
 //! (config_home()/crews/NAME/crew.json, whose "root" is the directory they
 //! work in), repo crews (ROOT/.rex-crew/crew.json), the registry
 //! (state_home()/projects.json), validate_config() and class Project.
-//! Reading only: writing the config and state comes with the commands that
-//! write them.
+//! Writing: Project::save_config(), save_state(), and lock(), the project's
+//! lock (L) as a guard.
 
 use crate::crew_err;
 use crate::error::{CrewError, Result};
-use crate::fsx::read_json;
+use crate::fsx::{makedirs_named, read_json, strerror, write_json, FsError};
 use crate::paths::{
     abspath, basename, config_home, dirname, expanduser, is_file, join, join_all, realpath,
     state_home,
 };
 use crate::pyrepr::{repr, str_repr, strip, truthy};
+use crate::timefmt::now_iso;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
+use std::fs::{File, OpenOptions};
 use std::sync::Mutex;
 
 pub const CONFIG_DIR: &str = ".rex-crew";
@@ -405,7 +407,7 @@ fn read_fields(
 /// leader, 2026-12-14). A bad "agent" reads as the agent its pane was
 /// started with (else "claude"), a bad "cwd" as none (null), a "role" as
 /// role_text(). Only starting that pane refuses (Project::check_startable).
-/// Writing crew.json must put `written` back (save_config, when ported).
+/// Writing crew.json puts `written` back (Project::save_config).
 pub fn read_member_fields(cfg: &mut Value, state: &Map<String, Value>) -> Vec<ReadAs> {
     let mut read_as = Vec::new();
     if let Some(Value::Object(leader)) = cfg.get_mut("leader") {
@@ -439,7 +441,7 @@ impl Kind {
     }
 }
 
-/// class Project, as far as reading goes.
+/// class Project.
 pub struct Project {
     pub config_path: String,
     pub definition_dir: String,
@@ -582,6 +584,97 @@ impl Project {
         Ok(())
     }
 
+    /// The leader's or a member's config, to read or to change a field that
+    /// read_member_fields() doesn't read (set_field() for those it does).
+    pub fn person_mut(&mut self, who: &str) -> Option<&mut Map<String, Value>> {
+        let person = if who == "leader" {
+            self.config.get_mut("leader")
+        } else {
+            let crew = self.config.get_mut("crew").and_then(Value::as_array_mut);
+            crew.and_then(|c| c.iter_mut().find(|m| m["name"].as_str() == Some(who)))
+        };
+        person.and_then(Value::as_object_mut)
+    }
+
+    /// project.set_field(d, key, value): set a field of the leader or a
+    /// member on purpose. save_config() writes this value, also when it is
+    /// what a bad one was read as (`add dev --agent claude` is how a bad
+    /// "agent" is repaired). Nothing happens for someone not in the crew.
+    pub fn set_field(&mut self, who: &str, key: &str, value: Value) {
+        self.read_as.retain(|r| !(r.who == who && r.key == key));
+        if let Some(person) = self.person_mut(who) {
+            person.insert(key.to_string(), value);
+        }
+    }
+
+    /// project.save_config(): write crew.json. A member field that
+    /// read_member_fields() read as something else is written as the user
+    /// wrote it, unless a command has set it since: for each such field of
+    /// someone still in the crew whose value is still what was read, what
+    /// was written goes to the file. (The Python tells "still in the crew"
+    /// by the dict itself; here it is the name, which no command gives to
+    /// another member's dict.)
+    pub fn save_config(&self) -> Result<()> {
+        let mut config = self.config.clone();
+        for field in &self.read_as {
+            let person = if field.who == "leader" {
+                config.get_mut("leader")
+            } else {
+                let crew = config.get_mut("crew").and_then(Value::as_array_mut);
+                crew.and_then(|c| {
+                    c.iter_mut()
+                        .find(|m| m["name"].as_str() == Some(&field.who))
+                })
+            };
+            if let Some(Value::Object(d)) = person {
+                if d.get(field.key) == Some(&field.read) {
+                    d.insert(field.key.to_string(), field.written.clone());
+                }
+            }
+        }
+        Ok(write_json(&self.config_path, &config)?)
+    }
+
+    /// project.save_state(): the state file, with the root and the time.
+    pub fn save_state(&mut self) -> Result<()> {
+        self.state.insert("root".to_string(), json!(self.root));
+        self.state
+            .insert("updated_at".to_string(), json!(now_iso()));
+        Ok(write_json(
+            &self.state_path,
+            &Value::Object(self.state.clone()),
+        )?)
+    }
+
+    /// `with project.lock():` the project's lock (L), held until the guard
+    /// goes: flock on state_home()/projects/NAME.lock, opened as the Python
+    /// opens it ("w"), so the two sides exclude each other. The state is
+    /// read again once the lock is ours: another process may have changed
+    /// it while we waited. The mailbox's lock (M) may be taken inside it,
+    /// never the other way around.
+    pub fn lock(&mut self) -> Result<Locked<'_>> {
+        let path = project_file(&self.name, ".lock");
+        makedirs_named(&dirname(&path))?;
+        let failed = |err| FsError {
+            path: path.clone(),
+            err,
+        };
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&path)
+            .map_err(failed)?;
+        // fcntl.flock's OSError names no file: the line is the reason alone.
+        file.lock().map_err(|e| CrewError(strerror(&e)))?;
+        // A state that can't be read: the file closes, and the lock goes.
+        self.state = read_project_state(&self.state_path)?;
+        Ok(Locked {
+            project: self,
+            file,
+        })
+    }
+
     /// "home crew, PATH" or "repo crew, PATH".
     pub fn where_(&self) -> String {
         format!("{} crew, {}", self.kind.word(), self.config_path)
@@ -593,6 +686,36 @@ impl Project {
             Kind::Repo => &self.root,
             Kind::Home => &self.definition_dir,
         }
+    }
+}
+
+/// A project whose lock (L) this process holds: what `with project.lock():`
+/// runs in. It stands for the project (Deref), and lets the lock go when
+/// dropped. Taking the lock borrows the project, so a second lock() on it
+/// can't be written while this one lives: flock on a second open of the
+/// file would wait forever (the Python keeps a lock_held flag for that).
+/// What must run under the lock takes a `&mut Locked`.
+pub struct Locked<'a> {
+    project: &'a mut Project,
+    file: File,
+}
+
+impl std::ops::Deref for Locked<'_> {
+    type Target = Project;
+    fn deref(&self) -> &Project {
+        self.project
+    }
+}
+
+impl std::ops::DerefMut for Locked<'_> {
+    fn deref_mut(&mut self) -> &mut Project {
+        self.project
+    }
+}
+
+impl Drop for Locked<'_> {
+    fn drop(&mut self) {
+        let _ = self.file.unlock(); // closing it would do the same
     }
 }
 

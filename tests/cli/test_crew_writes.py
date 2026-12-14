@@ -245,6 +245,19 @@ class RemoveCloseTest(CliCase):
         self.assertEqual([m["name"] for m in self.crew_json("demo")["crew"]], ["dev"])
         self.assertEqual(sorted(self.state("demo")["crew"]), ["dev"])
 
+    def test_close_with_a_pane_id_that_isnt_text(self):
+        # Each was a traceback before: no pane to close, so none is asked for.
+        for block in (5, ["block:x"], True, {"id": "block:x"}, "", None):
+            with self.subTest(block=block):
+                self.ok("add", "tmp", "--agent", "shell", cwd=self.root)
+                st = self.state("demo")
+                st["crew"]["tmp"] = {"block_id": block, "agent": "shell"}
+                self.write_json(os.path.join(self.state_home, "projects", "demo.json"), st)
+                r = self.run_cli("remove", "tmp", "--close", cwd=self.root)
+                self.assertEqual((r.code, r.out, r.err), (0, "removed tmp\n", ""))
+                self.assertEqual(sorted(self.state("demo")["crew"]), ["dev", "rev"])
+        self.assertEqual(self.rex_calls(), [])
+
     def test_close_without_rex(self):
         self.env["REX_BIN"] = os.path.join(self.base, "no-such-rex")
         r = self.fails("remove", "dev", "--close", cwd=self.root)

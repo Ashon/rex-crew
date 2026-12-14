@@ -10,11 +10,14 @@ use crate::identity::resolve_project;
 use crate::out;
 use crate::project::Project;
 
+pub mod add;
 pub mod brief;
 pub mod config;
 pub mod log;
 pub mod mail;
 pub mod peek;
+pub mod remove;
+pub mod set;
 pub mod statusline;
 pub mod version;
 pub mod whoami;
@@ -35,6 +38,9 @@ pub const TABLE: &[(&str, Run)] = &[
     ("mail", mail::run),
     ("brief", brief::run),
     ("peek", peek::run),
+    ("set", set::run),
+    ("add", add::run),
+    ("remove", remove::run),
 ];
 
 /// The command's entry point, if this binary runs it.
