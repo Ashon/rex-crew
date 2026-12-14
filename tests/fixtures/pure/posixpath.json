@@ -1,0 +1,582 @@
+{
+ "function": "posixpath",
+ "about": "os.path's posixpath functions the native side reimplements (paths.rs): normpath (two leading slashes kept, three become one), dirname, basename.",
+ "cases": [
+  {
+   "name": "normpath ''",
+   "args": [
+    "normpath",
+    ""
+   ],
+   "want": "."
+  },
+  {
+   "name": "normpath '.'",
+   "args": [
+    "normpath",
+    "."
+   ],
+   "want": "."
+  },
+  {
+   "name": "normpath '/'",
+   "args": [
+    "normpath",
+    "/"
+   ],
+   "want": "/"
+  },
+  {
+   "name": "normpath '//'",
+   "args": [
+    "normpath",
+    "//"
+   ],
+   "want": "//"
+  },
+  {
+   "name": "normpath '///'",
+   "args": [
+    "normpath",
+    "///"
+   ],
+   "want": "/"
+  },
+  {
+   "name": "normpath '////a'",
+   "args": [
+    "normpath",
+    "////a"
+   ],
+   "want": "/a"
+  },
+  {
+   "name": "normpath '//a//b/'",
+   "args": [
+    "normpath",
+    "//a//b/"
+   ],
+   "want": "//a/b"
+  },
+  {
+   "name": "normpath 'a/b/../c'",
+   "args": [
+    "normpath",
+    "a/b/../c"
+   ],
+   "want": "a/c"
+  },
+  {
+   "name": "normpath '../a'",
+   "args": [
+    "normpath",
+    "../a"
+   ],
+   "want": "../a"
+  },
+  {
+   "name": "normpath 'a/../..'",
+   "args": [
+    "normpath",
+    "a/../.."
+   ],
+   "want": ".."
+  },
+  {
+   "name": "normpath '/..'",
+   "args": [
+    "normpath",
+    "/.."
+   ],
+   "want": "/"
+  },
+  {
+   "name": "normpath '/../a'",
+   "args": [
+    "normpath",
+    "/../a"
+   ],
+   "want": "/a"
+  },
+  {
+   "name": "normpath './a/./b/.'",
+   "args": [
+    "normpath",
+    "./a/./b/."
+   ],
+   "want": "a/b"
+  },
+  {
+   "name": "normpath 'a//b'",
+   "args": [
+    "normpath",
+    "a//b"
+   ],
+   "want": "a/b"
+  },
+  {
+   "name": "normpath 'a/b/'",
+   "args": [
+    "normpath",
+    "a/b/"
+   ],
+   "want": "a/b"
+  },
+  {
+   "name": "normpath '/a/b/../../..'",
+   "args": [
+    "normpath",
+    "/a/b/../../.."
+   ],
+   "want": "/"
+  },
+  {
+   "name": "normpath '../../x'",
+   "args": [
+    "normpath",
+    "../../x"
+   ],
+   "want": "../../x"
+  },
+  {
+   "name": "normpath 'a/..'",
+   "args": [
+    "normpath",
+    "a/.."
+   ],
+   "want": "."
+  },
+  {
+   "name": "normpath '~/x'",
+   "args": [
+    "normpath",
+    "~/x"
+   ],
+   "want": "~/x"
+  },
+  {
+   "name": "normpath 'a/.../b'",
+   "args": [
+    "normpath",
+    "a/.../b"
+   ],
+   "want": "a/.../b"
+  },
+  {
+   "name": "normpath 'x/..y/z'",
+   "args": [
+    "normpath",
+    "x/..y/z"
+   ],
+   "want": "x/..y/z"
+  },
+  {
+   "name": "normpath '/a/./../b'",
+   "args": [
+    "normpath",
+    "/a/./../b"
+   ],
+   "want": "/b"
+  },
+  {
+   "name": "normpath '//a/../..'",
+   "args": [
+    "normpath",
+    "//a/../.."
+   ],
+   "want": "//"
+  },
+  {
+   "name": "normpath 'é/ü/../ç'",
+   "args": [
+    "normpath",
+    "é/ü/../ç"
+   ],
+   "want": "é/ç"
+  },
+  {
+   "name": "dirname ''",
+   "args": [
+    "dirname",
+    ""
+   ],
+   "want": ""
+  },
+  {
+   "name": "dirname '.'",
+   "args": [
+    "dirname",
+    "."
+   ],
+   "want": ""
+  },
+  {
+   "name": "dirname '/'",
+   "args": [
+    "dirname",
+    "/"
+   ],
+   "want": "/"
+  },
+  {
+   "name": "dirname '//'",
+   "args": [
+    "dirname",
+    "//"
+   ],
+   "want": "//"
+  },
+  {
+   "name": "dirname '///'",
+   "args": [
+    "dirname",
+    "///"
+   ],
+   "want": "///"
+  },
+  {
+   "name": "dirname '////a'",
+   "args": [
+    "dirname",
+    "////a"
+   ],
+   "want": "////"
+  },
+  {
+   "name": "dirname '//a//b/'",
+   "args": [
+    "dirname",
+    "//a//b/"
+   ],
+   "want": "//a//b"
+  },
+  {
+   "name": "dirname 'a/b/../c'",
+   "args": [
+    "dirname",
+    "a/b/../c"
+   ],
+   "want": "a/b/.."
+  },
+  {
+   "name": "dirname '../a'",
+   "args": [
+    "dirname",
+    "../a"
+   ],
+   "want": ".."
+  },
+  {
+   "name": "dirname 'a/../..'",
+   "args": [
+    "dirname",
+    "a/../.."
+   ],
+   "want": "a/.."
+  },
+  {
+   "name": "dirname '/..'",
+   "args": [
+    "dirname",
+    "/.."
+   ],
+   "want": "/"
+  },
+  {
+   "name": "dirname '/../a'",
+   "args": [
+    "dirname",
+    "/../a"
+   ],
+   "want": "/.."
+  },
+  {
+   "name": "dirname './a/./b/.'",
+   "args": [
+    "dirname",
+    "./a/./b/."
+   ],
+   "want": "./a/./b"
+  },
+  {
+   "name": "dirname 'a//b'",
+   "args": [
+    "dirname",
+    "a//b"
+   ],
+   "want": "a"
+  },
+  {
+   "name": "dirname 'a/b/'",
+   "args": [
+    "dirname",
+    "a/b/"
+   ],
+   "want": "a/b"
+  },
+  {
+   "name": "dirname '/a/b/../../..'",
+   "args": [
+    "dirname",
+    "/a/b/../../.."
+   ],
+   "want": "/a/b/../.."
+  },
+  {
+   "name": "dirname '../../x'",
+   "args": [
+    "dirname",
+    "../../x"
+   ],
+   "want": "../.."
+  },
+  {
+   "name": "dirname 'a/..'",
+   "args": [
+    "dirname",
+    "a/.."
+   ],
+   "want": "a"
+  },
+  {
+   "name": "dirname '~/x'",
+   "args": [
+    "dirname",
+    "~/x"
+   ],
+   "want": "~"
+  },
+  {
+   "name": "dirname 'a/.../b'",
+   "args": [
+    "dirname",
+    "a/.../b"
+   ],
+   "want": "a/..."
+  },
+  {
+   "name": "dirname 'x/..y/z'",
+   "args": [
+    "dirname",
+    "x/..y/z"
+   ],
+   "want": "x/..y"
+  },
+  {
+   "name": "dirname '/a/./../b'",
+   "args": [
+    "dirname",
+    "/a/./../b"
+   ],
+   "want": "/a/./.."
+  },
+  {
+   "name": "dirname '//a/../..'",
+   "args": [
+    "dirname",
+    "//a/../.."
+   ],
+   "want": "//a/.."
+  },
+  {
+   "name": "dirname 'é/ü/../ç'",
+   "args": [
+    "dirname",
+    "é/ü/../ç"
+   ],
+   "want": "é/ü/.."
+  },
+  {
+   "name": "basename ''",
+   "args": [
+    "basename",
+    ""
+   ],
+   "want": ""
+  },
+  {
+   "name": "basename '.'",
+   "args": [
+    "basename",
+    "."
+   ],
+   "want": "."
+  },
+  {
+   "name": "basename '/'",
+   "args": [
+    "basename",
+    "/"
+   ],
+   "want": ""
+  },
+  {
+   "name": "basename '//'",
+   "args": [
+    "basename",
+    "//"
+   ],
+   "want": ""
+  },
+  {
+   "name": "basename '///'",
+   "args": [
+    "basename",
+    "///"
+   ],
+   "want": ""
+  },
+  {
+   "name": "basename '////a'",
+   "args": [
+    "basename",
+    "////a"
+   ],
+   "want": "a"
+  },
+  {
+   "name": "basename '//a//b/'",
+   "args": [
+    "basename",
+    "//a//b/"
+   ],
+   "want": ""
+  },
+  {
+   "name": "basename 'a/b/../c'",
+   "args": [
+    "basename",
+    "a/b/../c"
+   ],
+   "want": "c"
+  },
+  {
+   "name": "basename '../a'",
+   "args": [
+    "basename",
+    "../a"
+   ],
+   "want": "a"
+  },
+  {
+   "name": "basename 'a/../..'",
+   "args": [
+    "basename",
+    "a/../.."
+   ],
+   "want": ".."
+  },
+  {
+   "name": "basename '/..'",
+   "args": [
+    "basename",
+    "/.."
+   ],
+   "want": ".."
+  },
+  {
+   "name": "basename '/../a'",
+   "args": [
+    "basename",
+    "/../a"
+   ],
+   "want": "a"
+  },
+  {
+   "name": "basename './a/./b/.'",
+   "args": [
+    "basename",
+    "./a/./b/."
+   ],
+   "want": "."
+  },
+  {
+   "name": "basename 'a//b'",
+   "args": [
+    "basename",
+    "a//b"
+   ],
+   "want": "b"
+  },
+  {
+   "name": "basename 'a/b/'",
+   "args": [
+    "basename",
+    "a/b/"
+   ],
+   "want": ""
+  },
+  {
+   "name": "basename '/a/b/../../..'",
+   "args": [
+    "basename",
+    "/a/b/../../.."
+   ],
+   "want": ".."
+  },
+  {
+   "name": "basename '../../x'",
+   "args": [
+    "basename",
+    "../../x"
+   ],
+   "want": "x"
+  },
+  {
+   "name": "basename 'a/..'",
+   "args": [
+    "basename",
+    "a/.."
+   ],
+   "want": ".."
+  },
+  {
+   "name": "basename '~/x'",
+   "args": [
+    "basename",
+    "~/x"
+   ],
+   "want": "x"
+  },
+  {
+   "name": "basename 'a/.../b'",
+   "args": [
+    "basename",
+    "a/.../b"
+   ],
+   "want": "b"
+  },
+  {
+   "name": "basename 'x/..y/z'",
+   "args": [
+    "basename",
+    "x/..y/z"
+   ],
+   "want": "z"
+  },
+  {
+   "name": "basename '/a/./../b'",
+   "args": [
+    "basename",
+    "/a/./../b"
+   ],
+   "want": "b"
+  },
+  {
+   "name": "basename '//a/../..'",
+   "args": [
+    "basename",
+    "//a/../.."
+   ],
+   "want": ".."
+  },
+  {
+   "name": "basename 'é/ü/../ç'",
+   "args": [
+    "basename",
+    "é/ü/../ç"
+   ],
+   "want": "ç"
+  }
+ ]
+}

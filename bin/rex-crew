@@ -832,7 +832,29 @@ def registry_path():
 
 
 def load_registry():
-    return read_json(registry_path(), {}) or {}
+    """name -> {"root", "config"}. An entry (or a whole file) of another shape
+    is left out, and so is a "root" or "config" that isn't a string: they
+    can't name a crew."""
+    reg = read_json(registry_path(), {}) or {}
+    if not isinstance(reg, dict):
+        return {}
+    return {k: {f: x for f, x in v.items() if f not in ("root", "config") or isinstance(x, str)}
+            for k, v in reg.items() if isinstance(v, dict)}
+
+
+def read_project_state(path):
+    """A project's state file: an object whose "crew" maps names to records,
+    and whose "leader" (when there is one) is a record. Parts of another
+    shape are left out (the next save drops them)."""
+    st = read_json(path, {}) or {}
+    if not isinstance(st, dict):
+        st = {}
+    crew = st.get("crew")
+    st["crew"] = {k: v for k, v in crew.items() if isinstance(v, dict)} \
+        if isinstance(crew, dict) else {}
+    if "leader" in st and not isinstance(st["leader"], dict):
+        del st["leader"]
+    return st
 
 
 def registered_config(entry):
@@ -879,7 +901,7 @@ def validate_config(cfg, path):
     seen = set()
     for m in cfg["crew"]:
         name = m.get("name") if isinstance(m, dict) else None
-        if not name or not NAME_RE.match(name) or name in RESERVED_NAMES:
+        if not isinstance(name, str) or not NAME_RE.match(name) or name in RESERVED_NAMES:
             raise CrewError("%s: bad crew name %r (use a-z, 0-9, - and _; not %s)"
                             % (path, name, ", ".join(sorted(RESERVED_NAMES))))
         if name in seen:
@@ -928,6 +950,45 @@ def cli_name():
     return shlex.quote(stable_script(me))
 
 
+def role_text(value):
+    """A member's "role" as text: a list of strings joined with spaces;
+    anything else that isn't a string is no role."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list) and all(isinstance(v, str) for v in value):
+        return " ".join(value)
+    return ""
+
+
+def read_member_fields(cfg, state):
+    """Read the leader's and members' "agent", "cwd" and "role" so that one bad
+    field never blocks messaging (the leader, 2026-12-14): an "agent" that
+    isn't a non-empty string reads as the agent its pane was started with
+    (else "claude"); a "cwd" that isn't a string as none; a "role" as
+    role_text(). Only starting that pane refuses (Project.check_startable).
+    Changes cfg in place; returns [(dict, key, as written, as read)] so
+    save_config() can write what the user wrote."""
+    read_as = []
+    people = [("leader", cfg["leader"])] + [(m["name"], m) for m in cfg["crew"]]
+    for name, d in people:
+        agent = d.get("agent", "claude")
+        if not (isinstance(agent, str) and agent):
+            slot = state.get("leader") if name == "leader" else state["crew"].get(name)
+            started = (slot or {}).get("agent")
+            read = started if isinstance(started, str) and started else "claude"
+            read_as.append((d, "agent", agent, read))
+            d["agent"] = read
+        if name == "leader":
+            continue
+        if d.get("cwd") is not None and not isinstance(d["cwd"], str):
+            read_as.append((d, "cwd", d["cwd"], None))
+            d["cwd"] = None
+        if d.get("role") is not None and not isinstance(d["role"], str):
+            read_as.append((d, "role", d["role"], role_text(d["role"])))
+            d["role"] = role_text(d["role"])
+    return read_as
+
+
 class Project:
     """A crew: a repo crew (ROOT/.rex-crew/crew.json) or a home crew
     (crews/NAME/crew.json in config_home(), whose "root" names the directory
@@ -945,6 +1006,8 @@ class Project:
         if self.kind == "repo":
             self.root = os.path.realpath(os.path.dirname(self.definition_dir))
             self.name = self.config.get("project") or slugify(os.path.basename(self.root))
+            if not isinstance(self.name, str):
+                raise CrewError("%s: bad project name %r" % (self.config_path, self.name))
         else:
             self.name = os.path.basename(self.definition_dir)
             if self.config.get("project") not in (None, "", self.name):
@@ -960,13 +1023,49 @@ class Project:
         self.state_path = os.path.join(state_home(), "projects", self.name + ".json")
         self.log_path = os.path.join(state_home(), "projects", self.name + ".log.jsonl")
         self.lock_path = os.path.join(state_home(), "projects", self.name + ".lock")
-        self.state = read_json(self.state_path, {}) or {}
-        self.state.setdefault("crew", {})
+        self.state = read_project_state(self.state_path)
+        self.read_as = read_member_fields(self.config, self.state)
 
     # -- config -----------------------------------------------------------
 
     def save_config(self):
-        write_json(self.config_path, self.config)
+        """Write crew.json. A member field read_member_fields() read as
+        something else is written as the user wrote it, unless a command has
+        set it since."""
+        people = [self.config.get("leader")] + list(self.config.get("crew") or [])
+        put_back = []
+        for d, key, raw, read in self.read_as:
+            if any(d is p for p in people) and key in d and d[key] == read:
+                put_back.append((d, key, read))
+                d[key] = raw
+        try:
+            write_json(self.config_path, self.config)
+        finally:
+            for d, key, read in put_back:
+                d[key] = read
+
+    def unusable(self, name):
+        """The first field that keeps the leader or a member from being
+        started: (key, the value as written), or None."""
+        for d, key, raw, read in self.read_as:
+            if key in ("agent", "cwd") and \
+                    (d.get("name") if d is not self.config.get("leader") else "leader") == name:
+                return key, raw
+        return None
+
+    def check_startable(self, names):
+        """CrewError when one of names (the leader or members about to be
+        started in a pane) has an "agent" or "cwd" that can't be used."""
+        for name in names:
+            bad = self.unusable(name)
+            if not bad:
+                continue
+            who = "leader" if name == "leader" else "crew member %s" % name
+            if bad[0] == "agent":
+                raise CrewError("%s: %s's \"agent\" must be a non-empty string, not %r"
+                                % (self.config_path, who, bad[1]))
+            raise CrewError("%s: %s's \"cwd\" must be a string, not %r"
+                            % (self.config_path, who, bad[1]))
 
     def members(self):
         return list(self.config.get("crew") or [])
@@ -1079,8 +1178,7 @@ class Project:
             self.lock_held = True
             try:
                 # Another process may have changed the state while we waited.
-                self.state = read_json(self.state_path, {}) or {}
-                self.state.setdefault("crew", {})
+                self.state = read_project_state(self.state_path)
                 yield
             finally:
                 self.lock_held = False
@@ -1121,7 +1219,7 @@ def identify_block(block):
     if not block:
         return None
     for name, entry in sorted(load_registry().items()):
-        state = read_json(os.path.join(state_home(), "projects", name + ".json"), {}) or {}
+        state = read_project_state(os.path.join(state_home(), "projects", name + ".json"))
         if (state.get("leader") or {}).get("block_id") == block:
             return name, "leader"
         for crew, rec in (state.get("crew") or {}).items():
@@ -1673,6 +1771,7 @@ def opencode_cli_config():
 
 
 def crew_nodes(project, members):
+    project.check_startable([m["name"] for m in members])  # before any pane opens
     return [block_node(m["name"], project.member_cwd(m), pane_env(project, m["name"]))
             for m in members]
 
@@ -1720,6 +1819,7 @@ def project_window(project, world):
 
 def launch(rex, project, member, slot, fresh=False):
     """Type the agent's start or resume command at the pane's shell prompt."""
+    project.check_startable([member["name"]])
     argv = agent_argv(project, member, slot, fresh=fresh)
     if not argv:
         return None  # a plain shell pane
@@ -1815,14 +1915,17 @@ def heal(rex, project, world, include_leader=True, fresh=False):
     """Start the agent in every project pane that only runs a shell."""
     started = []
     members = ([project.leader_cfg()] if include_leader else []) + project.members()
+    shells = []
     for m in members:
+        block = project.slot(m["name"]).get("block_id")
+        if world.alive(block):
+            proc = world.proc(block)
+            if proc is not None and is_shell_process(proc):
+                shells.append(m)
+    project.check_startable([m["name"] for m in shells])  # before any is started
+    for m in shells:
         slot = project.slot(m["name"])
         block = slot.get("block_id")
-        if not world.alive(block):
-            continue
-        proc = world.proc(block)
-        if proc is None or not is_shell_process(proc):
-            continue
         argv = launch(rex, project, m, slot, fresh=fresh)
         if argv:
             started.append((m["name"], argv))
@@ -2228,13 +2331,19 @@ def mail_lock(project):
             fcntl.flock(f, fcntl.LOCK_UN)
 
 
+def is_whole(v):
+    """An int as JSON has it (a bool is not one)."""
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
 def parse_mail_line(line):
+    """A mailbox line's message, or None for a line cut short by a crash (or
+    any line that isn't an object with a whole-number "seq")."""
     try:
         msg = json.loads(line.decode("utf-8") if isinstance(line, bytes) else line)
-        int(msg["seq"])
-        return msg
-    except (ValueError, KeyError, TypeError, AttributeError, UnicodeDecodeError):
-        return None  # a line cut short by a crash
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return msg if isinstance(msg, dict) and is_whole(msg.get("seq")) else None
 
 
 def last_mail_seq(project):
@@ -2363,12 +2472,21 @@ def read_mail(project):
 
 
 def mail_state(project):
-    """What the leader has read, and the last notice."""
+    """What the leader has read, and the last notice. Counts of another type
+    read as none: "upto" and "reads" 0, "extra" its whole numbers only."""
     try:
         st = read_json(mail_state_path(project), {}) or {}
     except CrewError:
         st = {}
-    return st if isinstance(st, dict) else {}
+    if not isinstance(st, dict):
+        return {}
+    for key in ("upto", "reads"):
+        if key in st and not is_whole(st[key]):
+            st[key] = 0
+    if "extra" in st:
+        extra = st["extra"]
+        st["extra"] = [e for e in extra if is_whole(e)] if isinstance(extra, list) else []
+    return st
 
 
 def mail_is_read(st, seq):
@@ -4336,6 +4454,33 @@ def cmd_remove(args):
         raise CrewError("but its pane %s is still open: %s" % (rec["block_id"], err))
 
 
+def panes_to_start(project, world, adopt_block=None):
+    """Who ensure_up() would start a pane or agent for: the leader (unless
+    this pane is adopted as it) and each member, when the tab is new or its
+    pane is missing or only runs a shell; and, when the leader moves to
+    another tab, the members whose panes it closes and opens again there."""
+    if adopt_block and world.alive(adopt_block):
+        here = world.blocks[adopt_block]["window_id"]
+    else:
+        where = project_window(project, world)
+        here = where[1] if where else None
+
+    def runs_agent(block):
+        proc = world.proc(block) if world.alive(block) else None
+        return proc is not None and not is_shell_process(proc)
+
+    names = []
+    lead = project.slot("leader").get("block_id")
+    if adopt_block is None and (here is None or not runs_agent(lead)):
+        names.append("leader")
+    for m in project.members():
+        block = project.slot(m["name"]).get("block_id")
+        if here is None or not runs_agent(block) or \
+                (adopt_block and world.blocks[block]["window_id"] != here):
+            names.append(m["name"])
+    return names
+
+
 def ensure_up(rex, project, world, adopt_block=None, session_hint=None, fresh=False,
               focus_new=True):
     """Make sure the project's tab exists with every pane, and agents run in them.
@@ -4343,6 +4488,7 @@ def ensure_up(rex, project, world, adopt_block=None, session_hint=None, fresh=Fa
     Returns a dict describing the result.
     """
     register(project.name, project.root, project.config_path)
+    project.check_startable(panes_to_start(project, world, adopt_block))  # before any change
     created = False
     lead = project.slot("leader")
     if adopt_block:
@@ -4445,6 +4591,8 @@ def cmd_up(args):
             lead = project.slot("leader")
             if lead.get("block_id") != block:
                 lead.pop("block_id", None)
+        if args.lead:
+            project.check_startable(["leader"])  # before this tab changes
         result = ensure_up(rex, project, world, adopt_block=block, fresh=args.fresh)
         if args.lead:
             lead_argv = leader_argv(project, fresh=args.fresh)
@@ -4462,6 +4610,7 @@ def cmd_up(args):
 
 def leader_argv(project, fresh=False):
     """The command that starts or resumes the leader agent, recorded in state."""
+    project.check_startable(["leader"])
     return agent_argv(project, project.leader_cfg(), project.slot("leader"), fresh=fresh)
 
 
@@ -5023,6 +5172,7 @@ def restart_member(rex, project, world, member, fresh=False):
     """Stop the agent in a member's pane and start it again (resuming its
     session unless fresh). Returns the command typed. Hold project.lock()."""
     name = member["name"]
+    project.check_startable([name])  # before its agent is stopped
     slot = project.slot(name)
     block = slot.get("block_id")
     if not world.alive(block):
@@ -5169,6 +5319,7 @@ def plan_config(project, plan, dry_run=False):
 def project_with_config(project, cfg):
     other = copy.copy(project)
     other.config = cfg
+    other.read_as = read_member_fields(cfg, other.state)
     return other
 
 
@@ -5313,6 +5464,7 @@ def recrew_restart(rex, project, world, member, fresh=False, cd=None):
     """Restart a member's agent with its new settings (hold project.lock()):
     stop it, cd to its new folder if it moved, start it (a new session when
     fresh). Returns the command typed."""
+    project.check_startable([member["name"]])  # before its agent is stopped
     slot = project.slot(member["name"])
     block = slot.get("block_id")
     proc = world.proc(block)
@@ -5352,6 +5504,7 @@ def apply_recrew(rex, project, world, cfg, diff, close=False):
     res = {"restarted": [], "stopped": [], "exited": [], "pending": [], "opened": [], "started": [], "tell": [],
            "closed": [], "left_open": [], "orphaned": [], "notes": []}
     project.config = cfg
+    project.read_as = read_member_fields(cfg, project.state)
     project.save_config()  # written whole and renamed into place
     pend = project.state.setdefault("recrew_pending", {})
     # Who left, so their last reports still reach the leader (see process_outbox).
@@ -6225,7 +6378,7 @@ def local_project_rows(tabs=False):
                 repo_config_path(entry.get("root") or "")
             kind = "repo" if os.path.basename(os.path.dirname(path)) == CONFIG_DIR else "home"
             root = entry.get("root") or ""
-        state = read_json(os.path.join(state_home(), "projects", name + ".json"), {}) or {}
+        state = read_project_state(os.path.join(state_home(), "projects", name + ".json"))
         cfg_ok = os.path.isfile(path)
         crew = []
         tab = None

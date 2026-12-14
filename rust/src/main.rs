@@ -10,15 +10,30 @@ mod out;
 // Foundations not used by a ported command yet: each loses its allow once
 // one is (phase 1 parts 4-6).
 #[allow(dead_code)]
+mod error;
+#[allow(dead_code)]
 mod fsx;
 #[allow(dead_code)]
+mod identity;
+#[allow(dead_code)]
 mod jsonfmt;
+#[allow(dead_code)]
+mod mail;
 #[allow(dead_code)]
 mod paths;
 #[allow(dead_code)]
 mod proc;
 #[allow(dead_code)]
+mod project;
+#[allow(dead_code)]
+mod pyrepr;
+#[allow(dead_code)]
 mod timefmt;
+#[allow(dead_code)]
+mod width;
+#[allow(dead_code)]
+#[rustfmt::skip]
+mod unicode_tables;
 
 use std::env;
 use std::ffi::OsString;

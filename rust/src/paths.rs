@@ -24,6 +24,186 @@ pub fn join_all(parts: &[&str]) -> String {
         .fold(parts[0].to_string(), |acc, p| join(&acc, p))
 }
 
+/// os.path.normpath.
+pub fn normpath(path: &str) -> String {
+    if path.is_empty() {
+        return ".".to_string();
+    }
+    // POSIX keeps exactly two leading slashes; three or more are one.
+    let initial = if path.starts_with("//") && !path.starts_with("///") {
+        2
+    } else {
+        usize::from(path.starts_with('/'))
+    };
+    let mut comps: Vec<&str> = Vec::new();
+    for comp in path.split('/') {
+        if comp.is_empty() || comp == "." {
+            continue;
+        }
+        if comp != ".." || (initial == 0 && comps.is_empty()) || comps.last() == Some(&"..") {
+            comps.push(comp);
+        } else if !comps.is_empty() {
+            comps.pop();
+        }
+    }
+    let joined = format!("{}{}", "/".repeat(initial), comps.join("/"));
+    if joined.is_empty() {
+        ".".to_string()
+    } else {
+        joined
+    }
+}
+
+/// os.getcwd() (lossily as a string; "" if it's gone).
+pub fn cwd() -> String {
+    env::current_dir()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// os.path.abspath.
+pub fn abspath(path: &str) -> String {
+    if path.starts_with('/') {
+        normpath(path)
+    } else {
+        normpath(&join(&cwd(), path))
+    }
+}
+
+/// os.path.dirname.
+pub fn dirname(path: &str) -> String {
+    let head = &path[..path.rfind('/').map_or(0, |i| i + 1)];
+    if !head.is_empty() && head.bytes().any(|b| b != b'/') {
+        head.trim_end_matches('/').to_string()
+    } else {
+        head.to_string()
+    }
+}
+
+/// os.path.basename.
+pub fn basename(path: &str) -> String {
+    path[path.rfind('/').map_or(0, |i| i + 1)..].to_string()
+}
+
+/// os.path.split.
+fn split(path: &str) -> (String, String) {
+    (dirname(path), basename(path))
+}
+
+fn is_link(path: &str) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+/// os.path.isfile (symlinks followed).
+pub fn is_file(path: &str) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file())
+}
+
+/// os.path.isdir (symlinks followed).
+pub fn is_dir(path: &str) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_dir())
+}
+
+/// os.path.realpath (not strict): symlinks resolved one link at a time, as
+/// far as the path exists; the rest kept as written; a loop left unresolved.
+pub fn realpath(path: &str) -> String {
+    let mut seen = std::collections::HashMap::new();
+    let (resolved, _) = join_real("", path, &mut seen);
+    abspath(&resolved)
+}
+
+fn join_real(
+    path: &str,
+    rest: &str,
+    seen: &mut std::collections::HashMap<String, Option<String>>,
+) -> (String, bool) {
+    let mut path = path.to_string();
+    let mut rest = rest.to_string();
+    if rest.starts_with('/') {
+        rest.remove(0);
+        path = "/".to_string();
+    }
+    while !rest.is_empty() {
+        let (name, tail) = match rest.find('/') {
+            Some(i) => (rest[..i].to_string(), rest[i + 1..].to_string()),
+            None => (rest.clone(), String::new()),
+        };
+        rest = tail;
+        if name.is_empty() || name == "." {
+            continue;
+        }
+        if name == ".." {
+            if path.is_empty() {
+                path = "..".to_string();
+            } else {
+                let (head, last) = split(&path);
+                path = if last == ".." {
+                    join_all(&[&head, "..", ".."])
+                } else {
+                    head
+                };
+            }
+            continue;
+        }
+        let newpath = join(&path, &name);
+        if !is_link(&newpath) {
+            path = newpath;
+            continue;
+        }
+        if let Some(known) = seen.get(&newpath) {
+            match known {
+                Some(p) => {
+                    path = p.clone();
+                    continue;
+                }
+                None => return (join(&newpath, &rest), false), // a loop
+            }
+        }
+        seen.insert(newpath.clone(), None);
+        let target = std::fs::read_link(&newpath)
+            .map(|t| t.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let (p, ok) = join_real(&path, &target, seen);
+        path = p;
+        if !ok {
+            return (join(&path, &rest), false);
+        }
+        seen.insert(newpath, Some(path.clone()));
+    }
+    (path, true)
+}
+
+/// os.path.expanduser: "~" and "~/..." from $HOME (else the password
+/// database), "~NAME/..." from NAME's entry; anything else as it is.
+pub fn expanduser(path: &str) -> String {
+    if !path.starts_with('~') {
+        return path.to_string();
+    }
+    let end = path[1..].find('/').map_or(path.len(), |i| i + 1);
+    let home = if end == 1 {
+        home()
+    } else {
+        let Ok(name) = std::ffi::CString::new(&path[1..end]) else {
+            return path.to_string();
+        };
+        // SAFETY: getpwnam returns null or a pointer into static storage,
+        // read at once.
+        unsafe {
+            let pw = libc::getpwnam(name.as_ptr());
+            if pw.is_null() || (*pw).pw_dir.is_null() {
+                return path.to_string();
+            }
+            CStr::from_ptr((*pw).pw_dir).to_string_lossy().into_owned()
+        }
+    };
+    let joined = format!("{}{}", home.trim_end_matches('/'), &path[end..]);
+    if joined.is_empty() {
+        "/".to_string()
+    } else {
+        joined
+    }
+}
+
 /// An environment variable as Python's os.environ.get() gives it: None
 /// when unset (non-UTF-8 values are read lossily).
 pub fn var(name: &str) -> Option<String> {
@@ -75,6 +255,71 @@ pub fn state_home() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The shared fixture: posixpath's answers.
+    #[test]
+    fn posixpath_fixture() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../tests/fixtures/pure/posixpath.json"
+        );
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        for case in v["cases"].as_array().unwrap() {
+            let (f, arg) = (
+                case["args"][0].as_str().unwrap(),
+                case["args"][1].as_str().unwrap(),
+            );
+            let got = match f {
+                "normpath" => normpath(arg),
+                "dirname" => dirname(arg),
+                "basename" => basename(arg),
+                _ => panic!("{}", f),
+            };
+            assert_eq!(got, case["want"].as_str().unwrap(), "{}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn realpath_resolves_link_by_link() {
+        let base = realpath(
+            &std::env::temp_dir()
+                .join(format!("rex-crew-paths-{}", std::process::id()))
+                .to_string_lossy(),
+        );
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(join(&base, "real/sub")).unwrap();
+        std::os::unix::fs::symlink(join(&base, "real"), join(&base, "link")).unwrap();
+        std::os::unix::fs::symlink("../real/sub", join(&base, "real/rel")).unwrap();
+        std::os::unix::fs::symlink("loop", join(&base, "loop")).unwrap();
+        assert_eq!(realpath(&join(&base, "link/sub")), join(&base, "real/sub"));
+        assert_eq!(
+            realpath(&join(&base, "link/rel/x/../y")),
+            join(&base, "real/sub/y")
+        );
+        assert_eq!(
+            realpath(&join(&base, "link/missing/z")),
+            join(&base, "real/missing/z")
+        );
+        assert_eq!(realpath(&join(&base, "loop/a")), join(&base, "loop/a"));
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn expands_the_home() {
+        let home = home();
+        assert_eq!(
+            expanduser("~"),
+            if home.trim_end_matches('/').is_empty() {
+                "/".to_string()
+            } else {
+                home.trim_end_matches('/').to_string()
+            }
+        );
+        assert_eq!(expanduser("x/~"), "x/~");
+        assert_eq!(expanduser("~nosuchuser-rexcrew/x"), "~nosuchuser-rexcrew/x");
+        assert!(expanduser("~root/x").ends_with("/x"));
+    }
 
     #[test]
     fn joins_like_posixpath() {

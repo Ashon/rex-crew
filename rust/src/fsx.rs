@@ -3,7 +3,6 @@
 //! PATH.tmp.PID and renamed into place.
 
 use std::fs;
-use std::io::ErrorKind;
 
 use serde_json::Value;
 
@@ -61,25 +60,92 @@ pub fn read_json(path: &str) -> Result<Option<Value>, NotJson> {
     })
 }
 
-/// write_json(path, data): the parent made, the pretty shape plus "\n"
-/// written to PATH.tmp.PID, then renamed over PATH.
-pub fn write_json(path: &str, value: &Value) -> std::io::Result<()> {
-    if let Some(parent) = std::path::Path::new(path).parent() {
-        if !parent.as_os_str().is_empty() {
-            match fs::create_dir_all(parent) {
-                Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e),
+/// An OS error about one file, as the Python's main() prints it:
+/// "PATH: STRERROR".
+#[derive(Debug)]
+pub struct FsError {
+    pub path: String,
+    pub err: std::io::Error,
+}
+
+impl std::fmt::Display for FsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}: {}", self.path, strerror(&self.err))
+    }
+}
+
+/// os.makedirs(path, exist_ok=True): the missing parents first, then path;
+/// an existing folder is fine, anything else there is mkdir's own error
+/// (EEXIST for a file, where Rust's create_dir_all says EINVAL).
+pub fn makedirs(path: &std::path::Path) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            match makedirs(parent) {
+                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
                 _ => {}
             }
         }
     }
+    match fs::create_dir(path) {
+        Err(_) if path.is_dir() => Ok(()),
+        other => other,
+    }
+}
+
+/// write_json(path, data): the parent made, the pretty shape plus "\n"
+/// written to PATH.tmp.PID, then renamed over PATH. When that fails, the
+/// temp file is removed and the error names PATH itself.
+pub fn write_json(path: &str, value: &Value) -> Result<(), FsError> {
+    let named = |err| FsError {
+        path: path.to_string(),
+        err,
+    };
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        if !parent.as_os_str().is_empty() {
+            makedirs(parent).map_err(named)?;
+        }
+    }
     let tmp = format!("{}.tmp.{}", path, std::process::id());
-    fs::write(&tmp, jsonfmt::file_text(value))?;
-    fs::rename(&tmp, path)
+    let written = fs::write(&tmp, jsonfmt::file_text(value)).and_then(|()| fs::rename(&tmp, path));
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(named(e));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn write_json_failures_name_the_file_and_leave_no_tmp() {
+        let base = std::env::temp_dir().join(format!("rex-crew-fsx-fail-{}", std::process::id()));
+        let base = base.to_string_lossy().into_owned();
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(format!("{}/dir.json", base)).unwrap();
+        fs::write(format!("{}/file", base), "x").unwrap();
+        let v = serde_json::json!({"a": 1});
+        // The target is a folder: the rename fails, the tmp goes.
+        let target = format!("{}/dir.json", base);
+        let e = write_json(&target, &v).unwrap_err();
+        assert_eq!(e.path, target);
+        assert!(!std::path::Path::new(&format!("{}.tmp.{}", target, std::process::id())).exists());
+        // Its folder is a file: EEXIST from makedirs, naming the target.
+        let target = format!("{}/file/x.json", base);
+        let e = write_json(&target, &v).unwrap_err();
+        assert_eq!(e.to_string(), format!("{}: File exists", target));
+        // A folder to make under a file: ENOTDIR, as os.makedirs says.
+        let target = format!("{}/file/sub/x.json", base);
+        let e = write_json(&target, &v).unwrap_err();
+        assert_eq!(e.to_string(), format!("{}: Not a directory", target));
+        write_json(&format!("{}/new/ok.json", base), &v).unwrap();
+        assert_eq!(
+            fs::read_to_string(format!("{}/new/ok.json", base)).unwrap(),
+            "{\n  \"a\": 1\n}\n"
+        );
+        fs::remove_dir_all(&base).unwrap();
+    }
 
     #[test]
     fn strerror_words() {

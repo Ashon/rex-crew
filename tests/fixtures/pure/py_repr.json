@@ -1,0 +1,251 @@
+{
+ "function": "py_repr",
+ "about": "Python's repr() of JSON values, as bin/rex-crew's %r error messages print them (pyrepr.rs): quote choice, escapes of what str.isprintable() refuses, None/True/False, floats, lists and dicts.",
+ "cases": [
+  {
+   "name": "repr ''",
+   "args": [
+    ""
+   ],
+   "want": "''"
+  },
+  {
+   "name": "repr 'dev'",
+   "args": [
+    "dev"
+   ],
+   "want": "'dev'"
+  },
+  {
+   "name": "repr \"it's\"",
+   "args": [
+    "it's"
+   ],
+   "want": "\"it's\""
+  },
+  {
+   "name": "repr 'say \"hi\"'",
+   "args": [
+    "say \"hi\""
+   ],
+   "want": "'say \"hi\"'"
+  },
+  {
+   "name": "repr 'both \\' and \"'",
+   "args": [
+    "both ' and \""
+   ],
+   "want": "'both \\' and \"'"
+  },
+  {
+   "name": "repr 'back\\\\slash'",
+   "args": [
+    "back\\slash"
+   ],
+   "want": "'back\\\\slash'"
+  },
+  {
+   "name": "repr 'tab\\there\\nnl\\rcr'",
+   "args": [
+    "tab\there\nnl\rcr"
+   ],
+   "want": "'tab\\there\\nnl\\rcr'"
+  },
+  {
+   "name": "repr '\\x00\\x1f\\x7f\\x80\\x9f\\xa0\\xad'",
+   "args": [
+    "\u0000\u001f ­"
+   ],
+   "want": "'\\x00\\x1f\\x7f\\x80\\x9f\\xa0\\xad'"
+  },
+  {
+   "name": "repr '\\xe9 \\xfc \\uac00 \\U0001f642'",
+   "args": [
+    "é ü 가 🙂"
+   ],
+   "want": "'é ü 가 🙂'"
+  },
+  {
+   "name": "repr '\\u200b\\u200d\\u2028\\u2029\\ufeff'",
+   "args": [
+    "​‍  ﻿"
+   ],
+   "want": "'\\u200b\\u200d\\u2028\\u2029\\ufeff'"
+  },
+  {
+   "name": "repr '\\U000e0001\\U0010ffff\\U0001f600'",
+   "args": [
+    "󠀁􏿿😀"
+   ],
+   "want": "'\\U000e0001\\U0010ffff😀'"
+  },
+  {
+   "name": "repr '\\u0378'",
+   "args": [
+    "͸"
+   ],
+   "want": "'\\u0378'"
+  },
+  {
+   "name": "repr '\\ufffe\\uffff'",
+   "args": [
+    "￾￿"
+   ],
+   "want": "'\\ufffe\\uffff'"
+  },
+  {
+   "name": "repr ' '",
+   "args": [
+    " "
+   ],
+   "want": "' '"
+  },
+  {
+   "name": "repr '\\u3000'",
+   "args": [
+    "　"
+   ],
+   "want": "'\\u3000'"
+  },
+  {
+   "name": "repr '\\u0301e'",
+   "args": [
+    "́e"
+   ],
+   "want": "'́e'"
+  },
+  {
+   "name": "repr None",
+   "args": [
+    null
+   ],
+   "want": "None"
+  },
+  {
+   "name": "repr True",
+   "args": [
+    true
+   ],
+   "want": "True"
+  },
+  {
+   "name": "repr False",
+   "args": [
+    false
+   ],
+   "want": "False"
+  },
+  {
+   "name": "repr 0",
+   "args": [
+    0
+   ],
+   "want": "0"
+  },
+  {
+   "name": "repr -5",
+   "args": [
+    -5
+   ],
+   "want": "-5"
+  },
+  {
+   "name": "repr 9223372036854775807",
+   "args": [
+    9223372036854775807
+   ],
+   "want": "9223372036854775807"
+  },
+  {
+   "name": "repr 1.0",
+   "args": [
+    1.0
+   ],
+   "want": "1.0"
+  },
+  {
+   "name": "repr 1.5",
+   "args": [
+    1.5
+   ],
+   "want": "1.5"
+  },
+  {
+   "name": "repr 1e+16",
+   "args": [
+    1e+16
+   ],
+   "want": "1e+16"
+  },
+  {
+   "name": "repr 1e-05",
+   "args": [
+    1e-05
+   ],
+   "want": "1e-05"
+  },
+  {
+   "name": "repr -0.0",
+   "args": [
+    -0.0
+   ],
+   "want": "-0.0"
+  },
+  {
+   "name": "repr 0.1",
+   "args": [
+    0.1
+   ],
+   "want": "0.1"
+  },
+  {
+   "name": "repr []",
+   "args": [
+    []
+   ],
+   "want": "[]"
+  },
+  {
+   "name": "repr {}",
+   "args": [
+    {}
+   ],
+   "want": "{}"
+  },
+  {
+   "name": "repr [1, 'a', None]",
+   "args": [
+    [
+     1,
+     "a",
+     null
+    ]
+   ],
+   "want": "[1, 'a', None]"
+  },
+  {
+   "name": "repr {'name': 'x', 'n': [1.0, {'k': True}]}",
+   "args": [
+    {
+     "name": "x",
+     "n": [
+      1.0,
+      {
+       "k": true
+      }
+     ]
+    }
+   ],
+   "want": "{'name': 'x', 'n': [1.0, {'k': True}]}"
+  },
+  {
+   "name": "repr {\"it's\": '\"'}",
+   "args": [
+    {
+     "it's": "\""
+    }
+   ],
+   "want": "{\"it's\": '\"'}"
+  }
+ ]
+}

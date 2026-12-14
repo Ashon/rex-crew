@@ -119,8 +119,15 @@ def parse_iso(text):
     return None if d is None else int(d.timestamp())
 
 
+def posixpath(function, path):
+    """os.path.FUNCTION(path), for the native side's own paths.rs."""
+    return getattr(os.path, function)(path)
+
+
 ADAPTERS = {
     "json_dumps": json_dumps,
+    "py_repr": repr,
+    "posixpath": posixpath,
     "now_iso": now_iso,
     "parse_iso": parse_iso,
     "program_state": program_state,
