@@ -15,7 +15,7 @@ use crate::crew_err;
 use crate::error::Result;
 use crate::fsx::strerror;
 use crate::jsonfmt::{self, dumps, Shape};
-use crate::paths::{expanduser, is_executable, join, var_set, which};
+use crate::paths::{expanduser, is_executable, join, var, var_set, which};
 use crate::proc::{self, RunError};
 use crate::pyrepr::{self, str_repr, strip};
 
@@ -24,7 +24,10 @@ use crate::pyrepr::{self, str_repr, strip};
 /// the app instead of running a command).
 const APP_CLI: &str = "Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex";
 
-/// find_rex(): $REX_BIN, else `rex` on PATH, else where Rex installs it.
+/// find_rex(): $REX_BIN, else `rex` on PATH, else where Rex installs it,
+/// or, when the tests set REX_CREW_TEST_REX_CANDIDATES, only the places it
+/// lists (`:`-separated; empty for none), so "no rex" can be tested on a
+/// machine that has Rex and never finds the real one.
 pub fn find_rex() -> Result<String> {
     if let Some(bin) = var_set("REX_BIN") {
         return Ok(bin);
@@ -32,21 +35,38 @@ pub fn find_rex() -> Result<String> {
     if let Some(found) = which("rex") {
         return Ok(found);
     }
-    let candidates = [
-        expanduser(
-            "~/Library/Application Support/com.superlogical.rex/RexServer/\
-             Versions/Current/Rex Server.app/Contents/MacOS/rex",
-        ),
-        join("/Applications", APP_CLI),
-        join(&expanduser("~/Applications"), APP_CLI),
-        "/usr/local/bin/rex".to_string(),
-        "/opt/homebrew/bin/rex".to_string(),
-        "/usr/bin/rex".to_string(),
-    ];
+    let candidates = match var(TEST_REX_CANDIDATES) {
+        Some(listed) => test_candidates(&listed),
+        None => vec![
+            expanduser(
+                "~/Library/Application Support/com.superlogical.rex/RexServer/\
+                 Versions/Current/Rex Server.app/Contents/MacOS/rex",
+            ),
+            join("/Applications", APP_CLI),
+            join(&expanduser("~/Applications"), APP_CLI),
+            "/usr/local/bin/rex".to_string(),
+            "/opt/homebrew/bin/rex".to_string(),
+            "/usr/bin/rex".to_string(),
+        ],
+    };
     candidates
         .into_iter()
         .find(|c| is_executable(c))
         .ok_or_else(|| crew_err!("the rex command was not found; install Rex or set REX_BIN"))
+}
+
+/// The tests' list of where find_rex() looks once REX_BIN and PATH found
+/// nothing (tests/guard.py accepts it only while none of them is the real
+/// rex).
+const TEST_REX_CANDIDATES: &str = "REX_CREW_TEST_REX_CANDIDATES";
+
+/// test_candidates(listed): the `:`-separated places, empty ones left out.
+fn test_candidates(listed: &str) -> Vec<String> {
+    listed
+        .split(':')
+        .filter(|c| !c.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// block_target(block): the rex arguments that name a block wherever it is.
@@ -570,6 +590,16 @@ impl<'a> World<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tests_own_rex_candidates() {
+        assert_eq!(test_candidates(""), Vec::<String>::new());
+        assert_eq!(test_candidates("::"), Vec::<String>::new());
+        assert_eq!(
+            test_candidates("/nowhere/rex::/t/rex"),
+            vec!["/nowhere/rex".to_string(), "/t/rex".to_string()]
+        );
+    }
 
     fn fixture(name: &str) -> Value {
         let path = format!(
