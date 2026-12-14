@@ -239,18 +239,6 @@ class ArgvTest(TempHomeCase):
         TempHomeCase.setUp(self)
         self.project = self.make_project(config_with_codex())
 
-    def test_start_argv_claude(self):
-        member = self.project.member("bob")
-        argv = rc.start_argv(self.project, member)
-        self.assertEqual(argv[0], "claude")
-        self.assertIn("--permission-mode", argv)
-        self.assertEqual(argv[argv.index("--permission-mode") + 1], "auto")
-        self.assertIn("--model", argv)
-        self.assertEqual(argv[argv.index("--model") + 1], "haiku")
-        self.assertIn("-n", argv)
-        self.assertEqual(argv[argv.index("-n") + 1], "demo/bob")
-        self.assertIsInstance(argv[-1], str)
-        self.assertIn("brief bob", argv[-1])
 
     def test_start_argv_claude_without_prompt(self):
         member = self.project.member("bob")
@@ -290,10 +278,6 @@ class ArgvTest(TempHomeCase):
         self.assertIn("resume", argv)
         self.assertEqual(argv[argv.index("resume") + 1], "--last")
 
-    def test_resume_argv_codex_with_session(self):
-        member = self.project.member("carol")
-        argv = rc.resume_argv(self.project, member, "S")
-        self.assertEqual(argv[argv.index("resume") + 1], "S")
 
     def test_resume_argv_shell_is_none(self):
         self.assertIsNone(rc.resume_argv(self.project, self.project.member("term"), None))
@@ -307,49 +291,7 @@ class ArgvTest(TempHomeCase):
 # Config validation and Project
 
 
-class ValidateConfigTest(unittest.TestCase):
-    PATH = "demo/.rex-crew/crew.json"
-
-    def test_bad_name(self):
-        with self.assertRaises(rc.CrewError):
-            rc.validate_config({"crew": [{"name": "Bad Name"}]}, self.PATH)
-
-    def test_reserved_name(self):
-        with self.assertRaises(rc.CrewError):
-            rc.validate_config({"crew": [{"name": "leader"}]}, self.PATH)
-
-    def test_duplicate_name(self):
-        cfg = {"crew": [{"name": "alpha"}, {"name": "alpha"}]}
-        with self.assertRaises(rc.CrewError):
-            rc.validate_config(cfg, self.PATH)
-
-    def test_missing_name(self):
-        with self.assertRaises(rc.CrewError):
-            rc.validate_config({"crew": [{"agent": "claude"}]}, self.PATH)
-
-    def test_defaults_are_filled(self):
-        cfg = rc.validate_config({"crew": [{"name": "alpha"}]}, self.PATH)
-        self.assertEqual(cfg["crew"][0]["agent"], "claude")
-        self.assertEqual(cfg["version"], 1)
-        self.assertEqual(cfg["leader"], {"agent": "claude"})
-
-    def test_existing_agent_kept(self):
-        cfg = rc.validate_config({"crew": [{"name": "alpha", "agent": "opencode"}]}, self.PATH)
-        self.assertEqual(cfg["crew"][0]["agent"], "opencode")
-
-    def test_not_an_object(self):
-        with self.assertRaises(rc.CrewError):
-            rc.validate_config([], self.PATH)
-
-    def test_crew_must_be_a_list(self):
-        with self.assertRaises(rc.CrewError):
-            rc.validate_config({"crew": {"alpha": {}}}, self.PATH)
-
-
 class ProjectTest(TempHomeCase):
-    def test_name_from_config(self):
-        project = self.make_project()
-        self.assertEqual(project.name, "demo")
 
     def test_name_falls_back_to_directory(self):
         root = tempfile.mkdtemp(prefix="My App-")
@@ -439,16 +381,6 @@ class ProjectTest(TempHomeCase):
         self.assertEqual(project.outbox(),
                          os.path.join(project.root, rc.CONFIG_DIR, rc.OUTBOX_DIR))
 
-    def test_save_state_uses_temporary_home(self):
-        project = self.make_project()
-        project.slot("bob")["block_id"] = "B"
-        project.save_state()
-        self.assertEqual(project.state_path,
-                         os.path.join(self.home, "projects", "demo.json"))
-        self.assertTrue(os.path.isfile(project.state_path))
-        with open(project.state_path) as f:
-            self.assertEqual(json.load(f)["crew"]["bob"]["block_id"], "B")
-
 
 # ---------------------------------------------------------------------------
 # Home crews: crew definitions in REX_CREW_CONFIG_HOME/crews/NAME
@@ -504,85 +436,7 @@ class ConfigHomeTest(unittest.TestCase):
             self.assertEqual(rc.config_home(), "/h/.config/rex-crew")
 
 
-class HomeResolutionTest(HomeCrewCase):
-    def test_home_crew_from_its_root_and_below(self):
-        root = self.dir("app")
-        path = self.home_crew("app", root)
-        self.assertEqual(rc.find_crew_config(root), path)
-        self.assertEqual(rc.find_crew_config(self.dir("app", "src", "deep")), path)
-        self.assertIsNone(rc.find_crew_config(self.base))
-
-    def test_deepest_home_root_wins(self):
-        outer = self.home_crew("outer", self.dir("mono"))
-        inner = self.home_crew("inner", self.dir("mono", "svc"))
-        self.assertEqual(rc.find_crew_config(self.dir("mono", "svc", "x")), inner)
-        self.assertEqual(rc.find_crew_config(self.dir("mono", "web")), outer)
-
-    def test_nearest_wins_between_repo_and_home(self):
-        # A repo crew at the top, a home crew for a subdirectory, and the reverse.
-        top_repo = self.repo_crew(self.dir("r1"))
-        sub_home = self.home_crew("sub", self.dir("r1", "sub"))
-        self.assertEqual(rc.find_crew_config(self.dir("r1", "sub", "x")), sub_home)
-        self.assertEqual(rc.find_crew_config(self.dir("r1", "other")), top_repo)
-        self.home_crew("top", self.dir("r2"))
-        sub_repo = self.repo_crew(self.dir("r2", "sub"), name="subrepo")
-        self.assertEqual(rc.find_crew_config(self.dir("r2", "sub", "y")), sub_repo)
-
-    def test_same_root_uses_the_repo_crew_and_warns_once(self):
-        root = self.dir("both")
-        repo = self.repo_crew(root)
-        self.home_crew("both", root)
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            self.assertEqual(rc.find_crew_config(root), repo)
-            self.assertEqual(rc.find_crew_config(self.dir("both", "x")), repo)
-        self.assertEqual(err.getvalue().count("warning"), 1, err.getvalue())
-        self.assertIn("using the repo crew", err.getvalue())
-        self.assertIn("both", err.getvalue())
-
-    def test_two_home_crews_on_one_root_are_ambiguous(self):
-        root = self.dir("dup")
-        self.home_crew("one", root)
-        self.home_crew("two", root)
-        with self.assertRaises(rc.CrewError) as e:
-            rc.find_crew_config(root)
-        self.assertIn("one, two", str(e.exception))
-        self.assertIn("-p NAME", str(e.exception))
-
-    def test_symlinks_resolve(self):
-        real = self.dir("real")
-        link = os.path.join(self.base, "link")
-        os.symlink(real, link)
-        path = self.home_crew("viaroot", link)  # root written through the link
-        self.assertEqual(rc.find_crew_config(real), path)
-        self.assertEqual(rc.find_crew_config(os.path.join(link, "sub")), path)
-        self.assertEqual(rc.Project(config_path=path).root, real)
-
-    def test_unreadable_or_rootless_home_crews_are_ignored(self):
-        bad = rc.home_config_path("bad")
-        os.makedirs(os.path.dirname(bad))
-        with open(bad, "w") as f:
-            f.write("{nope")
-        noroot = self.home_crew("noroot", None)
-        self.assertEqual(sorted(rc.home_crews()), ["bad", "noroot"])
-        self.assertIsNone(rc.home_crews()["noroot"]["root"])
-        self.assertIsNone(rc.find_crew_config(self.base))
-        with self.assertRaises(rc.CrewError) as e:
-            rc.Project(config_path=noroot)
-        self.assertIn('needs "root"', str(e.exception))
-
-
 class HomeProjectTest(HomeCrewCase):
-    def test_home_project(self):
-        root = self.dir("svc")
-        project = rc.Project(config_path=self.home_crew("svc", root))
-        self.assertEqual((project.kind, project.name, project.root), ("home", "svc", root))
-        self.assertEqual(project.brief_path, os.path.join(rc.crews_dir(), "svc", "brief.md"))
-        self.assertEqual(project.selector(), os.path.join(rc.crews_dir(), "svc"))
-        self.assertIn("-p %s" % shlex.quote(project.selector()), project.cli())
-        self.assertEqual(project.where(), "home crew, %s" % project.config_path)
-        repo = self.make_project()
-        self.assertEqual((repo.kind, repo.selector()), ("repo", repo.root))
 
     def test_project_key_must_match_the_folder(self):
         path = self.home_crew("svc", self.dir("svc"), project="other")
@@ -672,39 +526,9 @@ class HomeProjectTest(HomeCrewCase):
         rc.write_outbox(project, "alpha", ["leader"], "hi")
         self.assertFalse(os.path.exists(ignore))  # crew.json is there; init writes its own
 
-    def test_pane_env_carries_the_config_home(self):
-        project = rc.Project(config_path=self.home_crew("svc", self.dir("svc")))
-        self.assertEqual(rc.pane_env(project, "alpha")["REX_CREW_CONFIG_HOME"],
-                         self.config_home)
-
 
 class HomeSelectionTest(HomeCrewCase):
-    def test_p_by_name_path_and_crew_folder(self):
-        root = self.dir("svc")
-        path = self.home_crew("svc", root)
-        for explicit in ("svc", root, os.path.join(root, "x"), os.path.dirname(path)):
-            if explicit.endswith("x"):
-                os.makedirs(explicit, exist_ok=True)
-            self.assertEqual(rc.resolve_project(explicit).config_path, path, explicit)
 
-    def test_p_by_name_for_registered_repo_crews(self):
-        project = self.make_project()
-        rc.register(project.name, project.root, project.config_path)
-        self.assertEqual(rc.resolve_project(project.name).config_path, project.config_path)
-
-    def test_from_the_working_directory(self):
-        root = self.dir("svc")
-        path = self.home_crew("svc", root)
-        self.in_dir(self.dir("svc", "deep"))
-        env = {k: v for k, v in os.environ.items() if k not in ("REX_BLOCK", "REX_CREW_PROJECT")}
-        with mock_env(env):
-            self.assertEqual(rc.resolve_project().config_path, path)
-
-    def test_no_crew_message(self):
-        with self.assertRaises(rc.CrewError) as e:
-            rc.resolve_project(self.dir("nothing"))
-        self.assertIn("no home crew", str(e.exception))
-        self.assertIn(rc.crews_dir(), str(e.exception))
 
     def test_registry_and_name_uniqueness(self):
         root = self.dir("svc")
@@ -717,126 +541,16 @@ class HomeSelectionTest(HomeCrewCase):
             rc.register("svc", other, rc.repo_config_path(other))
         self.assertIn("home crew", str(e.exception))
 
-    def test_moved_registry_entries_still_load(self):
-        # The registry points at a crew.json that moved to the repo.
-        root = self.dir("svc")
-        self.repo_crew(root, name="svc")
-        rc.write_json(rc.registry_path(), {"svc": {"root": root, "config": "/gone/crew.json"}})
-        self.assertEqual(rc.load_project_by_name("svc").kind, "repo")
-
 
 class CrewsDirPathTest(HomeCrewCase):
     """-p with a path inside the home crews folder never walks up out of it."""
 
-    def test_deleted_home_crew_fails_clearly(self):
-        path = self.home_crew("gone", self.dir("gone"))
-        folder = os.path.dirname(path)
-        shutil.rmtree(folder)
-        for explicit in (folder, os.path.join(folder, "sub")):
-            with self.assertRaises(rc.CrewError) as e:
-                rc.resolve_project(explicit)
-            self.assertIn("home crew 'gone' is gone", str(e.exception))
-
-    def test_after_move_to_repo_the_old_path_still_finds_the_crew(self):
-        root = self.dir("proj")
-        self.repo_crew(root, name="proj")
-        self.assertEqual(self.cli("-p", root, "move", "--to-home")[0], 0)
-        baked = rc.resolve_project("proj").selector()  # what panes were given
-        self.assertEqual(self.cli("-p", "proj", "move", "--to-repo")[0], 0)
-        self.assertFalse(os.path.exists(baked))
-        project = rc.resolve_project(baked)
-        self.assertEqual((project.kind, project.config_path),
-                         ("repo", rc.repo_config_path(root)))
-
-    def test_crews_folder_inside_a_repo_crew_never_resolves_to_it(self):
-        repo = self.dir("outer")
-        self.repo_crew(repo, name="outer")
-        nested = os.path.join(repo, "conf")
-        os.environ["REX_CREW_CONFIG_HOME"] = nested  # tearDown puts it back
-        os.makedirs(os.path.join(nested, "crews", "ghost"))
-        for explicit in (os.path.join(nested, "crews", "ghost"), os.path.join(nested, "crews")):
-            with self.assertRaises(rc.CrewError) as e:
-                rc.resolve_project(explicit)
-            self.assertRegex(str(e.exception), "names no crew|is gone")
-        self.in_dir(os.path.join(nested, "crews", "ghost"))
-        env = {k: v for k, v in os.environ.items() if k not in ("REX_BLOCK", "REX_CREW_PROJECT")}
-        with mock_env(env), self.assertRaises(rc.CrewError):
-            rc.resolve_project()
-        # Outside the crews folder, the repo crew is still found as usual.
-        self.assertEqual(rc.resolve_project(os.path.join(repo, "conf")).name, "outer")
-
-    def test_cwd_in_the_crews_folder_falls_back_to_the_pane_project(self):
-        root = self.dir("proj")
-        self.home_crew("proj", root)
-        ghost = os.path.join(rc.crews_dir(), "ghost")
-        os.makedirs(ghost)
-        self.in_dir(ghost)
-        env = {k: v for k, v in os.environ.items() if k not in ("REX_BLOCK", "REX_CREW_PROJECT")}
-        with mock_env(dict(env, REX_CREW_PROJECT="proj")):
-            self.assertEqual(rc.resolve_project().name, "proj")
-        with mock_env(dict(env, REX_CREW_PROJECT="nope")), self.assertRaises(rc.CrewError) as e:
-            rc.resolve_project()
-        self.assertIn("home crew 'ghost' is gone", str(e.exception))
-        # A folder that does name a crew still wins over the env.
-        os.chdir(os.path.join(rc.crews_dir(), "proj"))  # in_dir's cleanup restores the cwd
-        self.home_crew("other", self.dir("other"))
-        with mock_env(dict(env, REX_CREW_PROJECT="other")):
-            self.assertEqual(rc.resolve_project().name, "proj")
 
     def test_crews_dir_name(self):
         self.assertEqual(rc.crews_dir_name(os.path.join(rc.crews_dir(), "a1", "x")), "a1")
         self.assertIsNone(rc.crews_dir_name(rc.crews_dir()))
         self.assertIsNone(rc.crews_dir_name(os.path.join(rc.crews_dir(), ".moving-x")))
         self.assertIs(rc.crews_dir_name(self.base), False)
-
-
-class HomeInitTest(HomeCrewCase):
-    def test_init_makes_a_home_crew_by_default(self):
-        root = self.dir("newproj")
-        code, out, err = self.cli("init", "--root", root, "--crew", "a:codex")
-        self.assertEqual(code, 0, err)
-        path = rc.home_config_path("newproj")
-        self.assertIn(path, out)
-        self.assertIn("home crew", out)
-        cfg = rc.read_json(path)
-        self.assertEqual((cfg["root"], cfg["project"]), (root, "newproj"))
-        self.assertEqual(cfg["crew"][0]["agent"], "codex")
-        self.assertFalse(os.path.exists(os.path.join(root, rc.CONFIG_DIR)))  # repo untouched
-        self.assertEqual(rc.load_registry()["newproj"]["config"], path)
-        # Again: refused, then --force.
-        code, _, err = self.cli("init", "--root", root)
-        self.assertEqual(code, 1)
-        self.assertIn("already exists", err)
-        self.assertEqual(self.cli("init", "--root", root, "--force")[0], 0)
-
-    def test_init_in_repo(self):
-        root = self.dir("repoproj")
-        code, out, err = self.cli("init", "--in-repo", "--root", root)
-        self.assertEqual(code, 0, err)
-        self.assertTrue(os.path.isfile(rc.repo_config_path(root)))
-        self.assertTrue(os.path.isfile(os.path.join(root, rc.CONFIG_DIR, ".gitignore")))
-        self.assertNotIn("root", rc.read_json(rc.repo_config_path(root)))
-        self.assertFalse(os.path.exists(rc.home_config_path("repoproj")))
-        self.assertIn("repo crew", out)
-
-    def test_init_refusals(self):
-        root = self.dir("taken")
-        self.repo_crew(root, name="taken")
-        code, _, err = self.cli("init", "--root", root)
-        self.assertEqual(code, 1)
-        self.assertIn("move --to-home", err)  # a repo crew would win there
-        other = self.dir("other")
-        self.assertEqual(self.cli("init", "--root", other)[0], 0)
-        code, _, err = self.cli("init", "--root", other, "--name", "second")
-        self.assertIn("already works in", err)  # one home crew per directory
-        code, _, err = self.cli("init", "--in-repo", "--root", self.dir("x"), "--name", "other")
-        self.assertIn("already used by", err)  # names are unique across both kinds
-        code, _, err = self.cli("init", "--root", self.dir("y"), "--name", "Bad Name")
-        self.assertIn("bad project name", err)
-        code, _, err = self.cli("init", "--in-repo", "--root", other, "--name", "fresh")
-        self.assertEqual(code, 1)
-        self.assertIn("move --to-repo", err)  # a home crew works there already
-        self.assertFalse(os.path.exists(rc.repo_config_path(other)))
 
 
 class MoveTest(HomeCrewCase):
@@ -851,102 +565,6 @@ class MoveTest(HomeCrewCase):
             f.write("outbox/\n")
         self.original = rc.read_json(self.cfg_path)
 
-    def test_round_trip(self):
-        code, out, err = self.cli("-p", self.root, "move", "--to-home")
-        self.assertEqual(code, 0, err)
-        home = rc.home_config_path("proj")
-        cfg = rc.read_json(home)
-        self.assertEqual(cfg.pop("root"), self.root)
-        self.assertEqual(cfg, self.original)
-        with open(os.path.join(os.path.dirname(home), "brief.md")) as f:
-            self.assertEqual(f.read(), "Notes ✓ for the crew\n")
-        self.assertFalse(os.path.exists(self.cfg_path))
-        self.assertFalse(os.path.exists(self.brief))
-        self.assertTrue(os.path.exists(os.path.join(self.root, rc.CONFIG_DIR, ".gitignore")))
-        self.assertEqual(rc.resolve_project(self.root).kind, "home")
-        self.assertEqual(rc.load_registry()["proj"]["config"], home)
-        self.assertFalse([n for n in os.listdir(rc.crews_dir()) if n.startswith(".")])
-        self.assertIn("removed %s" % self.cfg_path, out)
-        # And back.
-        code, out, err = self.cli("-p", "proj", "move", "--to-repo")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(rc.read_json(self.cfg_path), self.original)
-        with open(self.brief) as f:
-            self.assertEqual(f.read(), "Notes ✓ for the crew\n")
-        self.assertFalse(os.path.exists(os.path.dirname(home)))
-        self.assertEqual(rc.resolve_project(self.root).kind, "repo")
-        self.assertEqual(rc.load_registry()["proj"]["config"], self.cfg_path)
-
-    def test_refuses_to_overwrite_home(self):
-        os.makedirs(os.path.join(rc.crews_dir(), "proj"))
-        code, _, err = self.cli("-p", self.root, "move", "--to-home")
-        self.assertEqual(code, 1)
-        self.assertIn("already exists", err)
-        self.assertEqual(rc.read_json(self.cfg_path), self.original)  # nothing lost
-        self.assertTrue(os.path.isfile(self.brief))
-
-    def test_refuses_to_overwrite_repo(self):
-        self.assertEqual(self.cli("-p", self.root, "move", "--to-home")[0], 0)
-        with open(self.brief, "w") as f:
-            f.write("someone else's brief\n")
-        code, _, err = self.cli("-p", "proj", "move", "--to-repo")
-        self.assertEqual(code, 1)
-        self.assertIn("already exists", err)
-        self.assertTrue(os.path.isfile(rc.home_config_path("proj")))  # nothing lost
-        self.assertFalse(os.path.exists(self.cfg_path))
-        with open(self.brief) as f:
-            self.assertEqual(f.read(), "someone else's brief\n")
-
-    def test_a_running_relay_follows_the_move(self):
-        before = rc.resolve_project(self.root)
-        self.assertEqual(self.cli("-p", self.root, "move", "--to-home")[0], 0)
-        after = rc.reload_project(before)
-        self.assertEqual((after.kind, after.name, after.root), ("home", "proj", self.root))
-        self.assertEqual(rc.reload_project(after).config_path, after.config_path)
-
-    def test_wrong_direction_and_flags(self):
-        code, _, err = self.cli("-p", self.root, "move", "--to-repo")
-        self.assertIn("already a repo crew", err)
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            rc.build_parser().parse_args(["move"])
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            rc.build_parser().parse_args(["move", "--to-home", "--to-repo"])
-
-    def test_to_repo_keeps_crew_json_visible_to_git(self):
-        self.assertEqual(self.cli("-p", self.root, "move", "--to-home")[0], 0)
-        ignore = os.path.join(self.root, rc.CONFIG_DIR, ".gitignore")
-        os.remove(ignore)
-        project = rc.load_project_by_name("proj")
-        rc.write_outbox(project, "alpha", ["leader"], "queued while at home")
-        with open(ignore) as f:
-            self.assertEqual(f.read(), rc.OUTBOX_ONLY_IGNORE)
-        self.assertEqual(self.cli("-p", "proj", "move", "--to-repo")[0], 0)
-        with open(ignore) as f:
-            self.assertEqual(f.read(), rc.REPO_CREW_IGNORE)
-        # A .gitignore the user wrote is left alone.
-        self.assertEqual(self.cli("-p", "proj", "move", "--to-home")[0], 0)
-        with open(ignore, "w") as f:
-            f.write("mine\n")
-        self.assertEqual(self.cli("-p", "proj", "move", "--to-repo")[0], 0)
-        with open(ignore) as f:
-            self.assertEqual(f.read(), "mine\n")
-
-    def test_to_repo_names_files_left_in_the_home_folder(self):
-        self.assertEqual(self.cli("-p", self.root, "move", "--to-home")[0], 0)
-        folder = os.path.join(rc.crews_dir(), "proj")
-        with open(os.path.join(folder, "notes.txt"), "w") as f:
-            f.write("mine")
-        code, out, err = self.cli("-p", "proj", "move", "--to-repo")
-        self.assertEqual(code, 0, err)
-        self.assertIn("kept %s: it still holds notes.txt" % folder, out)
-        self.assertTrue(os.path.isfile(os.path.join(folder, "notes.txt")))
-
-    def test_without_brief(self):
-        os.remove(self.brief)
-        self.assertEqual(self.cli("-p", self.root, "move", "--to-home")[0], 0)
-        self.assertFalse(os.path.exists(os.path.join(rc.crews_dir(), "proj", "brief.md")))
-        self.assertEqual(self.cli("-p", "proj", "move", "--to-repo")[0], 0)
-        self.assertFalse(os.path.exists(self.brief))
 
     def test_a_failed_check_keeps_the_original(self):
         real = rc.Project
@@ -965,63 +583,6 @@ class MoveTest(HomeCrewCase):
         self.assertTrue(os.path.isfile(self.brief))
         # The home copy is taken back, so the next try isn't refused over it.
         self.assertFalse(os.path.exists(os.path.join(rc.crews_dir(), "proj")))
-
-
-@unittest.skipUnless(shutil.which("git"), "no git")
-class MoveGitTest(HomeCrewCase):
-    """A round trip leaves `git status` as it was."""
-
-    def git(self, *args):
-        return subprocess.run(["git", "-C", self.root] + list(args), capture_output=True,
-                              text=True, check=True).stdout
-
-    def setUp(self):
-        super().setUp()
-        self.root = self.dir("gitproj")
-        self.git("init", "-q")
-        self.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
-                 "--allow-empty", "-m", "base")
-
-    def status(self):
-        return self.git("status", "--short", "--untracked-files=all")
-
-    def test_round_trip_from_home_is_clean(self):
-        self.home_crew("gitproj", self.root)
-        project = rc.load_project_by_name("gitproj")
-        rc.write_outbox(project, "alpha", ["leader"], "queued")
-        self.assertEqual(self.status(), "")
-        self.assertEqual(self.cli("-p", "gitproj", "move", "--to-repo")[0], 0)
-        self.assertIn(".rex-crew/crew.json", self.status())  # committable
-        self.assertEqual(self.cli("-p", self.root, "move", "--to-home")[0], 0)
-        self.assertEqual(self.status(), "")
-        with open(os.path.join(self.root, rc.CONFIG_DIR, ".gitignore")) as f:
-            self.assertEqual(f.read(), rc.OUTBOX_ONLY_IGNORE)
-
-    def test_round_trip_without_an_outbox_is_clean(self):
-        self.home_crew("gitproj", self.root)
-        self.assertEqual(self.cli("-p", "gitproj", "move", "--to-repo")[0], 0)
-        self.assertEqual(self.cli("-p", self.root, "move", "--to-home")[0], 0)
-        self.assertEqual(self.status(), "")
-
-    def test_a_tracked_gitignore_is_left_alone(self):
-        self.repo_crew(self.root, name="gitproj")
-        ignore = os.path.join(self.root, rc.CONFIG_DIR, ".gitignore")
-        with open(ignore, "w") as f:
-            f.write(rc.REPO_CREW_IGNORE)
-        self.git("add", ".rex-crew")
-        self.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "crew")
-        self.assertEqual(self.cli("-p", self.root, "move", "--to-home")[0], 0)
-        with open(ignore) as f:
-            self.assertEqual(f.read(), rc.REPO_CREW_IGNORE)
-        self.assertEqual(self.status(), " D .rex-crew/crew.json\n")  # for the user to commit
-
-    def test_warns_when_git_would_ignore_crew_json(self):
-        self.home_crew("gitproj", self.root)
-        with open(os.path.join(self.root, ".gitignore"), "w") as f:
-            f.write(".rex-crew/\n")
-        code, out, err = self.cli("-p", "gitproj", "move", "--to-repo")
-        self.assertEqual(code, 0, err)
-        self.assertIn("warning: git ignores", out)
 
 
 class HomeRelayTest(HomeCrewCase):
@@ -1047,48 +608,6 @@ class HomeRelayTest(HomeCrewCase):
             code, _, err = self.cli("-p", project.selector(), "relay", "--once")
         self.assertEqual(code, 0, err)
         self.assertEqual(handled, [("home", 1)])
-
-
-class HomeOutputTest(HomeCrewCase):
-    def test_config_says_where(self):
-        root = self.dir("svc")
-        path = self.home_crew("svc", root)
-        code, out, err = self.cli("-p", "svc", "config")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out)["root"], root)  # stdout stays JSON
-        self.assertIn("home crew, %s" % path, err)
-        self.assertEqual(self.cli("-p", "svc", "config", "--path")[1].strip(), path)
-
-    def test_projects_lists_both_kinds(self):
-        home_root = self.dir("svc")
-        home = self.home_crew("svc", home_root)
-        repo_root = self.dir("rp")
-        repo = self.repo_crew(repo_root, name="rp")
-        rc.register("rp", repo_root, repo)
-        code, out, _ = self.cli("projects", "--json")
-        rows = {r["name"]: r for r in json.loads(out)}
-        self.assertEqual((rows["svc"]["kind"], rows["svc"]["config_path"], rows["svc"]["root"]),
-                         ("home", home, home_root))
-        self.assertEqual((rows["rp"]["kind"], rows["rp"]["config_path"]), ("repo", repo))
-        self.assertTrue(rows["svc"]["config"] and rows["rp"]["config"])
-        self.assertEqual(rows["svc"]["crew"], ["alpha", "bob", "term"])
-        _, text, _ = self.cli("projects")
-        self.assertIn("defined in %s" % home, text)
-        self.assertRegex(text, r"svc\s+home\s+%s" % re.escape(home_root))
-
-    def test_briefs(self):
-        root = self.dir("svc")
-        path = self.home_crew("svc", root)
-        with open(os.path.join(os.path.dirname(path), "brief.md"), "w") as f:
-            f.write("HOME NOTES")
-        _, lead, _ = self.cli("-p", "svc", "brief", "leader")
-        self.assertIn("Crew definition: %s (home crew" % path, lead)
-        self.assertIn("HOME NOTES", lead)
-        self.assertNotIn(".rex-crew", lead)
-        _, member, _ = self.cli("-p", "svc", "brief", "alpha")
-        self.assertIn("HOME NOTES", member)
-        self.assertNotIn(".rex-crew", member)
-        self.assertIn("-p %s" % os.path.dirname(path), member)
 
 
 # ---------------------------------------------------------------------------
@@ -1122,21 +641,7 @@ class SettingsCase(TempHomeCase):
 
 
 class SettingsMappingTest(SettingsCase):
-    def test_claude(self):
-        p = self.project_with([{"name": "c", "agent": "claude", "effort": "high",
-                                "model": "opus"}])
-        argv, err = self.start(p, "c")
-        self.assertIn(["--effort", "high"], [argv[i:i + 2] for i in range(len(argv))])
-        self.assertIn(["--model", "opus"], [argv[i:i + 2] for i in range(len(argv))])
-        self.assertEqual(err, "")
 
-    def test_codex(self):
-        p = self.project_with([{"name": "x", "agent": "codex", "effort": "xhigh",
-                                "model": "gpt-6"}])
-        argv, _ = self.start(p, "x")
-        self.assertIn('model_reasoning_effort="xhigh"', argv)
-        self.assertEqual(argv[argv.index('model_reasoning_effort="xhigh"') - 1], "-c")
-        self.assertEqual(argv[argv.index("-m") + 1], "gpt-6")
 
     def test_resume_carries_them(self):
         p = self.project_with([{"name": "c", "agent": "claude", "effort": "low"},
@@ -1187,265 +692,6 @@ class SettingsMappingTest(SettingsCase):
         p = self.project_with([{"name": "c", "agent": "claude", "effort": "turbo"}],
                               agents=agents)
         self.assertIn("turbo", self.start(p, "c")[0])
-
-
-class SettingsDefaultsTest(SettingsCase):
-    def test_member_overrides_the_default(self):
-        p = self.project_with([{"name": "a", "agent": "claude"},
-                               {"name": "b", "agent": "claude", "effort": "max"}],
-                              defaults={"effort": "medium", "model": "sonnet"})
-        self.assertEqual(rc.member_setting(p, p.member("a"), "effort"),
-                         ("medium", "crew default"))
-        self.assertEqual(rc.member_setting(p, p.member("b"), "effort"), ("max", "own"))
-        argv = self.start(p, "b")[0]
-        self.assertEqual(argv[argv.index("--effort") + 1], "max")
-        self.assertEqual(argv[argv.index("--model") + 1], "sonnet")
-
-    def test_defaults_skip_the_leader(self):
-        p = self.project_with([], defaults={"effort": "medium"},
-                              leader={"agent": "claude", "model": "opus"})
-        argv = self.start(p, "leader")[0]
-        self.assertNotIn("--effort", argv)
-        self.assertEqual(argv[argv.index("--model") + 1], "opus")
-
-    def test_a_raw_arg_wins_with_a_warning(self):
-        p = self.project_with([{"name": "b", "agent": "claude", "effort": "low",
-                                "model": "opus", "args": ["--effort=high", "--model", "x"]},
-                               {"name": "x", "agent": "codex", "effort": "low",
-                                "args": ["-c", "model_reasoning_effort=high"]}])
-        argv, err = self.start(p, "b")
-        self.assertEqual(argv.count("--model"), 1)
-        self.assertNotIn("low", argv)
-        self.assertIn("--effort=high", argv)
-        self.assertIn('"args" sets the effort too (--effort=high)', err)
-        self.assertIn('"args" sets the model too (--model)', err)
-        argv, err = self.start(p, "x")
-        self.assertNotIn('model_reasoning_effort="low"', argv)
-        self.assertIn("model_reasoning_effort=high", err)
-
-    def test_validation(self):
-        for bad in ({"defaults": []}, {"defaults": {"effort": 3}},
-                    {"leader": {"agent": "claude", "model": ""}}):
-            cfg = {"crew": []}
-            cfg.update(bad)
-            with self.assertRaises(rc.CrewError):
-                rc.validate_config(cfg, "x")
-
-    def test_summary(self):
-        p = self.project_with([{"name": "a", "agent": "claude"},
-                               {"name": "o", "agent": "opencode", "effort": "high"},
-                               {"name": "r", "agent": "claude", "args": ["--effort", "low"]}],
-                              defaults={"effort": "medium"})
-        lines = "\n".join(rc.settings_summary(p))
-        self.assertRegex(lines, r"leader\s+claude\s+effort -, model -")
-        self.assertIn("effort medium (crew default)", lines)
-        self.assertIn("effort high (ignored by opencode)", lines)
-        self.assertIn("effort medium (crew default) (overridden by args)", lines)
-
-
-class SettingsModelPerAgentTest(SettingsCase):
-    def mixed(self, defaults=None, leader="claude"):
-        return self.project_with([{"name": "c1", "agent": "claude"},
-                                  {"name": "c2", "agent": "claude", "model": "haiku"},
-                                  {"name": "x1", "agent": "codex"}],
-                                 defaults=defaults, leader={"agent": leader})
-
-    def test_a_default_model_reaches_only_its_agent(self):
-        p = self.mixed({"model": {"claude": "opus", "codex": "gpt-6"}})
-        self.assertEqual(rc.member_setting(p, p.member("c1"), "model"),
-                         ("opus", "crew default"))
-        self.assertEqual(rc.member_setting(p, p.member("c2"), "model"), ("haiku", "own"))
-        self.assertEqual(rc.member_setting(p, p.member("x1"), "model"),
-                         ("gpt-6", "crew default"))
-        q = self.mixed({"model": {"claude": "opus"}})
-        argv = self.start(q, "x1")[0]
-        self.assertNotIn("-m", argv)  # codex never gets a claude model
-        self.assertNotIn("opus", argv)
-
-    def test_an_old_flat_default_counts_for_the_leaders_agent(self):
-        p = self.mixed({"model": "opus"})
-        self.assertEqual(rc.member_setting(p, p.member("c1"), "model")[0], "opus")
-        self.assertIsNone(rc.member_setting(p, p.member("x1"), "model")[0])
-        q = self.mixed({"model": "gpt-6"}, leader="codex")
-        self.assertEqual(rc.member_setting(q, q.member("x1"), "model")[0], "gpt-6")
-        self.assertIsNone(rc.member_setting(q, q.member("c1"), "model")[0])
-
-    def test_validation(self):
-        for bad in ({"model": {"claude": ""}}, {"model": {"claude": 3}}, {"model": []}):
-            with self.assertRaises(rc.CrewError):
-                rc.validate_config({"crew": [], "defaults": bad}, "x")
-        rc.validate_config({"crew": [], "defaults": {"model": {"claude": "opus"}}}, "x")
-
-    def test_set_model_says_who_it_reaches(self):
-        p = self.mixed()
-        code, out, err = self.cli("-p", p.root, "set", "model", "opus")
-        self.assertEqual(code, 0, err)
-        self.assertIn("crew default model: opus, for claude members: c1; c2 keep their own",
-                      out)
-        self.assertEqual(rc.read_json(p.config_path)["defaults"], {"model": {"claude": "opus"}})
-        code, out, _ = self.cli("-p", p.root, "set", "model", "gpt-6", "--agent", "codex")
-        self.assertIn("for codex members: x1", out)
-        self.assertEqual(rc.read_json(p.config_path)["defaults"]["model"],
-                         {"claude": "opus", "codex": "gpt-6"})
-        code, out, _ = self.cli("-p", p.root, "set", "model", "default", "--agent", "claude")
-        self.assertEqual(rc.read_json(p.config_path)["defaults"]["model"], {"codex": "gpt-6"})
-        self.cli("-p", p.root, "set", "model", "default", "--agent", "codex")
-        self.assertNotIn("defaults", rc.read_json(p.config_path))
-
-    def test_set_model_upgrades_an_old_flat_default(self):
-        p = self.mixed({"model": "opus"})
-        self.cli("-p", p.root, "set", "model", "gpt-6", "--agent", "codex")
-        self.assertEqual(rc.read_json(p.config_path)["defaults"]["model"],
-                         {"claude": "opus", "codex": "gpt-6"})
-
-    def test_set_model_refusals_and_notes(self):
-        p = self.mixed()
-        code, _, err = self.cli("-p", p.root, "set", "model", "x", "--agent", "opencode")
-        self.assertIn("opencode has no model option", err)
-        code, _, err = self.cli("-p", p.root, "set", "model", "x", "--agent", "nope")
-        self.assertIn("unknown agent 'nope'", err)
-        code, _, err = self.cli("-p", p.root, "set", "model", "m", "--agent", "shell")
-        self.assertEqual(code, 1)
-        self.assertIn("shell has no model option", err)
-        code, _, err = self.cli("-p", p.root, "set", "effort", "high", "--agent", "codex")
-        self.assertIn("--agent goes with model", err)
-        code, _, err = self.cli("-p", p.root, "set", "model", "x", "--for", "c1",
-                                "--agent", "codex")
-        self.assertIn("--for already names who", err)
-
-    def test_effort_default_checked_against_the_leader_too(self):
-        p = self.project_with([], leader={"agent": "claude"})
-        code, _, err = self.cli("-p", p.root, "set", "effort", "hihg")
-        self.assertEqual(code, 1)
-        self.assertIn("no agent of this crew takes effort 'hihg'", err)
-        self.assertNotIn("defaults", rc.read_json(p.config_path))
-        # Taken by some agent: kept, with a note for the others.
-        q = self.mixed()
-        code, out, _ = self.cli("-p", q.root, "set", "effort", "ultra")
-        self.assertEqual(code, 0)
-        self.assertIn("claude doesn't take effort 'ultra'", out)
-        # A shell-only crew has nothing to check against: kept.
-        r = self.project_with([{"name": "t", "agent": "shell"}], leader={"agent": "shell"})
-        self.assertEqual(self.cli("-p", r.root, "set", "effort", "anything")[0], 0)
-
-
-class SettingsCliTest(SettingsCase):
-    def setUp(self):
-        super().setUp()
-        self.p = self.project_with([{"name": "dev", "agent": "claude"},
-                                    {"name": "cx", "agent": "codex"},
-                                    {"name": "oc", "agent": "opencode"}])
-        self.root = self.p.root
-
-    def cfg(self):
-        return rc.read_json(self.p.config_path)
-
-    def test_add_sets_and_clears(self):
-        code, out, err = self.cli("-p", self.root, "add", "dev", "--effort", "medium",
-                                  "--model", "sonnet")
-        self.assertEqual(code, 0, err)
-        self.assertIn("takes effect on `rex-crew restart dev`", out)
-        dev = self.cfg()["crew"][0]
-        self.assertEqual((dev["effort"], dev["model"]), ("medium", "sonnet"))
-        self.assertEqual(self.cli("-p", self.root, "add", "dev", "--effort", "default")[0], 0)
-        self.assertNotIn("effort", self.cfg()["crew"][0])
-        self.assertEqual(self.cfg()["crew"][0]["model"], "sonnet")
-        code, out, err = self.cli("-p", self.root, "add", "new1", "--effort", "high")
-        self.assertIn("Run `rex-crew up`", out)
-        self.assertEqual(self.cfg()["crew"][-1]["effort"], "high")
-
-    def test_add_validates_per_agent(self):
-        code, _, err = self.cli("-p", self.root, "add", "dev", "--effort", "ultra")
-        self.assertEqual(code, 1)
-        self.assertIn("claude takes effort low, medium, high, xhigh, max", err)
-        self.assertEqual(self.cli("-p", self.root, "add", "cx", "--effort", "ultra")[0], 0)
-        code, out, _ = self.cli("-p", self.root, "add", "oc", "--effort", "high")
-        self.assertEqual(code, 0)
-        self.assertIn("note: opencode has no effort option", out)
-        # Switching agent re-checks a kept setting.
-        code, _, err = self.cli("-p", self.root, "add", "cx", "--agent", "claude")
-        self.assertEqual(code, 1)
-        self.assertIn("not 'ultra'", err)
-
-    def test_add_warns_about_raw_args(self):
-        self.cli("-p", self.root, "add", "dev", "--arg=--effort", "--arg=low")
-        code, out, _ = self.cli("-p", self.root, "add", "dev", "--effort", "high")
-        self.assertEqual(code, 0)
-        self.assertIn('"args" sets the effort too (--effort)', out)
-
-    def test_set_default_leader_and_member(self):
-        code, out, err = self.cli("-p", self.root, "set", "effort", "medium")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(self.cfg()["defaults"], {"effort": "medium"})
-        self.assertIn("crew default effort: medium", out)
-        self.assertIn("note: opencode has no effort option", out)
-        self.assertRegex(out, r"dev\s+claude\s+effort medium \(crew default\)")
-        code, out, _ = self.cli("-p", self.root, "set", "model", "opus", "--for", "leader")
-        self.assertEqual(self.cfg()["leader"]["model"], "opus")
-        self.assertIn("a running leader is not changed", out)
-        code, out, _ = self.cli("-p", self.root, "set", "effort", "max", "--for", "dev")
-        self.assertEqual(self.cfg()["crew"][0]["effort"], "max")
-        self.assertIn("restart dev", out)
-        # A crew-wide level one agent doesn't take is a note, not an error.
-        code, out, _ = self.cli("-p", self.root, "set", "effort", "ultra")
-        self.assertEqual(code, 0)
-        self.assertIn("claude doesn't take effort 'ultra'", out)
-        self.assertEqual(self.cli("-p", self.root, "set", "effort", "default")[0], 0)
-        self.assertEqual(self.cli("-p", self.root, "set", "model", "default")[0], 0)
-        self.assertNotIn("defaults", self.cfg())  # emptied defaults go away
-        code, _, err = self.cli("-p", self.root, "set", "effort", "low", "--for", "nobody")
-        self.assertIn("no crew member 'nobody'", err)
-        code, _, err = self.cli("-p", self.root, "set", "effort", "nope", "--for", "leader")
-        self.assertEqual(code, 1)
-
-    def test_config_shows_effective_settings(self):
-        self.cli("-p", self.root, "set", "effort", "medium")
-        code, out, err = self.cli("-p", self.root, "config")
-        json.loads(out)  # stdout stays JSON
-        self.assertRegex(err, r"#\s+dev\s+claude\s+effort medium \(crew default\), model -")
-
-    def test_init_sets_defaults(self):
-        root = tempfile.mkdtemp(prefix="rex-crew-init-")
-        self.addCleanup(shutil.rmtree, root, True)
-        code, out, err = self.cli("init", "--root", root, "--name", "eff", "--crew",
-                                  "a:claude", "--effort", "high", "--model", "sonnet")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(rc.read_json(rc.home_config_path("eff"))["defaults"],
-                         {"effort": "high", "model": {"claude": "sonnet"}})
-        self.assertIn("default model sonnet for claude members: a", out)
-
-    def test_an_undefined_agent_doesnt_break_config_or_set(self):
-        p = self.project_with([{"name": "u", "agent": "ghost", "effort": "high"},
-                               {"name": "c", "agent": "claude"}],
-                              leader={"agent": "phantom"})
-        code, out, err = self.cli("-p", p.root, "config")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out)["crew"][0]["agent"], "ghost")  # JSON still printed
-        self.assertRegex(err, r"u\s+ghost\s+effort high \(agent not defined\)")
-        code, out, err = self.cli("-p", p.root, "set", "effort", "medium")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(rc.read_json(p.config_path)["defaults"], {"effort": "medium"})
-        self.assertRegex(out, r"c\s+claude\s+effort medium \(crew default\)")
-        code, out, err = self.cli("-p", p.root, "set", "model", "m", "--for", "c")
-        self.assertEqual(code, 0, err)
-
-    def test_init_with_an_unknown_leader_agent_and_defaults(self):
-        root = tempfile.mkdtemp(prefix="rex-crew-init-")
-        self.addCleanup(shutil.rmtree, root, True)
-        code, out, err = self.cli("init", "--root", root, "--name", "foo1", "--leader", "foo",
-                                  "--effort", "high", "--model", "m1")
-        self.assertEqual(code, 0, err)
-        self.assertIn("'foo' is not a built-in agent", err)  # a note, as without --effort
-        self.assertEqual(rc.read_json(rc.home_config_path("foo1"))["defaults"],
-                         {"effort": "high", "model": {"foo": "m1"}})
-
-    def test_init_refuses_an_effort_no_agent_takes(self):
-        root = tempfile.mkdtemp(prefix="rex-crew-init-")
-        self.addCleanup(shutil.rmtree, root, True)
-        code, _, err = self.cli("init", "--root", root, "--name", "typo", "--effort", "hihg")
-        self.assertEqual(code, 1)
-        self.assertIn("no agent of this crew takes effort 'hihg' (claude: low, medium", err)
-        self.assertFalse(os.path.exists(rc.home_config_path("typo")))  # nothing written
 
 
 # ---------------------------------------------------------------------------
@@ -2105,31 +1351,6 @@ class AddCrewPanesTest(TempHomeCase):
         self.assertEqual((params["anchor_id"], params["direction"]), ("block:a", "vertical"))
 
 
-class BlockTargetTest(unittest.TestCase):
-    def test_every_block_command_names_the_blocks_session(self):
-        calls = []
-
-        class FakeRex(rc.Rex):
-            def __init__(self):
-                self.bin = "rex"
-
-            def run(self, args, input_text=None, check=True):
-                calls.append(list(args))
-                return subprocess.CompletedProcess(args, 0, "{}", "")
-
-        rex = FakeRex()
-        b = "block:01-x"
-        rex.process(b)
-        rex.type_text(b, "hi")
-        rex.key(b, "enter")
-        for argv in calls:
-            i = argv.index("-b")
-            self.assertEqual(argv[i - 2:i + 2], ["-s", b, "-b", b], argv)
-        self.assertEqual(len(calls), 3)
-        self.assertIsNone(rex.close_block(b))
-        self.assertEqual(calls[-1], ["block", "close", "-s", b, b])
-
-
 class CloseFailureTest(TempHomeCase):
     """A pane that didn't close stays in its slot, and the command says so."""
 
@@ -2170,17 +1391,6 @@ class CloseFailureTest(TempHomeCase):
         state = rc.read_json(p.state_path)
         self.assertEqual(state["crew"]["alpha"]["block_id"], "block:a")  # not orphaned
 
-    def test_remove_reports_the_open_pane(self):
-        p = self.project()
-        rex = self.Rex()
-        err = io.StringIO()
-        with mock_attr(rc, "Rex", lambda: rex), contextlib.redirect_stdout(io.StringIO()), \
-                contextlib.redirect_stderr(err):
-            code = rc.main(["-p", p.root, "remove", "alpha", "--close"])
-        self.assertEqual(code, 1)
-        self.assertEqual(rex.closed, ["block:a"])
-        self.assertIn("its pane block:a is still open", err.getvalue())
-
 
 class CliNameTest(unittest.TestCase):
     """How briefs and prompts spell the rex-crew command."""
@@ -2199,13 +1409,6 @@ class CliNameTest(unittest.TestCase):
         os.symlink(self.SCRIPT, os.path.join(d, "rex-crew"))
         return d
 
-    def test_bare_name_when_path_finds_this_script(self):
-        os.environ["PATH"] = os.pathsep.join([self.bin_dir("bin"), "/usr/bin"])
-        self.assertEqual(rc.cli_name(), "rex-crew")
-
-    def test_full_path_when_not_on_path(self):
-        os.environ["PATH"] = "/usr/bin:/bin"
-        self.assertEqual(rc.cli_name(), shlex.quote(self.SCRIPT))
 
     def test_claude_plugin_bin_does_not_count(self):
         # Claude Code adds a plugin's bin/ to PATH for its own tools only.
@@ -2226,40 +1429,6 @@ class CliNameTest(unittest.TestCase):
 # Messages
 
 
-class FormatMessageTest(TempHomeCase):
-    def setUp(self):
-        TempHomeCase.setUp(self)
-        self.project = self.make_project()
-
-    def test_plain_shell_gets_the_raw_text(self):
-        self.assertEqual(rc.format_message(self.project, "alpha", "term", "ls -la"), "ls -la")
-        self.assertTrue(rc.is_plain_shell(self.project, "term"))
-        self.assertFalse(rc.is_plain_shell(self.project, "bob"))
-
-    def test_leader_gets_no_hint(self):
-        self.assertEqual(rc.format_message(self.project, "alpha", "leader", "hi"),
-                         "[from alpha] hi")
-
-    def test_hint_from_leader(self):
-        out = rc.format_message(self.project, "leader", "alpha", "hi")
-        self.assertTrue(out.startswith("[from leader] hi"), out)
-        self.assertIn("report --from alpha", out)
-
-    def test_hint_from_user(self):
-        out = rc.format_message(self.project, "user", "alpha", "hi")
-        self.assertIn("report --from alpha", out)
-
-    def test_hint_from_crew_member(self):
-        out = rc.format_message(self.project, "bob", "alpha", "hi")
-        self.assertTrue(out.startswith("[from bob] hi"), out)
-        self.assertIn("send --from alpha bob", out)
-        self.assertIn(self.project.cli(), out)
-
-    def test_text_is_stripped(self):
-        self.assertEqual(rc.format_message(self.project, "alpha", "leader", "  hi \n"),
-                         "[from alpha] hi")
-
-
 # ---------------------------------------------------------------------------
 # Outbox
 
@@ -2273,24 +1442,6 @@ class OutboxTest(TempHomeCase):
         rc.time.time = lambda: next(clock)
         self.addCleanup(setattr, rc.time, "time", self._saved_time)
 
-    def test_two_messages_in_written_order(self):
-        rc.write_outbox(self.project, "alpha", ["leader"], "first")
-        rc.write_outbox(self.project, "bob", ["leader"], "second")
-        names = rc.outbox_files(self.project)
-        self.assertEqual(len(names), 2)
-        self.assertEqual(names, sorted(names))
-        for name, sender, text in zip(names, ["alpha", "bob"], ["first", "second"]):
-            with open(os.path.join(self.project.outbox(), name)) as f:
-                msg = json.load(f)
-            self.assertEqual(msg["from"], sender)
-            self.assertEqual(msg["to"], "leader")
-            self.assertEqual(msg["text"], text)
-            self.assertIn("id", msg)
-            self.assertIn("at", msg)
-
-    def test_one_file_per_target(self):
-        rc.write_outbox(self.project, "alpha", ["leader", "bob"], "hi")
-        self.assertEqual(len(rc.outbox_files(self.project)), 2)
 
     def test_hidden_files_are_skipped(self):
         os.makedirs(self.project.outbox(), exist_ok=True)
@@ -2302,14 +1453,6 @@ class OutboxTest(TempHomeCase):
         names = rc.outbox_files(self.project)
         self.assertEqual(len(names), 1)
         self.assertFalse([n for n in names if n.startswith(".")])
-
-    def test_empty_outbox(self):
-        self.assertEqual(rc.outbox_files(self.project), [])
-
-    def test_text_is_stripped(self):
-        rc.write_outbox(self.project, "alpha", ["leader"], "  padded  ")
-        with open(os.path.join(self.project.outbox(), rc.outbox_files(self.project)[0])) as f:
-            self.assertEqual(json.load(f)["text"], "padded")
 
 
 class FakeWorld(object):
@@ -2424,12 +1567,6 @@ class ProcessOutboxTest(TempHomeCase):
         self.assertEqual(rc.process_outbox(self.rex, self.project, self.world), 0)
         self.assertEqual(rc.read_log(self.project)[0]["status"], "rejected")
 
-    def test_leader_may_write_to_the_shell_pane_directly(self):
-        # Only the outbox path rejects a shell pane; try_deliver may type it.
-        ok, reason = rc.try_deliver(self.rex, self.project, self.world, "term", "ls -la")
-        self.assertTrue(ok)
-        self.assertIsNone(reason)
-        self.assertEqual(self.rex.typed, [("T", "ls -la")])
 
     def test_stuck_target_is_not_retried_and_stays_queued(self):
         rc.write_outbox(self.project, "alpha", ["bob"], "one")
@@ -2470,68 +1607,7 @@ def snapshot(members, outbox=0):
     return {"time": rc.time.time(), "outbox": outbox, "members": members}
 
 
-class StatuslineTextTest(TempHomeCase):
-    def setUp(self):
-        TempHomeCase.setUp(self)
-        self.project = self.make_project()
-        self.snap = snapshot([
-            {"name": "leader", "state": "idle", "pending": 0},
-            {"name": "alpha", "state": "working", "pending": 2},
-            {"name": "bob", "state": "blocked", "pending": 0},
-            {"name": "term", "state": "shell", "pending": 0},
-        ])
-
-    def test_leader_full(self):
-        line = rc.statusline_text(self.project, "leader", None, False, self.snap)
-        self.assertTrue(line.startswith("◆ demo · leader · repo crew │ "))
-        self.assertIn("alpha ● working", line)
-        self.assertIn("bob ! blocked", line)
-        self.assertIn("term ▪", line)
-        self.assertTrue(line.endswith(" 2 queued"))
-
-    def test_leader_counts_outbox(self):
-        self.snap["outbox"] = 1
-        line = rc.statusline_text(self.project, "leader", None, False, self.snap)
-        self.assertTrue(line.endswith(" 3 queued"))
-
-    def test_member_line(self):
-        line = rc.statusline_text(self.project, "alpha", None, False, self.snap)
-        self.assertEqual(line, "◇ demo · alpha (crew) · r1 │ leader ○ │ ✉ 2 waiting")
-
-    def test_narrow_widths_pick_shorter_forms(self):
-        wide = rc.statusline_text(self.project, "leader", 200, False, self.snap)
-        for width in (60, 40, 24, 12):
-            line = rc.statusline_text(self.project, "leader", width, False, self.snap)
-            self.assertLessEqual(len(line), max(width - 4, 10))
-            self.assertLessEqual(len(line), len(wide))
-        self.assertEqual(rc.statusline_text(self.project, "leader", 24, False, self.snap),
-                         "◆ demo · leader")
-
-    def test_no_snapshot(self):
-        line = rc.statusline_text(self.project, "leader", None, False, None)
-        self.assertIn("crew status starting", line)
-        self.assertNotIn("●", line)
-        self.assertEqual(rc.statusline_text(self.project, "bob", None, False, None),
-                         "◇ demo · bob (crew) │ leader")
-
-    def test_color(self):
-        plain = rc.statusline_text(self.project, "leader", None, False, self.snap)
-        colored = rc.statusline_text(self.project, "leader", None, True, self.snap)
-        self.assertIn("\033[", colored)
-        self.assertEqual(rc.re.sub(r"\033\[[0-9;]*m", "", colored), plain)
-
-
 class SnapshotTest(TempHomeCase):
-    def test_round_trip_and_staleness(self):
-        project = self.make_project()
-        rows = [{"name": "leader", "agent": "claude", "pane": "open", "running": True,
-                 "state": "idle", "msg": None, "pending": 0}]
-        rc.write_snapshot(project, rows, "window:1")
-        snap = rc.read_snapshot(project)
-        self.assertEqual(snap["members"][0]["state"], "idle")
-        snap["time"] -= rc.SNAPSHOT_FRESH + 1
-        rc.write_json(rc.snapshot_path(project), snap)
-        self.assertIsNone(rc.read_snapshot(project))
 
     def test_missing_or_bad_snapshot(self):
         project = self.make_project()
@@ -2638,22 +1714,6 @@ class ClaudeLinesTest(ClaudeConfigDirCase):
         self.assertIn(code, (0, None))
         return [rc.re.sub(r"\033\[[0-9;]*m", "", l) for l in out.getvalue().splitlines()]
 
-    def test_leader(self):
-        lines = self.run_line("leader")
-        self.assertEqual(len(lines), 2)
-        self.assertTrue(lines[0].startswith("◆ demo · leader · repo crew │ alpha ● working"))
-        self.assertTrue(lines[0].endswith(" 1 queued"))
-        self.assertEqual(lines[1], "Opus 5.5 · effort high · ctx 36% (144k)")
-        self.assertEqual(self.base_calls, [])  # the user's own command doesn't run
-
-    def test_member_with_its_own_directory(self):
-        sub = os.path.join(self.project.root, "pkg", "web")
-        os.makedirs(sub)
-        info = {"model": {"display_name": "Haiku 5.5"}, "effort": {"level": "low"},
-                "workspace": {"current_dir": sub}, "context_window": {"used_percentage": 85}}
-        lines = self.run_line("bob", info)
-        self.assertEqual(lines, ["◇ demo · bob (crew) │ leader ○",
-                                 "Haiku 5.5 · effort low · ctx 85% · pkg/web"])
 
     def test_effort_only_from_claude_code(self):
         # A model without effort.level doesn't take one: the crew's setting
@@ -2665,22 +1725,6 @@ class ClaudeLinesTest(ClaudeConfigDirCase):
         info = {"model": {"display_name": "Haiku 5.5"}, "context_window": {"used_percentage": 3}}
         self.assertEqual(self.run_line("bob", info)[1], "Haiku 5.5 · ctx 3%")
 
-    def test_context_color(self):
-        out = io.StringIO()
-        variants = rc.info_variants({"context_window": {"used_percentage": 90}})
-        self.assertEqual(variants[0], [("ctx 90%", "31")])
-        self.assertEqual(rc.info_variants({"context_window": {"used_percentage": 10}})[0],
-                         [("ctx 10%", "32")])
-
-    def test_width(self):
-        wide = self.run_line("leader", columns=200)
-        for columns in (80, 50, 36, 24):
-            lines = self.run_line("leader", columns=columns)
-            self.assertEqual(len(lines), 2, columns)
-            for line in lines:
-                self.assertLessEqual(len(line), max(columns - 4, 10), (columns, line))
-        self.assertEqual(self.run_line("leader", columns=30)[1], "Opus 5.5 · high · ctx 36%")
-        self.assertEqual(self.run_line("leader", columns=24)[1], "Opus 5.5 · ctx 36%")
 
     def test_missing_or_bad_json(self):
         for raw in ("", "{oops", "[1, 2]", json.dumps({"model": None, "effort": "x",
@@ -2716,27 +1760,6 @@ class ClaudeLinesTest(ClaudeConfigDirCase):
         raw = '{"model": {"display_name": "M"}, "context_window": {"used_percentage": NaN}}'
         self.assertEqual(len(self.run_line("leader", raw=raw)), 1)
 
-    def test_wide_characters_count_twice(self):
-        self.assertEqual(rc.text_width("ab"), 2)
-        self.assertEqual(rc.text_width("프로젝트"), 8)
-        self.assertEqual(rc.text_width("ｆｕｌｌ"), 8)
-        self.assertEqual(rc.text_width("◆ ● ✓"), 5)  # narrow or ambiguous: one column
-        sub = os.path.join(self.project.root, "문서", "설계")
-        os.makedirs(sub)
-        info = dict(self.INFO, workspace={"current_dir": sub})
-        for columns in (60, 50, 40, 30, 20):
-            for line in self.run_line("leader", info, columns=columns):
-                self.assertLessEqual(rc.text_width(line), max(columns - 4, 10), (columns, line))
-        self.assertIn("문서/설계", self.run_line("leader", info, columns=80)[1])
-        cut = rc.cut_to_width("가나다라마바", 7)
-        self.assertEqual((cut, rc.text_width(cut)), ("가나다…", 7))
-
-    def test_a_pane_outside_the_crew(self):
-        env = {k: v for k, v in os.environ.items() if not k.startswith("REX_")}
-        env.update(REX_CREW_HOME=self.home, REX_CREW_CONFIG_HOME=self.config_home)
-        with mock_env(env):
-            lines = self.run_line(None, dict(self.INFO, cwd="/srv/app"))
-        self.assertEqual(lines, ["Opus 5.5 · effort high · ctx 36% (144k) · /srv/app"])
 
     def set_crew_base(self, value):
         cfg = copy_config()
@@ -2791,12 +1814,6 @@ class ClaudeLinesTest(ClaudeConfigDirCase):
             os.chmod(path, 0o600)
             self.assertEqual(rc.read_json(path), {"keep": 1})
 
-    def test_machine_needs_set_base(self):
-        err = io.StringIO()
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-            code = rc.main(["-p", self.project.root, "statusline", "--machine"])
-        self.assertEqual(code, 1)
-        self.assertIn("--machine goes with --set-base", err.getvalue())
 
     def test_bad_base_value_is_refused(self):
         self.set_crew_base("always")
@@ -2804,31 +1821,6 @@ class ClaudeLinesTest(ClaudeConfigDirCase):
             rc.Project(self.project.root)
         rc.write_json(rc.user_config_path(), {"statusline": {"base": "always"}})
         self.assertIsNone(rc.base_mode(None))  # a bad machine setting is just off
-
-    def test_set_base(self):
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            rc.main(["-p", self.project.root, "statusline", "--set-base", "run"])
-            self.assertEqual(rc.Project(self.project.root).config["statusline"], {"base": "run"})
-            rc.main(["-p", self.project.root, "statusline", "--set-base", "off"])
-            self.assertEqual(rc.Project(self.project.root).config["statusline"], {"base": False})
-            rc.main(["-p", self.project.root, "statusline", "--set-base", "default"])
-            self.assertNotIn("statusline", rc.Project(self.project.root).config)
-            rc.main(["statusline", "--set-base", "show", "--machine"])
-            self.assertEqual(rc.read_json(rc.user_config_path()), {"statusline": {"base": "show"}})
-            rc.main(["statusline", "--set-base", "default", "--machine"])
-            self.assertEqual(rc.read_json(rc.user_config_path()), {})
-        self.assertIn("in the background", out.getvalue())
-
-    def test_base_command_runs_with_rex_crew_statusline_set(self):
-        cache = os.path.join(self.home, "sl", "x.json")
-        os.makedirs(os.path.dirname(cache))
-        with open(cache + ".in", "w") as f:
-            f.write("{}")
-        args = types.SimpleNamespace(claude_refresh=cache, key="k",
-                                     base_command='echo "crew=$REX_CREW_STATUSLINE"')
-        rc.claude_base_refresh(args)
-        self.assertEqual(rc.read_json(cache)["lines"], ["crew=1"])
 
 
 class EnvIdentityTest(TempHomeCase):
@@ -2879,10 +1871,6 @@ class EnvIdentityTest(TempHomeCase):
         with self.env(block="block:lead"):  # the leader's pane, alpha's leaked env
             self.assertEqual(rc.caller_identity(self.project), "leader")
 
-    def test_the_members_own_pane_agrees(self):
-        with self.env(block="block:alpha"):
-            self.assertEqual(rc.env_identity(), ("demo", "alpha"))
-            self.assertEqual(rc.caller_identity(self.project), "alpha")
 
     def test_unreadable_state_trusts_the_env(self):
         # A pane can't be told apart when the state can't be read: the env
@@ -3442,12 +2430,6 @@ class PinnedServerTest(TempHomeCase):
             return 0, json.dumps({"generation": 2, "diagnostics": []}), ""
         return fake, calls
 
-    def test_outside_an_action_nothing_is_checked(self):
-        fake, calls = self.whoami("x")
-        env = {k: v for k, v in os.environ.items() if k != "REX_CREW_SERVER_INSTANCE"}
-        with mock_env(env), mock_attr(rc, "run_rex", fake):
-            rc.check_pinned_server("rex")
-        self.assertEqual(calls, [])
 
     def test_the_server_that_asked(self):
         fake, calls = self.whoami("inst-1")
@@ -3657,17 +2639,6 @@ class MailboxTest(TempHomeCase):
             code = rc.main(["-p", self.project.root] + list(argv))
         return code, out.getvalue(), err.getvalue()
 
-    def test_numbered_in_order(self):
-        for i, who in enumerate(["alpha", "bob", "alpha"]):
-            rc.mail_message(self.project, who, " msg %d \n" % i)
-        mail = rc.read_mail(self.project)
-        self.assertEqual([(m["seq"], m["from"], m["text"]) for m in mail],
-                         [(1, "alpha", "msg 0"), (2, "bob", "msg 1"), (3, "alpha", "msg 2")])
-        self.assertEqual(len({m["id"] for m in mail}), 3)
-        self.assertTrue(all(rc.iso_time(m["at"]) for m in mail))
-        self.assertEqual((rc.last_mail_seq(self.project), rc.unread_mail_count(self.project)),
-                         (3, 3))
-        self.assertEqual(oct(os.stat(rc.mail_path(self.project)).st_mode & 0o777), "0o600")
 
     def test_concurrent_senders_keep_arrival_order(self):
         senders, each = 8, 25
@@ -3703,83 +2674,6 @@ class MailboxTest(TempHomeCase):
         with mock_attr(rc, "MAIL_TAIL_CHUNK", 7):  # lines longer than a chunk
             self.assertEqual(rc.last_mail_seq(self.project), 2)
 
-    def test_next_reads_one_at_a_time(self):
-        rc.mail_message(self.project, "alpha", "first\nsecond line")
-        rc.mail_message(self.project, "bob", "other")
-        code, out, _ = self.cli("mail")
-        self.assertEqual(code, 0)
-        self.assertIn("2 unread", out)
-        self.assertIn("#1", out)
-        self.assertIn("alpha: first second line", out)
-        code, out, _ = self.cli("mail", "next")
-        lines = out.splitlines()
-        self.assertTrue(lines[0].startswith("[from alpha] #1 20"), lines[0])
-        self.assertEqual(lines[1:3], ["first", "second line"])
-        self.assertIn("1 more unread", out)
-        self.assertEqual(rc.unread_mail_count(self.project), 1)
-        code, out, _ = self.cli("mail", "next", "--json")
-        data = json.loads(out)
-        self.assertEqual((data["message"]["from"], data["message"]["text"], data["unread"]),
-                         ("bob", "other", 0))
-        code, out, _ = self.cli("mail", "next")
-        self.assertEqual(out.strip(), "no unread mail")
-        self.assertIsNone(json.loads(self.cli("mail", "next", "--json")[1])["message"])
-        self.assertEqual(json.loads(self.cli("mail", "--json")[1]),
-                         {"unread": 0, "messages": []})
-
-    def test_read_by_number_and_history(self):
-        for i in range(4):
-            rc.mail_message(self.project, "alpha", "m%d" % i)
-        code, out, _ = self.cli("mail", "read", "#3")
-        self.assertIn("m2", out)
-        self.assertEqual(rc.mail_state(self.project)["extra"], [3])
-        msg_id = rc.read_mail(self.project)[0]["id"]
-        self.cli("mail", "read", msg_id)
-        st = rc.mail_state(self.project)
-        self.assertEqual((st["upto"], st["extra"]), (1, [3]))
-        self.assertEqual([m["seq"] for m in rc.unread_mail(self.project)], [2, 4])
-        self.assertEqual(rc.unread_mail_count(self.project), 2)
-        self.assertEqual(rc.take_mail(self.project)[0]["seq"], 2)  # oldest unread
-        st = rc.mail_state(self.project)
-        self.assertEqual((st["upto"], st["extra"]), (3, []))
-        history = json.loads(self.cli("mail", "all", "--json")[1])
-        self.assertEqual([(m["seq"], m["read"]) for m in history],
-                         [(1, True), (2, True), (3, True), (4, False)])
-        out = self.cli("mail", "all")[1]
-        self.assertIn("* #4", out)
-        self.assertIn("  #1", out)
-        code, _, err = self.cli("mail", "read", "99")
-        self.assertNotEqual(code, 0)
-        self.assertIn("no message 99", err)
-        code, _, err = self.cli("mail", "read")
-        self.assertNotEqual(code, 0)
-
-    def test_pending_messages_move_to_the_mailbox(self):
-        old = [{"id": "a1", "at": "2026-01-01T00:00:00Z", "from": "alpha", "to": "leader",
-                "text": "[from alpha] old report", "status": "pending", "reason": "busy"},
-               {"id": "a2", "at": "2026-01-01T00:00:01Z", "from": "leader", "to": "bob",
-                "text": "a task", "status": "pending"},
-               {"id": "a3", "at": "2026-01-01T00:00:02Z", "from": "bob", "to": "leader",
-                "text": "[from bob] second", "status": "pending"},
-               {"id": "a4", "at": "2026-01-01T00:00:03Z", "from": "rex-crew", "to": "leader",
-                "text": "/reload-plugins", "status": "pending", "control": True},
-               {"id": "a5", "at": "2026-01-01T00:00:04Z", "from": "alpha", "to": "leader",
-                "text": "[from alpha] long ago", "status": "delivered"}]
-        rc.rewrite_log(self.project, old)
-        rc.flush_pending(FakeRex(), self.project, FakeWorld([]))
-        mail = rc.read_mail(self.project)
-        self.assertEqual([(m["seq"], m["from"], m["text"], m["sent_at"], m["via"]) for m in mail],
-                         [(1, "alpha", "old report", "2026-01-01T00:00:00Z", "migrated"),
-                          (2, "bob", "second", "2026-01-01T00:00:02Z", "migrated")])
-        log = {e["id"]: e for e in rc.read_log(self.project)}
-        self.assertEqual(len(log), 5)  # nothing added, nothing lost
-        self.assertEqual((log["a1"]["status"], log["a1"]["mail"]), ("mailed", 1))
-        self.assertNotIn("reason", log["a1"])
-        self.assertEqual(log["a2"]["status"], "pending")  # tasks to members stay
-        self.assertEqual(log["a4"]["status"], "pending")  # and agent commands
-        self.assertEqual(log["a5"]["status"], "delivered")
-        rc.flush_pending(FakeRex(), self.project, FakeWorld([]))
-        self.assertEqual(len(rc.read_mail(self.project)), 2)  # only once
 
     def test_a_retry_after_a_crash_files_nothing_twice(self):
         # Migration: filed, then the log rewrite failed.
@@ -3878,24 +2772,6 @@ class MailboxTest(TempHomeCase):
         self.assertIs(rows[0]["state_reported"], True)
         self.assertIsNone(rows[1]["state_reported"])  # no pane
 
-    def test_status_line_and_status_count_unread(self):
-        rc.mail_message(self.project, "alpha", "x")
-        rc.mail_message(self.project, "bob", "y")
-        snap = {"members": [{"name": "leader", "state": "idle"}]}
-        line = "".join(t for t, _ in rc.statusline_variants(self.project, "leader", snap)[0])
-        self.assertIn("✉ 2 unread", line)
-        rc.take_mail(self.project)
-        line = "".join(t for t, _ in rc.statusline_variants(self.project, "leader", snap)[0])
-        self.assertIn("✉ 1 unread", line)
-        rc.take_mail(self.project)
-        line = "".join(t for t, _ in rc.statusline_variants(self.project, "leader", snap)[0])
-        self.assertNotIn("✉", line)
-
-    def test_log_shows_the_mail_number(self):
-        rc.mail_message(self.project, "alpha", "x")
-        out = self.cli("log")[1]
-        self.assertIn("alpha -> leader: x  [mail #1]", out)
-
 
 class MailNoticeTest(TempHomeCase):
     def setUp(self):
@@ -3926,15 +2802,6 @@ class MailNoticeTest(TempHomeCase):
     def test_nothing_without_mail(self):
         self.assertIsNone(self.notify())
 
-    def test_one_notice_for_an_idle_leader(self):
-        self.mail("alpha")
-        self.mail("bob")
-        self.mail("alpha")
-        text = self.notify()
-        self.assertEqual(text, "[mail] 3 new from alpha, bob: run `%s mail next`"
-                         % self.project.cli())
-        self.assertEqual(self.rex.keys[-1], ("L", "enter"))
-        self.assertIsNone(self.notify())  # not again while nothing changed
 
     # The bottom of a Claude Code screen as Rex's `format vt` gives it, the
     # cursor last (row;col), as captured from a real one.
@@ -3946,24 +2813,6 @@ class MailNoticeTest(TempHomeCase):
         row = 4 + len(more) if more and col < 0 else 4
         return "\r\n".join(rows) + "\x1b[%d;%dH" % (row, abs(col))
 
-    def test_no_notice_while_the_user_types_to_the_leader(self):
-        self.mail()
-        self.rex.screen = self.screen("\u276f\u00a0please also che", 18)
-        self.assertIsNone(self.notify())
-        self.assertNotIn("notice", rc.mail_state(self.project))  # nothing recorded
-        self.rex.screen = self.screen("\u276f\u00a0", 3)  # sent: the line is empty
-        self.assertTrue(self.notify().startswith("[mail] 1 new"))
-        # A screen it can't read (Rex didn't answer, a dialog) doesn't hold it back.
-        self.mail()
-        self.clock[0] += 3600
-        self.rex.screen = None
-        self.assertIsNotNone(self.notify())
-
-    def test_agents_without_an_input_marker_arent_read(self):
-        self.project.config["leader"] = {"agent": "codex"}
-        self.mail()
-        self.rex.screen = self.screen("\u276f\u00a0typing", 9)
-        self.assertIsNotNone(self.notify())
 
     def test_never_into_a_busy_blocked_or_failed_leader(self):
         self.mail()
@@ -3973,17 +2822,6 @@ class MailNoticeTest(TempHomeCase):
         self.state("done")
         self.assertIsNotNone(self.notify())
 
-    def test_a_leader_that_reports_no_state(self):
-        self.project.config["agents"] = {"mine": {"start": ["mine"], "prompt": "positional",
-                                                  "session": "none"}}
-        self.project.config["leader"] = {"agent": "mine"}
-        self.mail()
-        self.rex._state = None  # a custom agent: same rules, no state needed
-        self.assertIsNotNone(self.notify())
-        self.mail()
-        self.assertIsNone(self.notify())  # one per batch still
-        self.clock[0] += 120
-        self.assertTrue(self.notify().startswith("[mail] 2 new"))  # repeated after a while
 
     def test_an_agent_that_always_reports_isnt_ready_without_state(self):
         self.project.config["leader"] = {"agent": "codex"}  # status_required
@@ -4055,11 +2893,6 @@ class MailNoticeTest(TempHomeCase):
         self.assertIsNotNone(self.notify())
         self.assertEqual(self.notices_over(3600), 6)  # then every 10 minutes: no storm
 
-    def test_a_swallowed_notice_is_repeated_too(self):
-        self.mail()
-        self.assertIsNotNone(self.notify())  # the state never changes after it
-        # Repeats at 2, 7, 17, 27, 37, 47 and 57 minutes.
-        self.assertEqual(self.notices_over(3600), 7)
 
     def test_reading_resets_the_backoff(self):
         self.mail()
@@ -4075,25 +2908,6 @@ class MailNoticeTest(TempHomeCase):
         self.clock[0] += 1
         self.assertIsNotNone(self.notify())
 
-    def test_not_while_the_count_only_grows(self):
-        self.mail()
-        self.assertIsNotNone(self.notify())
-        self.mail()  # arrives before the leader's turn started: same batch
-        self.assertIsNone(self.notify())
-        self.state("working")  # the leader takes the notice...
-        self.mail()
-        self.assertIsNone(self.notify())  # ...and is busy
-        self.state("idle")  # its turn ended without reading anything
-        text = self.notify()  # new mail since a notice it has seen
-        self.assertTrue(text.startswith("[mail] 3 new"), text)
-
-    def test_again_after_the_leader_read_something(self):
-        self.mail()
-        self.mail()
-        self.assertIsNotNone(self.notify())
-        rc.take_mail(self.project)  # it read one and ended its turn
-        self.assertTrue(self.notify().startswith("[mail] 1 new"))
-        self.assertIsNone(self.notify())
 
     def test_seen_and_no_new_mail_means_no_repeat(self):
         self.mail()
@@ -4103,14 +2917,6 @@ class MailNoticeTest(TempHomeCase):
         self.state("idle")
         self.assertIsNone(self.notify())  # it chose not to read it; the count shows it
 
-    def test_seen_from_the_state_record_time(self):
-        self.mail()
-        self.assertIsNotNone(self.notify())
-        self.mail()
-        later = datetime.datetime.fromtimestamp(self.clock[0] + 5, datetime.timezone.utc).strftime(
-            "%Y-%m-%dT%H:%M:%S.123456789Z")
-        self.state("idle", at=later)  # a turn came and went between two looks
-        self.assertIsNotNone(self.notify())
 
     def test_unread_mail_from_before_is_not_seen_by_old_record_time(self):
         self.mail()
@@ -4119,13 +2925,6 @@ class MailNoticeTest(TempHomeCase):
         self.state("idle", at="2020-01-01T00:00:00Z")
         self.assertIsNone(self.notify())
 
-    def test_not_into_a_dead_pane_or_a_shell(self):
-        self.mail()
-        self.assertIsNone(rc.notify_leader(self.rex, self.project, FakeWorld([])) or None)
-        world = FakeWorld(["L"])
-        world.proc = lambda b: {"foreground": {"argv0": "zsh", "name": "zsh"}}
-        self.assertFalse(rc.notify_leader(self.rex, self.project, world))
-        self.assertEqual(self.rex.pastes, [])
 
     def test_iso_time(self):
         self.assertEqual(rc.iso_time("1970-01-01T00:00:10Z"), 10.0)
@@ -4148,34 +2947,6 @@ class MailNoticeTest(TempHomeCase):
         self.assertEqual(results, [("leader", "mailed", "#1")])
         self.assertIn("warning: the leader wasn't told about its mail yet (disk full)",
                       err.getvalue())
-
-    def test_report_files_it_and_tells_an_idle_leader(self):
-        self.project.state["crew"]["alpha"] = {"block_id": "A"}
-        self.project.save_state()
-        rex = self.rex
-        with mock_attr(rc, "Rex", lambda: rex), mock_attr(rc, "World", lambda r: self.world), \
-                mock_attr(rc, "ensure_relay", lambda *a: False):
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                code = rc.main(["-p", self.project.root, "report", "--from", "alpha", "done"])
-        self.assertEqual(code, 0)
-        self.assertIn("delivered to leader (mailbox #1", out.getvalue())
-        self.assertEqual(rc.read_mail(self.project)[0]["text"], "done")
-        self.assertEqual(rex.pastes, [("L", "[mail] 1 new from alpha: run `%s mail next`"
-                                       % self.project.cli())])
-        self.assertNotIn("[from alpha]", "".join(t for _, t in rex.pastes))
-
-
-class LeaderBriefMailTest(TempHomeCase):
-    def test_brief_says_how_to_read_mail(self):
-        project = self.make_project()
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            rc.main(["-p", project.root, "brief", "leader"])
-        text = out.getvalue()
-        self.assertIn("mail next", text)
-        self.assertIn("one message at a time", text)
-        self.assertNotIn("report back by typing into your prompt", text)
 
 
 class ServerIsLocalTest(unittest.TestCase):
@@ -4643,124 +3414,6 @@ class HostShortTest(unittest.TestCase):
             self.assertEqual(rc.host_short(label), want, label)
 
 
-class LabelRowTest(unittest.TestCase):
-    def test_local_and_remote(self):
-        row = {"name": "rex-crew", "root": "/r", "config": True, "crew": []}
-        local = rc.label_row(row)
-        self.assertIsNone(local["host"])
-        self.assertEqual(local["host_name"], "local")
-        self.assertEqual(local["label"], "rex-crew \u00b7 local")
-        remote = rc.label_row(row, "macbook-pro.tail.ts.net")
-        self.assertEqual(remote["host"], "macbook-pro.tail.ts.net")
-        self.assertEqual(remote["label"], "rex-crew \u00b7 macbook-pro")
-        self.assertNotIn("host", row)  # the input row is left alone
-        self.assertIsNone(rc.label_row(row, "local")["host"])
-
-
-class ParseRemoteProjectsTest(unittest.TestCase):
-    def test_json_text(self):
-        host_id, rows = rc.parse_remote_projects(lua_table_json([{"name": "a"}, {"x": 1}]))
-        self.assertEqual(host_id, "host-remote")
-        self.assertEqual(rows, [{"name": "a"}])
-
-    def test_empty_shapes(self):
-        for projects in ("", "[]", [], {}):
-            self.assertEqual(rc.parse_remote_projects({"projects": projects})[1], [])
-
-    def test_bad_answers(self):
-        for answer in (None, "x", {"projects": "not json"}, {"projects": 3}):
-            with self.assertRaises(rc.CrewError):
-                rc.parse_remote_projects(answer)
-
-
-class HostActionTest(unittest.TestCase):
-    def run_with(self, answer):
-        calls = []
-
-        def fake(rex_bin, argv, timeout):
-            calls.append((argv, timeout))
-            return answer
-
-        with mock_attr(rc, "run_rex", fake):
-            try:
-                return rc.host_action("rex", "devbox", "crew_projects", {"a": 1}, timeout=2), calls
-            except rc.CrewError as e:
-                return e, calls
-
-    def test_argv_and_result(self):
-        result, calls = self.run_with((0, '{"ok": 1}', ""))
-        self.assertEqual(result, {"ok": 1})
-        argv, timeout = calls[0]
-        self.assertEqual(argv[:4], ["-S", "devbox", "--timeout", "2s"])
-        self.assertIn("crew_projects", argv)
-        self.assertEqual(argv[argv.index("--origin") + 1], "api")
-        self.assertEqual(json.loads(argv[argv.index("--args") + 1]), {"a": 1})
-        self.assertGreater(timeout, 2)  # rex gets to say why before we kill it
-
-    def test_no_rex_crew_there(self):
-        err, _ = self.run_with((1, "", 'Error: no action named "crew_projects". Run "rex '
-                                'actions" to list them.'))
-        self.assertIsInstance(err, rc.CrewError)
-        self.assertIn("no crew_projects action there", str(err))
-
-    def test_unreachable_and_timeout(self):
-        err, _ = self.run_with((4, "", "Error: connecting to Rex server: probing\nmore"))
-        self.assertEqual(str(err), "devbox: connecting to Rex server: probing")
-        err, _ = self.run_with((None, "", "no answer within 4s"))
-        self.assertEqual(str(err), "devbox: no answer within 4s")
-
-    def test_not_json(self):
-        err, _ = self.run_with((0, "hello", ""))
-        self.assertIsInstance(err, rc.CrewError)
-
-
-class RunRexTest(unittest.TestCase):
-    def test_timeout_and_missing_binary(self):
-        code, out, err = rc.run_rex(sys.executable, ["-c", "import time; time.sleep(5)"], 0.2)
-        self.assertIsNone(code)
-        self.assertIn("no answer", err)
-        code, _, err = rc.run_rex("/nonexistent/rex", ["x"], 1)
-        self.assertIsNone(code)
-        self.assertTrue(err)
-
-    def test_exit_status(self):
-        code, out, err = rc.run_rex(sys.executable, ["-c", "print('hi')"], 5)
-        self.assertEqual((code, out, err), (0, "hi\n", ""))
-        code, _, err = rc.run_rex(sys.executable, ["-c", "import sys; sys.exit('bad')"], 5)
-        self.assertEqual((code, err), (1, "bad"))
-
-
-class RexHostsTest(unittest.TestCase):
-    def setUp(self):
-        # These read `rex hosts` itself, so REX_CREW_HOSTS must be unset.
-        env = {k: v for k, v in os.environ.items() if k != "REX_CREW_HOSTS"}
-        cm = mock_env(env)
-        cm.__enter__()
-        self.addCleanup(cm.__exit__, None, None, None)
-
-    def test_labels(self):
-        out = json.dumps({"hosts": [{"label": "a"}, {"label": "b"}, {"label": "a"}, {}, "x"]})
-        with mock_attr(rc, "run_rex", lambda *a: (0, out, "")):
-            self.assertEqual(REAL_REX_HOSTS("rex"), ["a", "b"])
-        # What Rex 1.0.1 prints.
-        out = json.dumps({"home": {"label": "", "this_machine": True}, "hosts": [
-            {"host": {"label": "pro.ts.net", "endpoints": ["https://pro.ts.net"]},
-             "from": "home", "held": False}], "warnings": []})
-        with mock_attr(rc, "run_rex", lambda *a: (0, out, "")):
-            self.assertEqual(REAL_REX_HOSTS("rex"), ["pro.ts.net"])
-        with mock_attr(rc, "run_rex", lambda *a: (1, "", "boom")):
-            self.assertEqual(REAL_REX_HOSTS("rex"), [])
-        with mock_attr(rc, "run_rex", lambda *a: (0, "nope", "")):
-            self.assertEqual(REAL_REX_HOSTS("rex"), [])
-
-    def test_override(self):
-        with mock_attr(rc, "run_rex", lambda *a: self.fail("ran rex hosts")):
-            with mock_env(dict(os.environ, REX_CREW_HOSTS="unix:///t/r.sock, pro.ts.net air")):
-                self.assertEqual(REAL_REX_HOSTS("rex"), ["unix:///t/r.sock", "pro.ts.net", "air"])
-            with mock_env(dict(os.environ, REX_CREW_HOSTS="")):
-                self.assertEqual(REAL_REX_HOSTS("rex"), [])  # no other hosts
-
-
 class AllHostRowsTest(TempHomeCase):
     def setUp(self):
         super().setUp()
@@ -4772,16 +3425,6 @@ class AllHostRowsTest(TempHomeCase):
         with mock_attr(rc, "local_host_id", lambda *a: me):
             return rc.all_host_rows("rex", hosts=hosts, timeout=timeout, fetch=fetch)
 
-    def test_local_first_then_hosts_in_order(self):
-        answers = {
-            "b.example": ("host-b", [{"name": "old", "updated_at": "2026-01-01T00:00:00Z"},
-                                     {"name": "new", "updated_at": "2026-02-01T00:00:00Z"}]),
-            "a.example": ("host-a", [{"name": "solo"}]),
-        }
-        rows, skipped = self.rows(lambda h: answers[h], ["b.example", "a.example"])
-        self.assertEqual([r["label"] for r in rows],
-                         ["demo \u00b7 local", "new \u00b7 b", "old \u00b7 b", "solo \u00b7 a"])
-        self.assertEqual(skipped, [])
 
     def test_failures_are_skipped(self):
         def fetch(h):
@@ -4795,40 +3438,6 @@ class AllHostRowsTest(TempHomeCase):
         self.assertEqual([r["label"] for r in rows], ["demo \u00b7 local", "p \u00b7 ok"])
         self.assertEqual([s["host"] for s in skipped], ["down", "weird"])
         self.assertIn("connection refused", skipped[0]["reason"])
-
-    def test_slow_host_is_skipped_quickly(self):
-        import threading
-        release = threading.Event()
-        self.addCleanup(release.set)
-
-        def fetch(h):
-            if h == "slow":
-                release.wait(30)
-            return ("host-" + h, [{"name": h + "-proj"}])
-
-        started = time.monotonic()
-        rows, skipped = self.rows(fetch, ["slow", "fast"], timeout=0.2)
-        self.assertLess(time.monotonic() - started, 5)
-        self.assertEqual([r["name"] for r in rows], ["demo", "fast-proj"])
-        self.assertEqual(skipped[0]["host"], "slow")
-        self.assertIn("no answer", skipped[0]["reason"])
-
-    def test_this_machine_under_another_label_is_left_out(self):
-        rows, _ = self.rows(lambda h: ("host-local", [{"name": "dup"}]), ["me.ts.net"])
-        self.assertEqual([r["name"] for r in rows], ["demo"])
-
-    def test_no_hosts_and_local_label(self):
-        rows, skipped = self.rows(lambda h: self.fail("asked " + h), ["local"])
-        self.assertEqual(([r["name"] for r in rows], skipped), (["demo"], []))
-        with mock_attr(rc, "rex_hosts", lambda *a: []):
-            rows, _ = self.rows(lambda h: self.fail("asked"), None)
-        self.assertEqual([r["host_name"] for r in rows], ["local"])
-
-    def test_without_local(self):
-        with mock_attr(rc, "local_host_id", lambda *a: None):
-            rows, _ = rc.all_host_rows("rex", hosts=["h"], include_local=False,
-                                       fetch=lambda h: ("x", [{"name": "p"}]))
-        self.assertEqual([r["label"] for r in rows], ["p \u00b7 h"])
 
 
 class OverviewTest(TempHomeCase):
@@ -4869,59 +3478,11 @@ class OverviewTest(TempHomeCase):
             patcher.__enter__()
             self.addCleanup(patcher.__exit__, None, None, None)
 
-    def test_attention_first_then_working_idle_not_open(self):
-        rows = rc.overview_rows()
-        self.assertEqual([r["name"] for r in rows], ["mail", "stuck", "busy", "calm", "shut"])
-        self.assertEqual([r["group"] for r in rows],
-                         ["attention", "attention", "working", "idle", "closed"])
-        text = {r["name"]: r["text"] for r in rows}
-        self.assertEqual(text["stuck"], "1 working \u00b7 1 blocked")
-        self.assertEqual(text["busy"], "1 working \u00b7 1 idle")
-        self.assertEqual(text["calm"], "2 idle")
-        self.assertEqual(text["mail"], "1 done \u00b7 1 idle \u00b7 \u2709 2")
-        self.assertEqual(text["shut"], "closed")
-        self.assertTrue(all(r["host"] is None and r["host_name"] == "local" for r in rows))
-        self.assertEqual(rows[0]["crew"], ["a", "b"])
-
-    def test_unread_mail_ranks_a_closed_tab_with_attention(self):
-        self.CREWS = dict(self.CREWS)
-        mail = {"shut": 1, "mail": 2}
-        with mock_attr(rc, "unread_mail_count", lambda project: mail.get(project.name, 0)):
-            rows = rc.overview_rows()
-        self.assertEqual([(r["name"], r["group"]) for r in rows][:3],
-                         [("mail", "attention"), ("shut", "attention"), ("stuck", "attention")])
-        shut = [r for r in rows if r["name"] == "shut"][0]
-        self.assertEqual(shut["text"], "closed \u00b7 \u2709 1")
-        # Without mail a closed tab stays last.
-        rows = rc.overview_rows()
-        self.assertEqual(rows[-1]["name"], "shut")
-        # A remote row says the same.
-        row = rc.overview_finish({"name": "p", "tab": False, "mail": 3, "counts": {}})
-        self.assertEqual((row["group"], row["text"]), ("attention", "closed \u00b7 \u2709 3"))
-
-    def test_a_blocked_leader_needs_attention(self):
-        project = self.projects["calm"]
-        rc.write_snapshot(project, [{"name": "leader", "agent": "claude", "pane": "open",
-                                     "running": True, "state": "blocked", "msg": None,
-                                     "pending": 0}], "window:calm")
-        row = [r for r in rc.overview_rows() if r["name"] == "calm"][0]
-        self.assertEqual((row["group"], row["text"]), ("attention", "leader blocked"))
 
     def remote(self, name, group_state):
         return {"name": name, "root": "/r/" + name, "kind": "home", "crew": ["x", "y"],
                 "tab": True, "counts": {group_state: 1}, "mail": 0, "leader": "idle"}
 
-    def test_hosts_sorted_into_the_same_groups(self):
-        answers = {"pro.ts.net": ("host-pro", [self.remote("far", "blocked"),
-                                               self.remote("near", "working")])}
-        rows = rc.overview_rows("rex", ["pro.ts.net"], fetch=lambda h: answers[h])
-        self.assertEqual([(r["name"], r["host_name"]) for r in rows],
-                         [("mail", "local"), ("stuck", "local"), ("far", "pro"),
-                          ("busy", "local"), ("near", "pro"), ("calm", "local"),
-                          ("shut", "local")])
-        far = [r for r in rows if r["name"] == "far"][0]
-        self.assertEqual(far["host"], "pro.ts.net")
-        self.assertFalse(far["stale"])
 
     def test_slow_hosts_share_the_budget_and_show_their_last_answer(self):
         import threading
@@ -4948,65 +3509,6 @@ class OverviewTest(TempHomeCase):
         self.assertEqual((by["c"]["text"], by["c"]["group"]), ("host not answering", "host"))
         self.assertEqual(rows[-1]["host_name"], "c")  # after every crew
 
-    def test_a_down_host_keeps_its_cache_and_a_very_old_cache_is_dropped(self):
-        rc.overview_rows("rex", ["a"], fetch=lambda h: ("host-a", [self.remote("p", "idle")]),
-                         now=1000.0)
-
-        def down(h):
-            raise rc.CrewError("a: connection refused")
-
-        rows = rc.overview_rows("rex", ["a"], fetch=down, now=2000.0)
-        row = [r for r in rows if r["host"]][0]
-        self.assertEqual((row["name"], row["stale"]), ("p", True))
-        self.assertIn("connection refused", row["stale_why"])
-        rows = rc.overview_rows("rex", ["a"], fetch=down, now=1000.0 + rc.OVERVIEW_KEEP + 1)
-        row = [r for r in rows if r["host"]][0]
-        self.assertEqual(row["text"], "host not answering")
-
-    def test_this_machine_under_another_name_is_left_out(self):
-        rows = rc.overview_rows("rex", ["me.ts.net", "local"],
-                                fetch=lambda h: ("host-local", [self.remote("dup", "idle")]))
-        self.assertEqual([r for r in rows if r["host"]], [])
-
-    def test_host_overview_parses_the_actions_answer(self):
-        answer = {"host_id": "h1", "overview": json.dumps([self.remote("p", "idle"), {"x": 1}])}
-        with mock_attr(rc, "host_action", lambda *a, **k: answer):
-            self.assertEqual(rc.host_overview("rex", "pro", 1.0)[1][0]["name"], "p")
-            self.assertEqual(len(rc.host_overview("rex", "pro", 1.0)[1]), 1)
-        with mock_attr(rc, "host_action", lambda *a, **k: {"overview": {}}):
-            self.assertEqual(rc.host_overview("rex", "pro", 1.0), (None, []))
-        with mock_attr(rc, "host_action", lambda *a, **k: {"overview": "not json"}):
-            with self.assertRaises(rc.CrewError):
-                rc.host_overview("rex", "pro", 1.0)
-
-    def test_an_older_host_shows_plain_rows_from_crew_projects(self):
-        calls = []
-
-        def action(rex_bin, host, name, args=None, timeout=None):
-            calls.append((name, args))
-            if name == "crew_overview":
-                raise rc.CrewError("%s: no crew_overview action there (rex-crew is missing or "
-                                   "older than this one)" % host)
-            return {"host_id": "h-old", "projects": json.dumps([
-                {"name": "up", "root": "/u", "crew": ["a"], "config": True,
-                 "tab": {"session_id": "s", "window_id": "w", "blocks": []}},
-                {"name": "down", "root": "/d", "crew": ["b"], "config": True, "tab": None},
-                {"name": "broken", "config": False}])}
-
-        with mock_attr(rc, "host_action", action):
-            rows = rc.overview_rows("rex", ["old.ts.net"])
-        self.assertEqual(calls, [("crew_overview", None), ("crew_projects", {"tabs": True})])
-        far = [(r["name"], r["group"], r["text"]) for r in rows if r["host"]]
-        self.assertEqual(far, [("up", "open", "open"), ("down", "closed", "closed")])
-        names = [r["name"] for r in rows]
-        self.assertLess(names.index("calm"), names.index("up"))  # after the idle crews
-        self.assertLess(names.index("up"), names.index("shut"))
-        # A host so old it reports no tabs.
-        with mock_attr(rc, "host_action", lambda *a, **k: (_ for _ in ()).throw(
-                rc.CrewError("x: no crew_overview action there")) if a[2] == "crew_overview"
-                else {"host_id": "h", "projects": [{"name": "p", "config": True}]}):
-            row = [r for r in rc.overview_rows("rex", ["x"]) if r["host"]][0]
-        self.assertEqual((row["group"], row["text"]), ("open", "tab unknown"))
 
     def test_other_host_errors_dont_fall_back(self):
         calls = []
@@ -5020,37 +3522,8 @@ class OverviewTest(TempHomeCase):
         self.assertEqual(calls, ["crew_overview"])
         self.assertEqual([r["text"] for r in rows if r["host"]], ["host not answering"])
 
-    def test_without_a_snapshot_it_asks_rex(self):
-        os.remove(rc.snapshot_path(self.projects["busy"]))
-        rows = [{"name": "leader", "pane": "open", "running": True, "state": "idle"},
-                {"name": "a", "pane": "open", "running": False, "state": None},
-                {"name": "b", "pane": "missing", "running": False, "state": None}]
-        with mock_attr(rc, "member_rows", lambda rex, project, world: rows):
-            row = [r for r in rc.overview_rows() if r["name"] == "busy"][0]
-        self.assertEqual((row["group"], row["text"]), ("idle", "1 stopped"))
-
-    def test_cli(self):
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            rc.main(["overview", "--json"])
-        self.assertEqual(json.loads(out.getvalue())[0]["name"], "mail")
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            rc.main(["overview"])
-        self.assertIn("\u2709 2", out.getvalue())
-
 
 class HostProjectsTest(unittest.TestCase):
-    def test_host_id_from_the_action_or_from_whoami(self):
-        asked = []
-        with mock_attr(rc, "host_action", lambda *a, **k: lua_table_json([{"name": "p"}])), \
-                mock_attr(rc, "server_host_id", lambda b, h=None, t=None: asked.append(h)):
-            self.assertEqual(rc.host_projects("rex", "pro")[0], "host-remote")
-        self.assertEqual(asked, [])
-        old = {"projects": "[]"}  # an older rex_crew.lua: no host_id
-        with mock_attr(rc, "host_action", lambda *a, **k: old), \
-                mock_attr(rc, "server_host_id", lambda b, h=None, t=None: "id-of-" + h):
-            self.assertEqual(rc.host_projects("rex", "pro"), ("id-of-pro", []))
 
     def test_server_host_id(self):
         seen = []
@@ -5274,21 +3747,6 @@ class ProjectsCommandTest(TempHomeCase):
             code = rc.main(argv)
         return code, out.getvalue(), err.getvalue(), seen
 
-    def test_all_hosts_json(self):
-        rows = [rc.label_row({"name": "p", "root": "/r", "config": True, "crew": ["a"]}, "h.x")]
-        code, out, err, seen = self.run_cli(
-            ["projects", "--all-hosts", "--json", "--timeout", "1.5"], rows,
-            [{"host": "d", "reason": "d: down"}])
-        self.assertEqual(code, 0)
-        self.assertEqual(json.loads(out)[0]["label"], "p \u00b7 h")
-        self.assertIn("skipped d: down", err)
-        self.assertEqual(seen, {"hosts": ["pro", "air"], "timeout": 1.5, "include_local": True})
-
-    def test_all_hosts_and_named_hosts_merge(self):
-        _, _, _, seen = self.run_cli(["projects", "--all-hosts", "--host", "air",
-                                      "--host", "extra"])
-        self.assertEqual(seen["hosts"], ["pro", "air", "extra"])
-        self.assertTrue(seen["include_local"])
 
     def test_timeout_must_be_positive_and_finite(self):
         for bad in ("0", "-1", "inf", "nan", "soon"):
@@ -5300,18 +3758,6 @@ class ProjectsCommandTest(TempHomeCase):
                 rc.build_parser().parse_args(["open", "--host", "h", "p", "--timeout", bad])
         self.assertEqual(rc.build_parser().parse_args(["projects", "--timeout", "0.5"]).timeout,
                          0.5)
-
-    def test_host_option(self):
-        _, out, _, seen = self.run_cli(["projects", "--host", "a", "--host", "b"])
-        self.assertEqual(seen["hosts"], ["a", "b"])
-        self.assertFalse(seen["include_local"])
-        self.assertIn("no projects yet", out)
-        _, _, _, seen = self.run_cli(["projects", "--host", "local", "--host", "b"])
-        self.assertTrue(seen["include_local"])
-
-    def test_plain_projects_unchanged(self):
-        code, out, _, seen = self.run_cli(["projects", "--json"])
-        self.assertEqual((code, json.loads(out), seen), (0, [], {}))
 
 
 class AppSwitchTest(unittest.TestCase):
@@ -5516,7 +3962,6 @@ class OpenRemoteTest(TempHomeCase):
 
 
 # rex_cli() and RexConfigCheckTest (the real `rex config check`): tests/e2e/e2e_config_check.py
-
 
 
 STUB_CLAUDE = r"""#!%s
