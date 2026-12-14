@@ -8,7 +8,7 @@ import tokenize
 import time
 import unittest
 
-from cli.harness import CliCase, both_paths, python_runnable, target
+from cli.harness import CliCase, both_paths, python_runnable, source_build, target
 
 
 def mailbox(case, name="demo"):
@@ -83,9 +83,9 @@ class HookCoverageTest(CliCase):
                 if not (skip and skip[0] <= i < skip[1]) and self.RAW.search(l)]
 
     def test_no_raw_calls_outside_the_hooks(self):
-        if not python_runnable(target()):
+        if not python_runnable(source_build()):
             self.skipTest("not the Python script")
-        with open(target()) as f:
+        with open(source_build()) as f:
             source = f.read()
         lines = source.splitlines()
         start = lines.index("# Clock, sleep and random ids")

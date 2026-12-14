@@ -5,3 +5,6 @@ __pycache__/
 # the native build (docs/design/rust-port.md 6.1): built, never committed
 /libexec/rex-crew-native
 /libexec/rex-crew-native.tmp
+
+# the native build's cargo output
+/rust/target/

@@ -254,7 +254,7 @@ class ProjectStatuslineTest(FakeTabCase):
         # PATH), padding 0 and a 5 s refreshInterval.
         self.assertEqual(self.read_json(self.settings())["statusLine"], {
             "type": "command",
-            "command": shlex.quote(os.path.realpath(target())) + " statusline --claude",
+            "command": shlex.quote(os.path.realpath(self.build())) + " statusline --claude",
             "padding": 0, "refreshInterval": 5})
         self.assertEqual(self.read_json(self.settings())["permissions"], {"allow": ["Bash(ls)"]})
         self.assertIsNone(self.note(self.up()))  # already there

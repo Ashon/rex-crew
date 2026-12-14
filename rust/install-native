@@ -1,0 +1,27 @@
+#!/bin/sh
+# Build rex-crew's native side and install it as libexec/rex-crew-native in
+# this checkout (docs/design/rust-port.md 6.1 and 7):
+#   - cargo build --release --locked, for Apple silicon, with macOS 15.0 (the
+#     oldest Rex supports) as the floor;
+#   - the built binary's `version` must print the stub's VERSION;
+#   - it is copied to libexec/rex-crew-native.tmp and renamed into place,
+#     never written over: code signing kills a running binary whose file
+#     changes in place, and a relay never runs cargo's target/ file.
+# The stub (bin/rex-crew) execs it only for the commands in REX_CREW_PORTED,
+# or for all of them with REX_CREW_IMPL=native.
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+target=aarch64-apple-darwin
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
+cargo build --release --locked --target "$target" --manifest-path "$root/rust/Cargo.toml"
+built="$root/rust/target/$target/release/rex-crew-native"
+want=$(sed -n 's/^VERSION = "\(.*\)"$/rex-crew \1/p' "$root/bin/rex-crew")
+got=$("$built" version) || got="(it doesn't run)"
+if [ "$got" != "$want" ]; then
+    echo "install-native: $built says \"$got\", not \"$want\"; nothing installed" >&2
+    exit 1
+fi
+mkdir -p "$root/libexec"
+cp "$built" "$root/libexec/rex-crew-native.tmp"
+mv -f "$root/libexec/rex-crew-native.tmp" "$root/libexec/rex-crew-native"
+echo "installed $root/libexec/rex-crew-native ($got)"

@@ -13,7 +13,7 @@ import subprocess
 import sys
 import unittest
 
-from cli.harness import CliCase, target
+from cli.harness import CliCase, source_build
 
 NATIVE = """#!/bin/sh
 printf 'native:'
@@ -37,7 +37,7 @@ class DispatchTest(CliCase):
         self.native = os.path.join(self.tree, "libexec", "rex-crew-native")
         os.makedirs(os.path.dirname(self.bin))
         os.makedirs(os.path.dirname(self.native))
-        source, n = PORTED_RE.subn('REX_CREW_PORTED="version update"', read(target()))
+        source, n = PORTED_RE.subn('REX_CREW_PORTED="version update"', read(source_build()))
         self.assertEqual(n, 1, "the build has one REX_CREW_PORTED line")
         self.write(self.bin, source, 0o755)
         self.write(self.native, NATIVE, 0o755)
@@ -74,12 +74,12 @@ class DispatchTest(CliCase):
         return (0, "rex-crew %s\n" % self.version, "")
 
     def test_the_shipped_list_is_empty(self):
-        m = PORTED_RE.findall(read(target()))
+        m = PORTED_RE.findall(read(source_build()))
         self.assertEqual(m, [""])
 
     def test_the_shipped_list_never_dispatches(self):
         # The real build beside a native binary: still all Python.
-        self.write(self.bin, read(target()), 0o755)
+        self.write(self.bin, read(source_build()), 0o755)
         for how in ("command", "python"):
             with self.subTest(how=how):
                 self.assertEqual(self.run_as(how, "version"), self.python_version())

@@ -26,10 +26,13 @@ A side is a build, optionally run by a given Python:
     BUILD                 run as a command (its shebang, or a native binary)
     PYTHON:BUILD          run as `PYTHON BUILD`
 Default: A is bin/rex-crew as a command; B is `/usr/bin/python3 bin/rex-crew`,
-so the runner checks something before the native build exists.
+so the runner checks something before the native build exists. With
+--b-native COMMANDS, B is a staged copy of A's build whose REX_CREW_PORTED
+names those commands, beside libexec/rex-crew-native (cli/native.py): they
+run natively, the rest in Python, through the real dispatch.
 
     python3 tests/parity.py                       # every scenario, mixed runs, contention
-    python3 tests/parity.py --b target/release/rex-crew-native
+    python3 tests/parity.py --b-native "version statusline"
     python3 tests/parity.py -k mail --no-mixed    # scenarios whose name has "mail"
     python3 tests/parity.py --list
 
@@ -50,7 +53,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from cli import harness  # noqa: E402
+from cli import harness, native  # noqa: E402
 from cli.harness import CliCase  # noqa: E402
 
 DEFAULT_A = harness.DEFAULT_BIN
@@ -122,6 +125,7 @@ class ParityCase(CliCase):
     folder = None
     stage = None    # the shared path each command's build is copied to (Side.place)
     placed = None   # the side whose build is there now
+    current = None  # the build the next command runs
 
     def make_base(self):
         os.makedirs(self.folder)
@@ -143,7 +147,7 @@ class ParityCase(CliCase):
                 side.place(self.stage)
                 self.placed = side
             build = self.stage
-        os.environ["REX_CREW_TEST_BIN"] = build
+        self.current = build
         self.mode = "python" if side.python else "command"
         self.interpreter = side.python
 
@@ -154,6 +158,9 @@ class ParityCase(CliCase):
         self.steps.append({"side": side, "args": list(args), "code": r.code,
                            "out": r.out, "err": r.err})
         return r
+
+    def build(self):
+        return self.current or CliCase.build(self)
 
     def run_detached(self, entry, *extra, **kw):
         return CliCase.run_detached(self, entry, *extra, **kw)
@@ -390,6 +397,17 @@ def settings(t):
 
 
 @scenario
+def version(t):
+    t.run_cli("version")
+    t.run_cli("-p", "anything", "version")
+    t.run_cli("--project=anything", "version")
+    t.run_cli("version", "extra")  # exit 2: compared by its usage key
+    t.run_cli("-p", "-1", "version")  # a negative number is a value, not an option
+    t.run_cli("-p", "-x", "version")  # exit 2
+    t.run_cli("version", "-x")  # exit 2
+
+
+@scenario
 def brief_and_whoami(t):
     root = t.init_crew()
     b = t.crew_tab()
@@ -543,6 +561,9 @@ def main(argv=None):
                     help="side A: BUILD or PYTHON:BUILD (default: %(default)s)")
     ap.add_argument("--b", default=os.environ.get("REX_CREW_PARITY_B", DEFAULT_B),
                     help="side B (default: %(default)s)")
+    ap.add_argument("--b-native", metavar="COMMANDS",
+                    help="side B: A's build with these commands (space-separated) on the "
+                    "native build")
     ap.add_argument("-k", action="append", default=[],
                     help="only scenarios whose name contains this (repeatable)")
     ap.add_argument("--no-mixed", action="store_true", help="skip the mixed runs")
@@ -553,12 +574,25 @@ def main(argv=None):
     if args.list:
         print("\n".join(SCENARIO_NAMES))
         return 0
-    a, b = Side(args.a, "A"), Side(args.b, "B")
     chosen = [f for f in SCENARIOS if not args.k or any(k in f.__name__ for k in args.k)]
     if not chosen:
         print("parity: no scenario matches %s" % " ".join(args.k), file=sys.stderr)
         return 1
     folder = os.path.join(os.path.realpath(tempfile.mkdtemp(prefix="rex-crew-parity-")), "t")
+    a = Side(args.a, "A")
+    if args.b_native:
+        if a.python:
+            raise SystemExit("parity: --b-native stages A's build: give --a as a BUILD")
+        try:
+            staged = native.stage(a.build, args.b_native.split(),
+                                  os.path.join(os.path.dirname(folder), "native"))
+        except BaseException:
+            shutil.rmtree(os.path.dirname(folder), True)
+            raise
+        b = Side(staged, "B")
+        b.spec = "%s with %s native" % (a.spec, " ".join(args.b_native.split()))
+    else:
+        b = Side(args.b, "B")
     stage = os.path.join(os.path.dirname(folder), "build", "bin", "rex-crew")
     failed = 0
     print("A: %s\nB: %s" % (a.spec, b.spec))

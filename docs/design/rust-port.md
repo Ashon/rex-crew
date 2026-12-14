@@ -577,6 +577,22 @@ implementation**. Today 137 test lines go through `cli()` or `main()`; the rest 
    also where output cuts it short (`log` ends long lines in "…" mid-path), which no
    rewriting after the fact can repair. The contention check runs both sides at once, so it
    keeps their own paths.
+8. **The native side is tested through the real dispatch** (`tests/cli/native.py`, phase 1).
+   A staged copy of the stub whose `REX_CREW_PORTED` names the commands under test sits beside
+   a copy of `libexec/rex-crew-native` and `rex/`. Those commands go native through both entry
+   paths (the `sh` prelude and `python3 bin/rex-crew`), and everything else runs in Python, as
+   a release with that list would. The shipped stub is unchanged.
+   - `python3 tests/parity.py --b-native "version statusline"`: B is that staged copy of A.
+   - `python3 tests/run.py --native "version statusline"` (`REX_CREW_TEST_NATIVE`): the CLI
+     suite against it. Tests about the stub itself read `source_build()`, never the staged
+     copy, and `CliCase.build()` is the one place a test's build is chosen.
+   - `tests/cli/test_native.py` (skipped without a native build) checks that the binary was
+     built from this stub (`version`, `--ported`), runs every command its stub's PORTED names
+     (`--native`), knows the same subcommands, links only system libraries (libSystem, and
+     the libiconv the libc crate adds), refuses an unported command whole, reads argv as
+     bytes (non-UTF-8 arguments are shown as Python shows them, `\udcXX`), and dies by
+     SIGPIPE (141 in a shell, nothing printed) when its reader goes away: one output helper,
+     `rust/src/out.rs`, never a panic.
 
 CI runs the CLI suite against both implementations and the parity runner on macOS (section 7).
 `tests/run.py` runs the suite in parallel (one process per test class).
@@ -653,6 +669,12 @@ cost.
     the `version` check after the install catches a wrong file.
 - **`VERSION` stays in `bin/rex-crew` forever.** `bin/release` checks it, the git update reads
   it, and the native build must match it.
+  - `rust/build.rs` compiles in the stub's `VERSION` and `REX_CREW_PORTED` (Cargo's own
+    version stays 0.0.0), so a release bumps one place and the two can't drift.
+    `rex-crew-native --ported` prints the list it was built with.
+  - Under `REX_CREW_IMPL=native`, a command the binary doesn't run yet is refused whole
+    (exit 1, "`send` isn't in the native build yet; REX_CREW_IMPL=python runs it"), never
+    half run.
 - **Run as `python3 bin/rex-crew`** (old Lua with `python =`, old relays, 0.4.x's
   `[self_python(), stable_script(), "update", "--reload-now"]`): `main()` checks the same
   `PORTED` list and `os.execv`s the native binary, else runs the Python as today.
@@ -775,6 +797,12 @@ Two rules remain:
     second Python (`--b PYTHON3.12:bin/rex-crew`), since `/usr/bin/python3` is 3.9.
 
   On tags, a bottle job runs. `bin/release` already waits for a `ci.yml` when one exists.
+- **Building:** `rust/install-native` builds (`cargo build --release --locked --target
+  aarch64-apple-darwin`, `MACOSX_DEPLOYMENT_TARGET=15.0`, Rex's own floor), checks that the
+  binary's `version` is the stub's, and installs `libexec/rex-crew-native` by rename. The
+  phase 1 build is about 310 KB, arm64, linker-signed ad hoc, linking only libSystem (and
+  libiconv, which the libc crate links).
+  `rust/target/` is ignored.
 - **Checkouts** (decision 5):
   - `install.sh` and `rex-crew update` on a checkout run `cargo build --release --locked`
     after the pull.

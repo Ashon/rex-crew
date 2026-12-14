@@ -6,6 +6,7 @@ N at a time, with one summary at the end. The same tests as
     python3 tests/run.py                 # every test, one worker per CPU
     python3 tests/run.py -j 4 cli        # 4 workers; only ids containing "cli"
     REX_CREW_TEST_BIN=... python3 tests/run.py cli     # the CLI suite against a build
+    python3 tests/run.py --native "version" cli       # those commands natively (cli/native.py)
 
 The environment is passed on as it is (REX_CREW_TEST_BIN, REX_CREW_HOSTS, a
 decoy HOME). Every test makes its own temp folders, so classes never share
@@ -77,7 +78,12 @@ def main(argv=None):
     ap.add_argument("-j", type=int, default=os.cpu_count() or 4, help="workers (default: CPUs)")
     ap.add_argument("--python", default=sys.executable, help="the Python to run tests with")
     ap.add_argument("-v", action="store_true", help="print every class as it finishes")
+    ap.add_argument("--native", metavar="COMMANDS",
+                    help="run these commands (space-separated) on the native build: sets "
+                    "REX_CREW_TEST_NATIVE (see cli/native.py)")
     args = ap.parse_args(argv)
+    if args.native:
+        os.environ["REX_CREW_TEST_NATIVE"] = args.native  # the workers inherit it
     groups = classes(args.filters)
     if not groups:
         print("run: no test matches", file=sys.stderr)

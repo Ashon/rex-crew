@@ -51,7 +51,7 @@ import tempfile
 import time
 import unittest
 
-from cli import fakerex
+from cli import fakerex, native
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DEFAULT_BIN = os.path.join(ROOT, "bin", "rex-crew")
@@ -121,9 +121,29 @@ sys.exit(%(exit)d)
 '''
 
 
-def target():
-    """The build under test."""
+_NATIVE_TARGET = None
+
+
+def source_build():
+    """The build as given (REX_CREW_TEST_BIN, else this checkout's), never
+    staged: for tests about the stub itself (its prelude, its PORTED list)."""
     return os.path.abspath(os.environ.get("REX_CREW_TEST_BIN") or DEFAULT_BIN)
+
+
+def target():
+    """The build under test: REX_CREW_TEST_BIN, else this checkout's. With
+    REX_CREW_TEST_NATIVE ("version statusline"), a staged copy of it whose
+    REX_CREW_PORTED names those commands, beside the native binary
+    (cli/native.py): they run natively, the rest in Python."""
+    global _NATIVE_TARGET
+    build = source_build()
+    ported = os.environ.get("REX_CREW_TEST_NATIVE")
+    if not ported:
+        return build
+    if _NATIVE_TARGET is None:
+        _NATIVE_TARGET = native.stage(build, ported.split(),
+                                      os.path.join(session_dir(), "native-build"))
+    return _NATIVE_TARGET
 
 
 def python_runnable(path):
@@ -202,8 +222,8 @@ class CliCase(unittest.TestCase):
         self.env = self.base_env()
         self._fake_rules = {k: list(v) for k, v in fakerex.DEFAULT_RULES.items()}
         self._write_fake_rules()
-        if self.mode == "python" and not python_runnable(target()):
-            self.skipTest("%s isn't run by python3" % target())
+        if self.mode == "python" and not python_runnable(self.build()):
+            self.skipTest("%s isn't run by python3" % self.build())
 
     def base_env(self):
         env = {
@@ -334,7 +354,7 @@ class CliCase(unittest.TestCase):
             return []
         with open(path) as f:
             found = [json.loads(line) for line in f if line.strip()]
-        me = os.path.realpath(target())
+        me = os.path.realpath(self.build())
         for d in found:
             # REX_CREW_PYTHON handed to the start (self_env): an interpreter
             # that exists. Tests that care read it from detached_pythons().
@@ -432,10 +452,14 @@ class CliCase(unittest.TestCase):
 
     # -- running -------------------------------------------------------------
 
+    def build(self):
+        """The build this test runs (target())."""
+        return target()
+
     def argv(self, args):
         if self.mode == "python":
-            return [self.interpreter or sys.executable, target()] + list(args)
-        return [target()] + list(args)
+            return [self.interpreter or sys.executable, self.build()] + list(args)
+        return [self.build()] + list(args)
 
     def run_cli(self, *args, stdin="", cwd=None, env=None, timeout=60):
         if self._fake is not None:

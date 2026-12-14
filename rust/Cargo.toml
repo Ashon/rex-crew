@@ -1,0 +1,23 @@
+[package]
+name = "rex-crew"
+# Not the release: build.rs reads VERSION from bin/rex-crew (the one place a
+# release changes), and the binary reports that.
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.89"
+publish = false
+description = "The native side of rex-crew (docs/design/rust-port.md)"
+license = "MIT"
+
+[[bin]]
+name = "rex-crew-native"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2.191"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
