@@ -13,7 +13,7 @@ HOLD = """
 import sys, time
 sys.path.insert(0, %r)
 from runlock import machine_lock
-with machine_lock(sys.argv[1]):
+with machine_lock(sys.argv[1], targeted=sys.argv[3:] == ["targeted"]):
     print("in", flush=True)
     time.sleep(float(sys.argv[2]))
 print("out", flush=True)
@@ -28,10 +28,14 @@ class MachineLockTest(unittest.TestCase):
         self.env = dict(os.environ, REX_CREW_TEST_LOCK=os.path.join(self.tmp.name, "lock"))
         self.env.pop("REX_CREW_TEST_LOCK_HELD", None)  # run.py holds it around this test
 
-    def hold(self, what, seconds, **env):
-        return subprocess.Popen([sys.executable, "-c", HOLD, what, str(seconds)],
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                env=dict(self.env, **env))
+    def hold(self, what, seconds, targeted=False, **env):
+        p = subprocess.Popen([sys.executable, "-c", HOLD, what, str(seconds)] +
+                             (["targeted"] if targeted else []),
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             env=dict(self.env, **env))
+        self.addCleanup(p.stderr.close)
+        self.addCleanup(p.stdout.close)
+        return p
 
     def test_a_second_run_waits_for_the_first(self):
         first = self.hold("first", 1.5)
@@ -45,6 +49,17 @@ class MachineLockTest(unittest.TestCase):
         self.assertIn("second: waiting for pid %d in " % first.pid, err)
         self.assertIn(": first (", err)
         self.assertIn("second: waited ", err)
+
+    def test_a_targeted_run_queues_apart_from_full_runs(self):
+        full = self.hold("full", 30)
+        self.addCleanup(full.kill)
+        self.assertEqual(full.stdout.readline(), "in\n")
+        first = self.hold("first", 1.5, targeted=True)
+        self.addCleanup(first.kill)
+        self.assertEqual(first.stdout.readline(), "in\n")  # not behind the full run
+        out, err = self.hold("second", 0, targeted=True).communicate(timeout=30)
+        self.assertEqual(out, "in\nout\n")
+        self.assertIn("second: waiting for pid %d in " % first.pid, err)  # behind the first
 
     def test_off_and_a_nested_run_dont_wait(self):
         first = self.hold("first", 30)

@@ -7,6 +7,10 @@ several processes), and every one of them gets slower than in turn.
     REX_CREW_TEST_LOCK=PATH   another lock file (a separate queue)
     REX_CREW_TEST_LOCK=off    no lock (the run doesn't wait, nor make others wait)
 
+A targeted run (run.py given test ids, parity.py -k) takes a lock of its
+own (PATH.targeted): it never waits behind a full suite, only behind
+another targeted run. So at most one full and one targeted run at once.
+
 A run started under one that holds the lock (its children inherit
 REX_CREW_TEST_LOCK_HELD) doesn't take it again: it would wait for itself.
 """
@@ -21,18 +25,20 @@ import time
 HELD = "REX_CREW_TEST_LOCK_HELD"
 
 
-def lock_path():
+def lock_path(targeted=False):
     path = os.environ.get("REX_CREW_TEST_LOCK")
     if path == "off":
         return None
-    return path or os.path.join(tempfile.gettempdir(), "rex-crew-tests.lock")
+    path = path or os.path.join(tempfile.gettempdir(), "rex-crew-tests.lock")
+    return path + ".targeted" if targeted else path
 
 
 @contextlib.contextmanager
-def machine_lock(what):
+def machine_lock(what, targeted=False):
     """Hold the machine's test lock while the block runs; what (say
-    "run.py -j 3 cli") is shown to the runs that wait for it."""
-    path = lock_path()
+    "run.py -j 3 cli") is shown to the runs that wait for it. targeted:
+    the queue of runs given test ids."""
+    path = lock_path(targeted)
     if path is None or os.environ.get(HELD):
         yield
         return

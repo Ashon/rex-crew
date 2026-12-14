@@ -1223,7 +1223,8 @@ def main(argv=None):
     if not chosen:
         print("parity: no scenario matches %s" % " ".join(args.k), file=sys.stderr)
         return 1
-    with machine_lock("parity.py " + " ".join(argv if argv is not None else sys.argv[1:])):
+    with machine_lock("parity.py " + " ".join(argv if argv is not None else sys.argv[1:]),
+                      targeted=bool(args.k)):
         return run_parity(args, chosen)
 
 
