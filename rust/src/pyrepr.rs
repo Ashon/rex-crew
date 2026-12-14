@@ -260,6 +260,38 @@ pub fn py_int(text: &str) -> Option<i64> {
     Some(value)
 }
 
+/// "%g" % x: six significant digits, trailing zeros dropped, exponent
+/// form (e+06, e-05) below 1e-4 and from 1e6 up. Rust's {:e} rounds an
+/// exact tie to even, as Python does.
+pub fn percent_g(x: f64) -> String {
+    if x.is_nan() {
+        return "nan".to_string();
+    }
+    if x.is_infinite() {
+        return if x > 0.0 { "inf" } else { "-inf" }.to_string();
+    }
+    let trim = |s: &str| -> String {
+        if s.contains('.') {
+            s.trim_end_matches('0').trim_end_matches('.').to_string()
+        } else {
+            s.to_string()
+        }
+    };
+    let sci = format!("{:.5e}", x);
+    let (mantissa, exp) = sci.split_once('e').unwrap_or((sci.as_str(), "0"));
+    let exp: i32 = exp.parse().unwrap_or(0);
+    if (-4..6).contains(&exp) {
+        trim(&format!("{:.*}", (5 - exp) as usize, x))
+    } else {
+        format!(
+            "{}e{}{:02}",
+            trim(mantissa),
+            if exp < 0 { '-' } else { '+' },
+            exp.abs()
+        )
+    }
+}
+
 /// repr() of an optional str: None when absent.
 pub fn opt_repr(s: Option<&str>) -> String {
     s.map_or_else(|| "None".to_string(), str_repr)
@@ -326,6 +358,30 @@ mod tests {
             ("\u{2003}\u{ff14}2 ", Some(42)),
         ] {
             assert_eq!(py_int(s), want, "{:?}", s);
+        }
+    }
+
+    #[test]
+    fn percent_g_as_python() {
+        // python3 -c 'print(["%g" % x for x in XS])'
+        for (x, want) in [
+            (1.5, "1.5"),
+            (3.0, "3"),
+            (1.2000000000000002, "1.2"),
+            (0.3, "0.3"),
+            (1e-5, "1e-05"),
+            (0.0001, "0.0001"),
+            (123456.5, "123456"),
+            (999999.5, "1e+06"),
+            (1234565.0, "1.23456e+06"),
+            (1e16, "1e+16"),
+            (1e300, "1e+300"),
+            (-0.0, "-0"),
+            (0.0, "0"),
+            (2.5e-7, "2.5e-07"),
+            (f64::INFINITY, "inf"),
+        ] {
+            assert_eq!(percent_g(x), want, "{:?}", x);
         }
     }
 

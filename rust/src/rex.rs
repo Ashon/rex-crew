@@ -101,7 +101,7 @@ pub struct Ran {
 pub fn run_rex(rex_bin: &str, argv: &[&str], timeout: f64) -> (Option<i32>, String, String) {
     let mut cmd = Command::new(rex_bin);
     cmd.args(argv);
-    match proc::run(cmd, None, Duration::from_secs_f64(timeout)) {
+    match proc::run(cmd, None, crate::timefmt::duration(timeout)) {
         Err(RunError::Timeout) => {
             // round(): halves to the even number, as Python rounds.
             let secs = (timeout.round_ties_even() as i64).max(1);

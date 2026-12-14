@@ -8,7 +8,7 @@ import json
 import os
 import time
 
-from cli.harness import CliCase, both_paths
+from cli.harness import CliCase, both_paths, python_differs
 
 NOW = 1767323045.0  # the virtual clock
 DAY = 86400
@@ -92,6 +92,17 @@ class LocalOverviewTest(OverviewCase):
             line("zeta", "local", "1 done · 1 idle · 1 stopped · ✉ 1"), crew_line(crew),
             line("eps", "local", "1 working · 2 idle"), crew_line(crew),
             line("delta", "local", "closed"), crew_line(crew)])
+
+    @python_differs("overview-mailbox-unreadable")
+    def test_a_mailbox_it_cant_read_is_no_mail(self):
+        # It was a traceback (IsADirectoryError from unread_mail_count).
+        self.init_crew("alpha")
+        self.init_crew("beta")
+        self.mail("beta", 1)
+        os.makedirs(os.path.join(self.state_home, "projects", "alpha.mail.jsonl"))
+        self.assertEqual(self.overview().lines(), [
+            line("beta", "local", "closed · ✉ 1"), crew_line(["dev", "rev"]),
+            line("alpha", "local", "closed"), crew_line(["dev", "rev"])])
 
     def test_json_rows(self):
         root = self.init_crew("alpha")
@@ -267,12 +278,41 @@ class HostsOverviewTest(OverviewCase):
         started = time.monotonic()
         rows = self.hosts("slow.ts.net", "fast.ts.net", budget=0.5,
                           args=("overview", "--json")).json()
+        self.assertNotIn(["hosts", "--json"], [c["argv"] for c in self.rex_calls()])
         self.assertLess(time.monotonic() - started, 2.5)  # never waits for it
         self.assertEqual([(r["name"], r["host_name"], r["text"], r.get("why")) for r in rows], [
             ("api", "fast", "1 working", None),
             ("demo", "local", "closed", None),
             ("slow", "slow", "host not answering", "slow.ts.net: no answer within 0.5s")])
         self.assertEqual(list(self.read_json(self.cache_path())), ["fast.ts.net"])
+
+    def test_slow_hosts_share_one_budget_and_show_their_last_answer(self):
+        for h in ("a", "b"):
+            self.remote(h + ".ts.net", {"do crew_overview": {
+                "host_id": "h-" + h, "overview": [dict(self.ROWS[0], name=h + "-proj")]}})
+        self.hosts("a.ts.net", "b.ts.net")  # both answer: kept
+        for h in ("a", "b", "c"):
+            self.remote(h + ".ts.net", {"do crew_overview": {
+                "sleep": 3, "then": {"host_id": "h-" + h, "overview": []}}})
+        started = time.monotonic()
+        rows = self.hosts("a.ts.net", "b.ts.net", "c.ts.net", budget=0.3,
+                          args=("overview", "--json")).json()
+        self.assertLess(time.monotonic() - started, 2.5)  # one budget, not one each
+        self.assertEqual([(r["name"], r["host_name"], r["text"], r.get("stale_why"))
+                          for r in rows], [
+            ("a-proj", "a", "1 working (stale)", "a.ts.net: no answer within 0.3s"),
+            ("b-proj", "b", "1 working (stale)", "b.ts.net: no answer within 0.3s"),
+            ("demo", "local", "closed", None),
+            ("c", "c", "host not answering", None)])  # after every crew
+
+    def test_other_host_errors_dont_fall_back(self):
+        self.remote("h.ts.net", {"do crew_overview": {"code": 1,
+                                                      "err": "error: connection refused"}})
+        rows = self.hosts("h.ts.net", args=("overview", "--json")).json()
+        self.assertEqual([(r["name"], r["text"], r.get("why")) for r in rows if r["host"]],
+                         [("h", "host not answering", "h.ts.net: connection refused")])
+        self.assertEqual([c["argv"][4:6] for c in self.rex_calls() if "-S" in c["argv"]],
+                         [["do", "crew_overview"]])  # crew_projects isn't asked
 
     def test_answers_that_arent_overviews(self):
         for answer, why in (

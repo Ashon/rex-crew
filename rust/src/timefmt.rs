@@ -92,10 +92,22 @@ pub fn mono() -> f64 {
     }
 }
 
+/// seconds as a Duration that is safe to add to Instant::now(): none for a
+/// negative or NaN count, at most 2^32 seconds (136 years) for a huge one
+/// (`--budget 1e20`), where Duration::from_secs_f64 would panic.
+pub fn duration(seconds: f64) -> Duration {
+    let most = Duration::from_secs(u64::from(u32::MAX));
+    if seconds.is_nan() || seconds <= 0.0 {
+        Duration::ZERO
+    } else {
+        Duration::try_from_secs_f64(seconds).map_or(most, |d| d.min(most))
+    }
+}
+
 /// time.sleep().
 pub fn nap(seconds: f64) {
     match test_clock() {
-        None => std::thread::sleep(Duration::from_secs_f64(seconds.max(0.0))),
+        None => std::thread::sleep(duration(seconds)),
         Some(path) => {
             test_file(path, |data| {
                 for k in ["wall", "mono"] {
@@ -265,6 +277,19 @@ pub fn parse_iso(text: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn durations_never_panic() {
+        assert_eq!(duration(1.5), Duration::from_millis(1500));
+        assert_eq!(duration(0.0), Duration::ZERO);
+        assert_eq!(duration(-3.0), Duration::ZERO);
+        assert_eq!(duration(f64::NAN), Duration::ZERO);
+        let most = Duration::from_secs(u64::from(u32::MAX));
+        for huge in [1e20, f64::INFINITY, 5e9] {
+            assert_eq!(duration(huge), most);
+            let _ = std::time::Instant::now() + duration(huge); // no overflow
+        }
+    }
 
     fn fixture(name: &str) -> Vec<Value> {
         let path = format!(

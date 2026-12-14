@@ -23,7 +23,8 @@ clock that starts at 2026-01-02T03:04:05Z and never moves by itself.
 
 A case with "known": KEY (cli/known_differences.py) pins what only the native
 build does: where its command runs on Python it still runs (the cases after
-it see the same calls and ids) but isn't compared, nor rewritten below.
+it see the same calls and ids) but isn't compared, nor rewritten below. One
+that crashes on Python can leave other files behind: put it last in its file.
 
 To write the expected outputs from bin/rex-crew (and only from it):
     REX_CREW_TEST_WRITE_GOLDEN=1 python3 -m unittest cli.test_golden

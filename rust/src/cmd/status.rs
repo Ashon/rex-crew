@@ -23,6 +23,7 @@ use crate::rexconf::{rex_config_path, rex_loader_problem};
 use crate::rows::{member_rows, remember_launched, row_state, Row, QUIET_STATES};
 use crate::sessions::sync_sessions;
 use crate::snapshot::{unread, write_snapshot};
+use crate::tabs::project_window;
 
 const USAGE: &str = "usage: rex-crew status [-h] [--json]";
 const HELP: &str = "show each member's pane and what its agent is doing
@@ -31,33 +32,6 @@ options:
   -h, --help  show this help message and exit
   --json
 ";
-
-/// project_window(project, world): the window that holds the project's
-/// panes, as (session_id, window_id): the leader's, else the one most of
-/// the crew's panes are in (the first of equals).
-fn project_window(project: &Project, world: &World) -> Option<(Value, Value)> {
-    fn block_of(rec: &Value) -> Option<&str> {
-        rec.get("block_id").and_then(Value::as_str)
-    }
-    let place = |block: Option<&str>| {
-        let placed = world.blocks.get(block.filter(|b| world.alive(Some(b)))?)?;
-        Some((placed.session_id.clone(), placed.window_id.clone()))
-    };
-    if let Some(found) = place(project.state.get("leader").and_then(block_of)) {
-        return Some(found);
-    }
-    let mut counts: Vec<((Value, Value), usize)> = Vec::new();
-    if let Some(Value::Object(crew)) = project.state.get("crew") {
-        for key in crew.values().filter_map(|rec| place(block_of(rec))) {
-            match counts.iter_mut().find(|(k, _)| *k == key) {
-                Some((_, n)) => *n += 1,
-                None => counts.push((key, 1)),
-            }
-        }
-    }
-    let most = counts.iter().map(|(_, n)| *n).max()?;
-    counts.into_iter().find(|(_, n)| *n == most).map(|(k, _)| k)
-}
 
 /// collect_status(rex, project).
 fn collect_status(rex: &Rex, project: &mut Project) -> Result<Map<String, Value>> {

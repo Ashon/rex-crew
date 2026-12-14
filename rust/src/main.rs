@@ -17,6 +17,8 @@ mod args;
 mod error;
 #[allow(dead_code)]
 mod fsx;
+#[allow(dead_code)]
+mod hosts;
 mod identity;
 mod ids;
 #[allow(dead_code)]
@@ -39,6 +41,8 @@ mod screen;
 mod selfstart;
 mod sessions;
 mod snapshot;
+#[allow(dead_code)] // open_tab: for up/open (phase 5)
+mod tabs;
 #[allow(dead_code)]
 mod timefmt;
 mod width;

@@ -790,6 +790,12 @@ harm to live crews today, or what the switch itself needs, is still fixed in Pyt
   no launch record, in the Python); and the counts in Claude Code's "N shells still running"
   and footer, and in "\u2191 N more" above a scrolled input box, are ASCII digits natively
   (any Unicode digit in the Python).
+- **Phase 1, `overview`**: a crew whose mailbox can't be read (say, a folder in its place) is
+  an `OSError` traceback in the frozen Python that leaves out every crew; natively it is no
+  mail (a known difference, `overview-mailbox-unreadable`). The native wait for other hosts
+  follows Python's `join(timeout)` loop: each host thread in turn, for what is left of the
+  budget then, in real time. Under the test clock `mono()` doesn't move, so a wait measured on
+  it alone ran on until the slowest host gave up.
 - **Other programs' output that isn't UTF-8** gives a traceback (UnicodeDecodeError from
   `subprocess.run(text=True)`, which also decodes with the locale's encoding). rex's own output
   is fixed (4.3). Left for the chunk that pins each command, to fix the same way (UTF-8,
