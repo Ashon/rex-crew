@@ -129,6 +129,14 @@ PYTHON_KNOWN_DIFFERENCES = {
         "up",
         "a \"statusLine\" in .claude/settings.local.json that is true but no object is "
         "the user's own and kept; Python gives an AttributeError"),
+    "relay-outbox-shape": (
+        "relay",
+        "an outbox file whose JSON isn't an object, or whose \"text\" isn't a string, is "
+        "logged as rejected and removed; Python's relay dies on it every tick"),
+    "relay-recrew-pending-shape": (
+        "relay",
+        "a \"recrew_pending\" in the state that isn't an object, or an entry of it that "
+        "isn't one, is dropped as the state is read; Python's relay dies on it every tick"),
 }
 
 

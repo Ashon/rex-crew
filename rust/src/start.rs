@@ -446,7 +446,7 @@ fn signal(pid: i64, sig: libc::c_int) {
 
 /// stop_agent(rex, block): bring a pane back to its shell prompt: ctrl+c
 /// up to three times, then SIGTERM and SIGKILL to its foreground program.
-fn stop_agent(rex: &Rex, block: &str) -> Result<bool> {
+pub fn stop_agent(rex: &Rex, block: &str) -> Result<bool> {
     let mut proc = None;
     for _ in 0..3 {
         rex.key(block, "ctrl+c")?;

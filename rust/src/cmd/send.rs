@@ -43,7 +43,7 @@ options:
 
 /// How a message to one target ended.
 #[derive(Clone, PartialEq)]
-enum Status {
+pub enum Status {
     Delivered,
     /// With its mailbox number, "#7".
     Mailed(String),
@@ -97,7 +97,7 @@ fn file_for_leader(project: &mut Project, sender: &str, text: &str) -> Result<Op
 
 /// send_message(project, sender, targets, text, force): how it ended for
 /// each target, in the targets' order.
-fn send_message(
+pub fn send_message(
     project: &mut Project,
     sender: &str,
     targets: &[String],

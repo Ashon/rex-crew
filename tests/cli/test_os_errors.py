@@ -123,6 +123,11 @@ class StillTracebacksTest(CliCase):
         os.chmod(projects, 0o555)
         self.addCleanup(os.chmod, projects, 0o755)
         r = self.fails("-p", "demo", "relay", "--once", cwd=root)
+        if self.runs_natively("relay"):
+            # Native has no traceback: the one line any command gives.
+            self.assertEqual(r.err, "rex-crew: %s: Permission denied\n"
+                             % os.path.join(projects, "demo.relay.lock"))
+            return
         self.assertIn("Traceback", r.err)
         self.assertIn("PermissionError", r.err)
 

@@ -1,6 +1,6 @@
 //! The relay's files, starting one, and stopping one stuck on old code (the
-//! Python's relay section; rust-port.md 6.3). The relay itself stays in
-//! Python until its phase.
+//! Python's relay section; rust-port.md 6.3). The relay itself is
+//! cmd/relay.rs.
 
 use std::fs::{File, OpenOptions};
 use std::process::Command;
@@ -339,8 +339,12 @@ pub fn process_command(pid: i64) -> String {
 /// smoke_test(stable_script()): why the code on disk can't run, or None. It
 /// must run `version` and exit 0 within RELAY_CODE_SMOKE seconds, started
 /// as the relay will be (self_command), so the new stub's prelude runs too.
-fn smoke_test() -> Option<String> {
-    let argv = self_command(&["version"]);
+pub fn smoke_test() -> Option<String> {
+    smoke_run(&self_command(&["version"]))
+}
+
+/// smoke_test() for the command argv (ending in `version`).
+pub fn smoke_run(argv: &[String]) -> Option<String> {
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]).env_clear().envs(self_env(environ()));
     // input: empty, so stdin is at its end at once (the Python's DEVNULL).

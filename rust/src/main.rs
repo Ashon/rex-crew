@@ -35,6 +35,7 @@ mod proc;
 mod project;
 #[allow(dead_code)]
 mod pyrepr;
+mod recrew;
 mod relay;
 mod rex;
 mod rexconf;

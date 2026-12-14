@@ -722,6 +722,93 @@ def messages_over_files_changed_by_hand(t):
     t.run_cli("mail", "all", cwd=root)
 
 
+def relay_once(t, root):
+    """`relay --once`, its lines' pid written PID (each run has its own)."""
+    t.run_cli("relay", "--once", cwd=root)
+    step = t.steps[-1]
+    step["out"] = re.sub(r"^(\S+ relay )\d+: ", r"\1PID: ", step["out"], flags=re.M)
+
+
+@scenario
+def relay_over_the_outbox(t):
+    """relay --once over the outbox: messages sent from a sandbox, files
+    written by hand (not JSON, not an object, unknown senders and
+    recipients, a plain shell pane, members a re-crew removed), a member
+    that can't take messages yet, then the re-crew work left for later."""
+    root = t.init_crew("demo", ("dev:claude", "rev:codex", "sh:shell"))
+    b = t.crew_tab()
+    rex = t.fake_rex()
+    os.makedirs(os.path.join(t.state_home, "projects"), exist_ok=True)
+    rex_bin = t.env.get("REX_BIN")
+    t.env["REX_BIN"] = t.path("no-rex")
+    t.run_cli("send", "--from", "dev", "rev", "from a sandbox", cwd=root)
+    t.run_cli("report", "--from", "rev", "a report from a sandbox", cwd=root)
+    t.run_cli("send", "--from", "rev", "dev,sh", "to dev and sh", cwd=root)
+    t.env["REX_BIN"] = rex_bin
+    box = os.path.join(root, ".rex-crew", "outbox")
+    for n, body in enumerate((
+            b"not json", b"\xff\xfe", b"",
+            {"from": "ghost", "to": "rev", "text": "who?"},
+            {"from": "dev", "to": "nobody", "text": "to nobody"},
+            {"from": "dev", "to": 7, "text": "to a number"},
+            {"from": "rev", "to": "sh", "text": "echo hi"},
+            {"id": 9, "at": "2026-01-01T00:00:00Z", "from": "dev", "to": "leader",
+             "text": "  numbered  "},
+            {"from": "old", "to": "leader", "text": "last words"},
+            {"from": "old", "to": "dev", "text": "psst"},
+            {"from": "dev", "to": "old", "text": "bye"})):
+        os.makedirs(box, exist_ok=True)
+        with open(os.path.join(box, "%020d-h%02d.json" % (n, n)), "wb") as f:
+            f.write(body if isinstance(body, bytes) else json.dumps(body).encode())
+    t.edit_state("demo", lambda s: s.update(recrew_removed={"old": "2026-01-02T03:04:05Z"}))
+    rex.blocks[b["dev"]]["status"] = [{"state": "blocked", "msg": "Allow Bash?"}]
+    relay_once(t, root)
+    t.run_cli("log", "-n", "40", cwd=root)
+    t.run_cli("mail", "all", cwd=root)
+    rex.blocks[b["dev"]]["status"] = [{"state": "idle"}]
+    relay_once(t, root)
+    # A re-crew whose first entry is moot while the other two wait: they
+    # keep their order, and so does the state around the list.
+    since = "2026-01-02T03:04:05Z"
+    for name in ("dev", "rev"):
+        rex.blocks[b[name]]["status"] = [{"state": "working", "msg": "busy"}]
+    t.edit_state("demo", lambda s: s.update(recrew_pending={
+        "ghost": {"action": "restart", "since": since},
+        "dev": {"action": "restart", "since": since},
+        "rev": {"action": "restart", "since": since}}, later="a key after the list"))
+    relay_once(t, root)
+    for name in ("dev", "rev"):
+        rex.blocks[b[name]]["status"] = [{"state": "idle"}]
+    relay_once(t, root)
+    t.run_cli("log", "-n", "6", cwd=root)
+    # What a re-crew left for later: a restart with the role note, one for
+    # a member no longer in the crew, a close of a member added back.
+    t.edit_crew("demo", lambda c: c["crew"][1].update(role="Reviews the docs"))
+    rex.blocks[b["rev"]]["status"] = [{"state": "idle"}]
+    t.edit_state("demo", lambda s: s.update(recrew_pending={
+        "rev": {"action": "restart", "since": "2026-01-02T03:04:05Z", "fresh": False,
+                "cd": None, "role": True},
+        "ghost": {"action": "restart", "since": "2026-01-02T03:04:05Z"},
+        "dev": {"action": "close", "since": "2026-01-02T03:04:05Z", "block_id": b["dev"]}}))
+    relay_once(t, root)
+    t.run_cli("log", "-n", "40", cwd=root)
+    t.run_cli("status", "--json", cwd=root)
+
+
+@scenario
+def relay_over_outbox_files_of_another_shape(t):
+    """What the Python's relay dies on (it then delivers nothing more): a
+    scenario of its own, so relay_over_the_outbox's files stay compared."""
+    root = t.init_crew("demo", ("dev:claude", "rev:codex"))
+    t.crew_tab()
+    os.makedirs(os.path.join(t.state_home, "projects"), exist_ok=True)
+    box = os.path.join(root, ".rex-crew", "outbox")
+    for n, body in enumerate(([1, 2], {"from": "dev", "to": "rev", "text": 5})):
+        t.write_json(os.path.join(box, "%020d-z%d.json" % (n, n)), body)
+    t.run_cli("relay", "--once", cwd=root, known="relay-outbox-shape")
+    t.run_cli("log", "-n", "3", cwd=root)
+
+
 @scenario
 def status_and_statusline(t):
     root = t.init_crew()

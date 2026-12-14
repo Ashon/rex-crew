@@ -857,6 +857,27 @@ harm to live crews today, or what the switch itself needs, is still fixed in Pyt
   tab without "session_id" or "window_id" gives null there; in cycle-slow-hosts.json, an entry
   that isn't an object or an "at" that isn't a number counts as never slow, and a "why" that
   isn't text is shown as Python's str() would (the Python gives a traceback over each).
+- **Phase 4, `relay`** (`tests/cli/test_relay.py` pins it on both builds: the outbox,
+  oldest first, what it turns down and why, a member that can't take messages keeping them in
+  order, reports filed once, members a re-crew removed; the tick: the snapshot, older reports
+  moved to the mailbox first; the loop: the stop file, a second relay, the panes gone after
+  six checks, a failing tick; the re-crew work left for later; and the code watch on a
+  private copy of the build: a new version restarts the relay in place, one that doesn't run
+  `version` is logged once and kept out. Parity: `relay_over_the_outbox`, `relay_over_outbox_files_of_another_shape`). The native relay
+  also watches `libexec/rex-crew-native` beside its stub, which `install-native` replaces
+  alone, and runs the new binary's `version` before it restarts on it. While the binary is
+  missing (`update` removes it before it builds the new one) it keeps running and waits for
+  the new one, unless the stub changed too: restarting then would hand the relay to the Python
+  until the next stub change. Its log lines are the
+  Python's word for word (`update` and `relay_stuck()` read them). Where the native build
+  decides: an outbox file whose JSON isn't an object, or whose "text" isn't a string, is
+  rejected and removed (`relay-outbox-shape`), and a "recrew_pending" of another shape is
+  dropped as the state is read (`relay-recrew-pending-shape`): the Python relay dies on each
+  every tick and then delivers nothing. A file that can't be written during a tick (the log,
+  the mailbox, an outbox file it removes) is that tick's "error: ..." natively; in the Python
+  it is a traceback that ends the relay (the next command starts another). Measured: 3.4 MB
+  resident after start, 3.9 MB after 125 ticks and 10 messages, growing only with the
+  log it reads each tick (the Python relay: 43-50 MB).
 - **Other programs' output that isn't UTF-8** gives a traceback (UnicodeDecodeError from
   `subprocess.run(text=True)`, which also decodes with the locale's encoding). rex's own output
   is fixed (4.3). Left for the chunk that pins each command, to fix the same way (UTF-8,
