@@ -4185,6 +4185,18 @@ def git_tracks(root, path):
     return git_says(root, "ls-files", "--error-unmatch", "--", os.path.relpath(path, root)) == 0
 
 
+def read_ignore(path):
+    """A .gitignore's text, to tell rex-crew's own two from the user's: None
+    when it can't be read, "" (nobody's own) when it isn't valid UTF-8."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return None
+    except ValueError:
+        return ""
+
+
 def move_to_home(project):
     if project.kind == "home":
         raise CrewError("%s is already a home crew (%s)" % (project.name, project.config_path))
@@ -4231,12 +4243,7 @@ def move_to_home(project):
     # git as untracked now that nothing else is there; the outbox-only one
     # ignores itself. A tracked or user-edited .gitignore is left alone.
     ignore = os.path.join(project.definition_dir, ".gitignore")
-    try:
-        with open(ignore) as f:
-            ours = f.read() == REPO_CREW_IGNORE
-    except OSError:
-        ours = False
-    if ours and not git_tracks(project.root, ignore):
+    if read_ignore(ignore) == REPO_CREW_IGNORE and not git_tracks(project.root, ignore):
         with open(ignore, "w") as f:
             f.write(OUTBOX_ONLY_IGNORE)
     register(moved.name, moved.root, moved.config_path)
@@ -4279,11 +4286,7 @@ def move_to_repo(project):
         raise
     # A .gitignore that ignores the whole folder (made for a home crew's outbox)
     # would hide crew.json from git: swap it for the repo crew's.
-    try:
-        with open(ignore) as f:
-            current = f.read()
-    except OSError:
-        current = None
+    current = read_ignore(ignore)
     if current is None or current == OUTBOX_ONLY_IGNORE:
         with open(ignore, "w") as f:
             f.write(REPO_CREW_IGNORE)

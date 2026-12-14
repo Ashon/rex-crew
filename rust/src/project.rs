@@ -175,6 +175,65 @@ pub fn registered_config(entry: &Value) -> Option<String> {
     .find(|p| !p.is_empty() && is_file(p))
 }
 
+/// register(name, root, config_path): record a project's name, root and
+/// crew.json. Names are unique across home and repo crews.
+pub fn register(name: &str, root: &str, config_path: &str) -> Result<()> {
+    let real = realpath(config_path);
+    let home = home_config_path(name);
+    if is_file(&home) && realpath(&home) != real {
+        return Err(crew_err!(
+            "project name {} is already used by the home crew {}; set a different \"project\" \
+             in {}",
+            str_repr(name),
+            home,
+            config_path
+        ));
+    }
+    let mut reg = load_registry()?;
+    if let Some(other) = reg.get(name).filter(|o| truthy(o)) {
+        if let Some(theirs) = registered_config(other) {
+            if realpath(&theirs) != real && realpath(entry_str(other, "root")) != realpath(root) {
+                return Err(crew_err!(
+                    "project name {} is already used by {}; set a different \"project\" in {}",
+                    str_repr(name),
+                    theirs,
+                    config_path
+                ));
+            }
+        }
+    }
+    let entry = json!({"root": root, "config": config_path});
+    if reg.get(name) != Some(&entry) {
+        reg.insert(name.to_string(), entry);
+        write_json(&registry_path(), &Value::Object(reg))?;
+    }
+    Ok(())
+}
+
+/// name_taken(name, config_path): the other crew.json that already uses
+/// this project name, or None.
+pub fn name_taken(name: &str, config_path: &str) -> Result<Option<String>> {
+    let real = realpath(config_path);
+    let home = home_config_path(name);
+    if is_file(&home) && realpath(&home) != real {
+        return Ok(Some(home));
+    }
+    let reg = load_registry()?;
+    let entry = reg.get(name).filter(|e| truthy(e));
+    Ok(entry
+        .and_then(registered_config)
+        .filter(|theirs| realpath(theirs) != real))
+}
+
+/// home_crews_on(root, but): the home crews that work in root, sorted.
+pub fn home_crews_on(root: &str, but: Option<&str>) -> Vec<String> {
+    home_crews()
+        .into_iter()
+        .filter(|(name, crew)| crew.root.as_deref() == Some(root) && Some(name.as_str()) != but)
+        .map(|(name, _)| name)
+        .collect()
+}
+
 /// read_project_state(path): an object whose "crew" maps names to records
 /// and whose "leader", when there is one, is a record.
 pub fn read_project_state(path: &str) -> Result<Map<String, Value>> {

@@ -13,8 +13,10 @@ use crate::project::Project;
 pub mod add;
 pub mod brief;
 pub mod config;
+pub mod init;
 pub mod log;
 pub mod mail;
+pub mod move_;
 pub mod peek;
 pub mod remove;
 pub mod set;
@@ -41,6 +43,8 @@ pub const TABLE: &[(&str, Run)] = &[
     ("set", set::run),
     ("add", add::run),
     ("remove", remove::run),
+    ("init", init::run),
+    ("move", move_::run),
 ];
 
 /// The command's entry point, if this binary runs it.

@@ -180,6 +180,40 @@ class MoveGitTest(MoveCase):
         self.assertEqual(self.read(os.path.join(self.root, ".rex-crew", ".gitignore")),
                          OUTBOX_ONLY_IGNORE)
 
+    def test_a_gitignore_that_isnt_utf8_is_the_users_own(self):
+        """Read as text, such a file was a traceback in the middle of a move:
+        to home after the repo copy was gone and before the registry knew of
+        the new one; to the repo with both copies there. It is the user's
+        file: kept as it is, and the move goes through."""
+        self.home_crew("gitproj", self.root)
+        ignore = os.path.join(self.root, ".rex-crew", ".gitignore")
+        theirs = b"# caf\xe9\n*.tmp\n"
+        os.makedirs(os.path.dirname(ignore), exist_ok=True)
+        for there, back in ((["-p", "gitproj", "move", "--to-repo"], "repo crew"),
+                            (["-p", self.root, "move", "--to-home"], "home crew")):
+            with self.subTest(to=back):
+                with open(ignore, "wb") as f:
+                    f.write(theirs)
+                r = self.ok(*there)
+                self.assertEqual(r.err, "")
+                self.assertTrue(r.out.startswith("moved crew gitproj to %s, " % back), r)
+                with open(ignore, "rb") as f:
+                    self.assertEqual(f.read(), theirs)
+                self.assertEqual(self.kind("gitproj"), "# " + back)
+
+    def test_line_ends_dont_make_its_own_gitignore_the_users(self):
+        self.home_crew("gitproj", self.root)
+        ignore = os.path.join(self.root, ".rex-crew", ".gitignore")
+        os.makedirs(os.path.dirname(ignore), exist_ok=True)
+        with open(ignore, "wb") as f:
+            f.write(OUTBOX_ONLY_IGNORE.replace("\n", "\r\n").encode())
+        self.ok("-p", "gitproj", "move", "--to-repo")
+        self.assertEqual(self.read(ignore), REPO_CREW_IGNORE)
+        with open(ignore, "wb") as f:
+            f.write(REPO_CREW_IGNORE.replace("\n", "\r").encode())
+        self.ok("-p", self.root, "move", "--to-home")
+        self.assertEqual(self.read(ignore), OUTBOX_ONLY_IGNORE)
+
     def test_round_trip_without_an_outbox_is_clean(self):
         self.home_crew("gitproj", self.root)
         self.ok("-p", "gitproj", "move", "--to-repo")
