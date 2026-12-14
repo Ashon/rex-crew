@@ -20,8 +20,8 @@ use crate::out;
 use crate::paths::{abspath, dirname, is_dir, is_file, join, join_all};
 use crate::proc;
 use crate::project::{
-    crews_dir, home_crews_on, register, repo_config_path, Kind, Locked, Project, CONFIG_DIR,
-    CONFIG_FILE,
+    crews_dir, home_crews_on, register, registry_path, repo_config_path, Kind, Locked, Project,
+    CONFIG_DIR, CONFIG_FILE,
 };
 
 /// A .gitignore for a .rex-crew folder rex-crew made only for the outbox.
@@ -165,6 +165,54 @@ fn write_new(path: &str, data: &[u8]) -> Result<()> {
     Ok(named(&tmp, fs::rename(&tmp, path))?)
 }
 
+/// One thing to take back, for all_or_nothing()'s undo list.
+type Step = Box<dyn FnOnce() -> Fs<()>>;
+
+/// keep_file(path): how to put a file back as it is now (gone, if it isn't
+/// there).
+fn keep_file(path: &str) -> Step {
+    let data = fs::read(path).ok();
+    let path = path.to_string();
+    Box::new(move || match data {
+        None if is_file(&path) => named(&path, fs::remove_file(&path)),
+        None => Ok(()),
+        // Untouched (the step that would have changed it is the one that
+        // failed): nothing to write.
+        Some(data) if is_file(&path) && named(&path, fs::read(&path))? == data => Ok(()),
+        Some(data) => named(&path, fs::write(&path, data)),
+    })
+}
+
+/// all_or_nothing(undo): the steps of a move that come after its copy was
+/// checked. When one fails, what was done is taken back (the last step
+/// first), and the move is refused in one line: nothing was moved. Without
+/// this the crew was left in both places, and the repo's copy is the one
+/// that wins.
+fn all_or_nothing<T>(
+    mut undo: Vec<Step>,
+    steps: impl FnOnce(&mut Vec<Step>) -> Result<T>,
+) -> Result<T> {
+    let why = match steps(&mut undo) {
+        Ok(done) => return Ok(done),
+        Err(why) => why,
+    };
+    let failed: Vec<String> = undo
+        .into_iter()
+        .rev()
+        .filter_map(|step| step().err())
+        .map(|e| e.to_string())
+        .collect();
+    if failed.is_empty() {
+        Err(crew_err!("{}; nothing was moved", why))
+    } else {
+        Err(crew_err!(
+            "{}; undoing the move failed too ({})",
+            why,
+            failed.join("; ")
+        ))
+    }
+}
+
 /// What a move did: the crew where it is now, the files removed, notes.
 struct Moved {
     project: Project,
@@ -235,36 +283,45 @@ fn move_to_home(project: &Project) -> Result<Moved> {
         let _ = fs::remove_dir_all(&tmp);
         return Err(e);
     }
-    let moved = Project::load(&join(&target_dir, CONFIG_FILE))?;
-    if (&moved.name, &moved.root, moved.members())
-        != (&project.name, &project.root, project.members())
-    {
-        return Err(crew_err!(
-            "{} doesn't load as the same crew; the repo copy was kept",
-            moved.config_path
-        ));
-    }
-    let mut removed = vec![project.config_path.clone()];
-    named(&project.config_path, fs::remove_file(&project.config_path))?;
-    if brief.is_some() {
-        let path = brief_path(project);
-        named(&path, fs::remove_file(&path))?;
-        removed.push(path);
-    }
-    // The repo crew's .gitignore (from init or move --to-repo) would show up
-    // in git as untracked now that nothing else is there; the outbox-only
-    // one ignores itself. A tracked or user-edited .gitignore is left alone.
-    let ignore = join(&project.definition_dir, ".gitignore");
-    if read_ignore(&ignore).as_deref() == Some(REPO_CREW_IGNORE)
-        && !git_tracks(&project.root, &ignore)
-    {
-        named(&ignore, fs::write(&ignore, OUTBOX_ONLY_IGNORE))?;
-    }
-    register(&moved.name, &moved.root, &moved.config_path)?;
-    Ok(Moved {
-        project: moved,
-        removed,
-        notes: Vec::new(),
+    let made = target_dir.clone();
+    let undo: Vec<Step> = vec![Box::new(move || named(&made, fs::remove_dir_all(&made)))];
+    all_or_nothing(undo, |undo| {
+        let moved = Project::load(&join(&target_dir, CONFIG_FILE))?;
+        if (&moved.name, &moved.root, moved.members())
+            != (&project.name, &project.root, project.members())
+        {
+            return Err(crew_err!(
+                "{} doesn't load as the same crew",
+                moved.config_path
+            ));
+        }
+        let mut removed = vec![project.config_path.clone()];
+        undo.push(keep_file(&project.config_path));
+        named(&project.config_path, fs::remove_file(&project.config_path))?;
+        if brief.is_some() {
+            let path = brief_path(project);
+            undo.push(keep_file(&path));
+            named(&path, fs::remove_file(&path))?;
+            removed.push(path);
+        }
+        // The repo crew's .gitignore (from init or move --to-repo) would show
+        // up in git as untracked now that nothing else is there; the
+        // outbox-only one ignores itself. A tracked or user-edited
+        // .gitignore is left alone.
+        let ignore = join(&project.definition_dir, ".gitignore");
+        if read_ignore(&ignore).as_deref() == Some(REPO_CREW_IGNORE)
+            && !git_tracks(&project.root, &ignore)
+        {
+            undo.push(keep_file(&ignore));
+            named(&ignore, fs::write(&ignore, OUTBOX_ONLY_IGNORE))?;
+        }
+        undo.push(keep_file(&registry_path()));
+        register(&moved.name, &moved.root, &moved.config_path)?;
+        Ok(Moved {
+            project: moved,
+            removed,
+            notes: Vec::new(),
+        })
     })
 }
 
@@ -295,15 +352,16 @@ fn move_to_repo(project: &Project) -> Result<Moved> {
     let cfg = Value::Object(cfg);
     let brief = read_brief(project)?;
     let folder = dirname(&target);
+    let made_folder = !is_dir(&folder);
     makedirs_named(&folder)?;
     let ignore = join(&folder, ".gitignore");
-    let mut written: Vec<&str> = Vec::new();
+    let mut written: Vec<String> = Vec::new();
     let built = (|| -> Result<Project> {
         write_new(&target, file_text(&cfg).as_bytes())?;
-        written.push(&target);
+        written.push(target.clone());
         if let Some(brief) = &brief {
             write_new(&target_brief, brief)?;
-            written.push(&target_brief);
+            written.push(target_brief.clone());
         }
         let moved = Project::load(&repo_config_path(&crate::paths::realpath(&project.root)))?;
         let brief_kept = match &brief {
@@ -321,50 +379,70 @@ fn move_to_repo(project: &Project) -> Result<Moved> {
         }
         Ok(moved)
     })();
+    // The copy, and the folder made for it unless something else is in it
+    // by now.
+    let made = folder.clone();
+    let drop_copy = move || -> Fs<()> {
+        for path in &written {
+            named(path, fs::remove_file(path))?;
+        }
+        if made_folder {
+            let _ = fs::remove_dir(&made);
+        }
+        Ok(())
+    };
     let moved = match built {
         Ok(moved) => moved,
         Err(e) => {
-            for path in written {
-                named(path, fs::remove_file(path))?;
-            }
+            drop_copy()?;
             return Err(e);
         }
     };
-    // A .gitignore that ignores the whole folder (made for a home crew's
-    // outbox) would hide crew.json from git: swap it for the repo crew's.
-    let current = read_ignore(&ignore);
-    if current.is_none() || current.as_deref() == Some(OUTBOX_ONLY_IGNORE) {
-        named(&ignore, fs::write(&ignore, REPO_CREW_IGNORE))?;
-    }
-    let mut removed = vec![project.config_path.clone()];
-    named(&project.config_path, fs::remove_file(&project.config_path))?;
-    if brief.is_some() {
-        let path = brief_path(project);
-        named(&path, fs::remove_file(&path))?;
-        removed.push(path);
-    }
-    let mut notes = Vec::new();
-    let dir = &project.definition_dir;
-    let mut left: Vec<String> = named(dir, fs::read_dir(dir))?
-        .flatten()
-        .map(|e| crate::cli::shown(&e.file_name()))
-        .collect();
-    left.sort();
-    if left.is_empty() {
-        named(dir, fs::remove_dir(dir))?;
-    } else {
-        notes.push(format!("kept {}: it still holds {}", dir, left.join(", ")));
-    }
-    let rel = relpath(&target, &project.root);
-    if git_says(&project.root, &["check-ignore", "-q", "--", &rel]) == Some(0) {
-        notes.push(format!(
-            "warning: git ignores {}, so it won't be committed; check the repo's .gitignore \
-             files (`git check-ignore -v {}`)",
-            target, rel
-        ));
-    }
-    register(&moved.name, &moved.root, &moved.config_path)?;
-    Ok(Moved {
+    all_or_nothing(vec![Box::new(drop_copy)], |undo| {
+        // A .gitignore that ignores the whole folder (made for a home crew's
+        // outbox) would hide crew.json from git: swap it for the repo
+        // crew's.
+        let current = read_ignore(&ignore);
+        if current.is_none() || current.as_deref() == Some(OUTBOX_ONLY_IGNORE) {
+            undo.push(keep_file(&ignore));
+            named(&ignore, fs::write(&ignore, REPO_CREW_IGNORE))?;
+        }
+        let mut removed = vec![project.config_path.clone()];
+        undo.push(keep_file(&project.config_path));
+        named(&project.config_path, fs::remove_file(&project.config_path))?;
+        if brief.is_some() {
+            let path = brief_path(project);
+            undo.push(keep_file(&path));
+            named(&path, fs::remove_file(&path))?;
+            removed.push(path);
+        }
+        let mut notes = Vec::new();
+        let dir = &project.definition_dir;
+        let mut left: Vec<String> = named(dir, fs::read_dir(dir))?
+            .flatten()
+            .map(|e| crate::cli::shown(&e.file_name()))
+            .collect();
+        left.sort();
+        if left.is_empty() {
+            let gone = dir.clone();
+            undo.push(Box::new(move || named(&gone, fs::create_dir(&gone))));
+            named(dir, fs::remove_dir(dir))?;
+        } else {
+            notes.push(format!("kept {}: it still holds {}", dir, left.join(", ")));
+        }
+        let rel = relpath(&target, &project.root);
+        if git_says(&project.root, &["check-ignore", "-q", "--", &rel]) == Some(0) {
+            notes.push(format!(
+                "warning: git ignores {}, so it won't be committed; check the repo's .gitignore \
+                 files (`git check-ignore -v {}`)",
+                target, rel
+            ));
+        }
+        undo.push(keep_file(&registry_path()));
+        register(&moved.name, &moved.root, &moved.config_path)?;
+        Ok((removed, notes))
+    })
+    .map(|(removed, notes)| Moved {
         project: moved,
         removed,
         notes,

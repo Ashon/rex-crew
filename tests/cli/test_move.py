@@ -147,6 +147,101 @@ class MoveTest(MoveCase):
         self.assertEqual(self.rex_calls(), [])
 
 
+@both_paths
+class MoveTakenBackTest(MoveCase):
+    """A step that fails after the new copy was checked: what was done is
+    taken back, and one line says nothing was moved. Before, the crew was
+    left in both places, and the repo's copy is the one that wins: a failed
+    `move --to-repo` changed which crew.json was live."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.project_dir("proj")
+        self.dot = os.path.join(self.root, ".rex-crew")
+        self.home = self.home_crew_path("proj")
+
+    def cant_change(self, path):
+        mode = os.stat(path).st_mode & 0o777
+        os.chmod(path, mode & 0o555)
+        self.addCleanup(lambda: os.path.exists(path) and os.chmod(path, mode))
+        return mode
+
+    def home_one(self):
+        self.home_crew("proj", self.root)
+        self.write(os.path.join(os.path.dirname(self.home), "brief.md"), "Notes\n")
+        self.ok("-p", "proj", "config")
+        return self.snapshot()
+
+    def repo_one(self):
+        path = self.repo_crew(self.root, "proj")
+        self.write(os.path.join(self.dot, "brief.md"), "Notes\n")
+        self.write(os.path.join(self.dot, ".gitignore"), REPO_CREW_IGNORE)
+        self.ok("-p", self.root, "config")
+        return path, self.snapshot()
+
+    def refused(self, before, *args):
+        r = self.fails(*args)
+        self.assertEqual(r.out, "")
+        self.assertEqual(r.err.count("\n"), 1, r)
+        self.assertUnchanged(before)
+        return r.err
+
+    def test_to_repo_with_a_folder_where_gitignore_goes(self):
+        before = self.home_one()
+        ignore = os.path.join(self.dot, ".gitignore")
+        os.makedirs(ignore)
+        err = self.refused(before, "-p", "proj", "move", "--to-repo")
+        self.assertEqual(err, "rex-crew: %s: Is a directory; nothing was moved\n" % ignore)
+        self.assertEqual(os.listdir(self.dot), [".gitignore"])   # no crew.json, no brief.md
+        self.assertEqual(self.ok("-p", "proj", "config", "--path").out, self.home + "\n")
+        os.rmdir(ignore)
+        self.ok("-p", "proj", "move", "--to-repo")                # and it can be done after all
+        self.assertEqual(self.kind(self.root), "# repo crew")
+
+    def test_to_repo_when_the_home_copy_cant_be_removed(self):
+        before = self.home_one()
+        mode = self.cant_change(os.path.dirname(self.home))
+        err = self.refused(before, "-p", "proj", "move", "--to-repo")
+        self.assertEqual(err, "rex-crew: %s: Permission denied; nothing was moved\n" % self.home)
+        self.assertFalse(os.path.exists(self.dot))                # the folder it made, too
+        self.assertEqual(self.ok("-p", "proj", "config", "--path").out, self.home + "\n")
+        os.chmod(os.path.dirname(self.home), mode)
+        self.ok("-p", "proj", "move", "--to-repo")
+
+    def test_to_home_when_the_repo_copy_cant_be_removed(self):
+        path, before = self.repo_one()
+        mode = self.cant_change(self.dot)
+        err = self.refused(before, "-p", self.root, "move", "--to-home")
+        self.assertEqual(err, "rex-crew: %s: Permission denied; nothing was moved\n" % path)
+        self.assertFalse(os.path.exists(os.path.dirname(self.home)))   # or a retry would refuse
+        os.chmod(self.dot, mode)
+        self.ok("-p", self.root, "move", "--to-home")
+        self.assertEqual(self.kind("proj"), "# home crew")
+
+    def test_to_home_when_its_gitignore_cant_be_rewritten(self):
+        # The last file step: crew.json and brief.md were already removed, and come back.
+        path, before = self.repo_one()
+        ignore = os.path.join(self.dot, ".gitignore")
+        self.cant_change(ignore)
+        err = self.refused(before, "-p", self.root, "move", "--to-home")
+        self.assertEqual(err, "rex-crew: %s: Permission denied; nothing was moved\n" % ignore)
+        self.assertFalse(os.path.exists(os.path.dirname(self.home)))
+        self.assertEqual(self.ok("-p", self.root, "config", "--path").out, path + "\n")
+
+    def test_when_the_registry_cant_be_written(self):
+        before = self.home_one()
+        registry = os.path.join(self.state_home, "projects.json")
+        if not os.path.exists(registry):
+            self.write_json(registry, {})
+            before = self.snapshot()
+        os.makedirs(os.path.join(self.state_home, "projects"), exist_ok=True)  # for the lock
+        self.cant_change(self.state_home)       # projects.json.tmp.PID can't be made
+        err = self.refused(before, "-p", "proj", "move", "--to-repo")
+        self.assertEqual(err, "rex-crew: %s: Permission denied; nothing was moved\n" % registry)
+        self.assertFalse(os.path.exists(self.dot))
+        self.assertTrue(os.path.isfile(self.home))
+
+
 @unittest.skipUnless(shutil.which("git"), "no git")
 class MoveGitTest(MoveCase):
     """A round trip leaves `git status` as it was (a real git, in a temp repo)."""

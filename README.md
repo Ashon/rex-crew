@@ -716,7 +716,10 @@ ignored by the `.gitignore` that `init --in-repo` writes.
   **Crew: Open Project…** picker adds `· home crew` to a home crew's path.
 - **`rex-crew move --to-home`** or **`--to-repo`** moves `crew.json` and
   `brief.md` from one place to the other. It refuses, and moves nothing, when
-  the target already exists. The old files are deleted; if git tracked them,
+  the target already exists. The new copy is written and checked first; if a
+  later step fails (a file that can't be removed or written), what was done
+  is taken back and the error ends in "nothing was moved". The old files are
+  deleted; if git tracked them,
   committing that is up to you. `--to-home` turns a leftover
   `.rex-crew/.gitignore` back into one that ignores everything, when git
   doesn't track it and you haven't changed it. `--to-repo` warns when git

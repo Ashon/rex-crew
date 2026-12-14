@@ -4197,6 +4197,45 @@ def read_ignore(path):
         return ""
 
 
+def keep_file(path):
+    """How to put a file back as it is now (gone, if it isn't there): a step
+    for all_or_nothing()'s undo list."""
+    try:
+        data = read_bytes(path)
+    except OSError:
+        data = None
+
+    def put_back():
+        if data is None:
+            if os.path.isfile(path):
+                os.remove(path)
+        elif not os.path.isfile(path) or read_bytes(path) != data:
+            with open(path, "wb") as f:
+                f.write(data)
+    return put_back
+
+
+@contextlib.contextmanager
+def all_or_nothing(undo):
+    """The steps of a move that come after its copy was checked. When one
+    fails, what was done is taken back (undo: steps, the last one first), and
+    the move is refused in one line: nothing was moved. Without this the
+    crew was left in both places, and the repo's copy is the one that wins."""
+    try:
+        yield
+    except (OSError, CrewError) as e:
+        why = os_error_text(e) if isinstance(e, OSError) else str(e)
+        failed = []
+        for step in reversed(undo):
+            try:
+                step()
+            except OSError as e2:
+                failed.append(os_error_text(e2))
+        if failed:
+            raise CrewError("%s; undoing the move failed too (%s)" % (why, "; ".join(failed)))
+        raise CrewError("%s; nothing was moved" % why)
+
+
 def move_to_home(project):
     if project.kind == "home":
         raise CrewError("%s is already a home crew (%s)" % (project.name, project.config_path))
@@ -4229,24 +4268,29 @@ def move_to_home(project):
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
-    moved = Project(config_path=os.path.join(target_dir, CONFIG_FILE))
-    if (moved.name, moved.root, moved.members()) != (project.name, project.root,
-                                                     project.members()):
-        raise CrewError("%s doesn't load as the same crew; the repo copy was kept"
-                        % moved.config_path)
-    removed = [project.config_path]
-    os.remove(project.config_path)
-    if brief is not None:
-        os.remove(project.brief_path)
-        removed.append(project.brief_path)
-    # The repo crew's .gitignore (from init or move --to-repo) would show up in
-    # git as untracked now that nothing else is there; the outbox-only one
-    # ignores itself. A tracked or user-edited .gitignore is left alone.
-    ignore = os.path.join(project.definition_dir, ".gitignore")
-    if read_ignore(ignore) == REPO_CREW_IGNORE and not git_tracks(project.root, ignore):
-        with open(ignore, "w") as f:
-            f.write(OUTBOX_ONLY_IGNORE)
-    register(moved.name, moved.root, moved.config_path)
+    undo = [lambda: shutil.rmtree(target_dir)]
+    with all_or_nothing(undo):
+        moved = Project(config_path=os.path.join(target_dir, CONFIG_FILE))
+        if (moved.name, moved.root, moved.members()) != (project.name, project.root,
+                                                         project.members()):
+            raise CrewError("%s doesn't load as the same crew" % moved.config_path)
+        removed = [project.config_path]
+        undo.append(keep_file(project.config_path))
+        os.remove(project.config_path)
+        if brief is not None:
+            undo.append(keep_file(project.brief_path))
+            os.remove(project.brief_path)
+            removed.append(project.brief_path)
+        # The repo crew's .gitignore (from init or move --to-repo) would show up
+        # in git as untracked now that nothing else is there; the outbox-only
+        # one ignores itself. A tracked or user-edited .gitignore is left alone.
+        ignore = os.path.join(project.definition_dir, ".gitignore")
+        if read_ignore(ignore) == REPO_CREW_IGNORE and not git_tracks(project.root, ignore):
+            undo.append(keep_file(ignore))
+            with open(ignore, "w") as f:
+                f.write(OUTBOX_ONLY_IGNORE)
+        undo.append(keep_file(registry_path()))
+        register(moved.name, moved.root, moved.config_path)
     return moved, removed, []
 
 
@@ -4266,9 +4310,19 @@ def move_to_repo(project):
     cfg["project"] = project.name
     brief = read_bytes(project.brief_path) if os.path.isfile(project.brief_path) else None
     folder = os.path.dirname(target)
+    made_folder = not os.path.isdir(folder)
     os.makedirs(folder, exist_ok=True)
     ignore = os.path.join(folder, ".gitignore")
     written = []
+
+    def drop_copy():
+        for path in written:
+            os.remove(path)
+        if made_folder:
+            try:
+                os.rmdir(folder)
+            except OSError:
+                pass  # something else is in it by now
     try:
         write_new(target, crew_json_bytes(cfg))
         written.append(target)
@@ -4281,32 +4335,39 @@ def move_to_repo(project):
                 (moved.name, moved.members()) != (project.name, project.members())):
             raise CrewError("the copy in %s doesn't match; nothing was moved" % folder)
     except BaseException:
-        for path in written:
-            os.remove(path)
+        drop_copy()
         raise
-    # A .gitignore that ignores the whole folder (made for a home crew's outbox)
-    # would hide crew.json from git: swap it for the repo crew's.
-    current = read_ignore(ignore)
-    if current is None or current == OUTBOX_ONLY_IGNORE:
-        with open(ignore, "w") as f:
-            f.write(REPO_CREW_IGNORE)
-    removed = [project.config_path]
-    os.remove(project.config_path)
-    if brief is not None:
-        os.remove(project.brief_path)
-        removed.append(project.brief_path)
-    notes = []
-    left = sorted(os.listdir(project.definition_dir))
-    if left:
-        notes.append("kept %s: it still holds %s" % (project.definition_dir, ", ".join(left)))
-    else:
-        os.rmdir(project.definition_dir)
-    if git_says(project.root, "check-ignore", "-q", "--",
-                os.path.relpath(target, project.root)) == 0:
-        notes.append("warning: git ignores %s, so it won't be committed; check the repo's "
-                     ".gitignore files (`git check-ignore -v %s`)"
-                     % (target, os.path.relpath(target, project.root)))
-    register(moved.name, moved.root, moved.config_path)
+    undo = [drop_copy]
+    with all_or_nothing(undo):
+        # A .gitignore that ignores the whole folder (made for a home crew's
+        # outbox) would hide crew.json from git: swap it for the repo crew's.
+        current = read_ignore(ignore)
+        if current is None or current == OUTBOX_ONLY_IGNORE:
+            undo.append(keep_file(ignore))
+            with open(ignore, "w") as f:
+                f.write(REPO_CREW_IGNORE)
+        removed = [project.config_path]
+        undo.append(keep_file(project.config_path))
+        os.remove(project.config_path)
+        if brief is not None:
+            undo.append(keep_file(project.brief_path))
+            os.remove(project.brief_path)
+            removed.append(project.brief_path)
+        notes = []
+        left = sorted(os.listdir(project.definition_dir))
+        if left:
+            notes.append("kept %s: it still holds %s"
+                         % (project.definition_dir, ", ".join(left)))
+        else:
+            undo.append(lambda: os.mkdir(project.definition_dir))
+            os.rmdir(project.definition_dir)
+        if git_says(project.root, "check-ignore", "-q", "--",
+                    os.path.relpath(target, project.root)) == 0:
+            notes.append("warning: git ignores %s, so it won't be committed; check the repo's "
+                         ".gitignore files (`git check-ignore -v %s`)"
+                         % (target, os.path.relpath(target, project.root)))
+        undo.append(keep_file(registry_path()))
+        register(moved.name, moved.root, moved.config_path)
     return moved, removed, notes
 
 

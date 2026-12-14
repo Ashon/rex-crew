@@ -960,8 +960,11 @@ class MoveTest(HomeCrewCase):
         with mock_attr(rc, "Project", broken):
             code, _, err = self.cli("-p", self.root, "move", "--to-home")
         self.assertEqual(code, 1)
-        self.assertIn("repo copy was kept", err)
+        self.assertIn("doesn't load as the same crew; nothing was moved", err)
         self.assertEqual(rc.read_json(self.cfg_path), self.original)
+        self.assertTrue(os.path.isfile(self.brief))
+        # The home copy is taken back, so the next try isn't refused over it.
+        self.assertFalse(os.path.exists(os.path.join(rc.crews_dir(), "proj")))
 
 
 @unittest.skipUnless(shutil.which("git"), "no git")
