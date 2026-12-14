@@ -291,6 +291,15 @@ def run(scenario, sides, folder, stage=None):
     return normalize(got, sides, stage)
 
 
+# What each side may pick for itself, written the same before comparing:
+# install-rex's temporary file for `rex config check` (a random name), and
+# the Python it writes into init.lua's setup{}: the one that side runs on.
+SAME_ON_BOTH = [
+    (re.compile(r"rex-crew-check-[A-Za-z0-9_]+\.lua"), "rex-crew-check-{tmp}.lua"),
+    (re.compile(r'(setup\{ python = )\\?"[^"\\]*\\?"'), r'\1"{python}"'),
+]
+
+
 def normalize(got, sides, stage=None):
     pairs = []
     for s in sides:
@@ -302,6 +311,8 @@ def normalize(got, sides, stage=None):
     def text(t):
         for old, new in pairs:
             t = t.replace(old, new)
+        for pattern, new in SAME_ON_BOTH:
+            t = pattern.sub(new, t)
         return t
 
     def value(v):
@@ -316,6 +327,8 @@ def normalize(got, sides, stage=None):
     def data(b):
         for old, new in pairs:
             b = b.replace(old.encode(), new.encode())
+        for pattern, new in SAME_ON_BOTH:
+            b = re.compile(pattern.pattern.encode()).sub(new.encode(), b)
         return b
 
     return {"steps": [dict(s, side=s["side"].name, out=text(s["out"]), err=text(s["err"]),
@@ -769,6 +782,58 @@ def recrew_plans(t):
     # Last: a known difference, and parity checks nothing after one.
     t.run_cli("recrew", "--plan", "-", "--dry-run", cwd=root, known="recrew-role-not-str",
               stdin=json.dumps({"crew": [{"name": "dev", "role": 5}]}))
+
+
+@scenario
+def install_rex_round_trip(t):
+    """install-rex adding, keeping, removing and putting back its lines in
+    init.lua, around the user's own, with rex config check and reload
+    answering each way (porter2's probe, phase 6). No mixed runs: a side
+    finding the other's Python in setup{} rightly writes its own lines again."""
+    marker = "-- rex-crew: managed line"
+    rex = t.fake_rex()
+    init = t.path("xdg-config", "rex", "init.lua")
+    os.makedirs(os.path.dirname(init), exist_ok=True)
+
+    def put(text):
+        if os.path.islink(init) or os.path.isfile(init):
+            os.remove(init)
+        with open(init, "w") as f:
+            f.write(text)
+
+    t.run_cli("install-rex")
+    t.run_cli("install-rex")
+    t.run_cli("install-rex", "--uninstall")
+    t.run_cli("install-rex", "--uninstall")
+    put('-- mine\n  local ok, err = pcall(function() require("rex_crew").setup{ python = "/old", '
+        'rex_bin = "/r", grace = 30, name = "x; y", t = { 1, a = "b" }, f = os.getenv("X") } '
+        'end) ' + marker + "\n")
+    t.run_cli("install-rex")
+    put('  local ok, err = pcall(function() require("rex_crew").setup{ python = "p", '
+        'name = "x } end) ' + marker + "\n")
+    t.run_cli("install-rex")
+    put('do %s\n  package.path = "/gone/rex/?.lua;" .. path %s\nend %s\n' % (marker, marker, marker))
+    t.run_cli("install-rex")
+    with open(t.path("xdg-config", "rex", "rex_crew.lua"), "w") as f:
+        f.write("-- `rex-crew install-rex` copies this file to Rex's config directory\n")
+    t.run_cli("install-rex", "--no-reload")
+    rex.answers["config reload"] = {"code": 1, "err": "no server"}
+    put("-- mine\n")
+    t.run_cli("install-rex")
+    rex.answers["config check"] = {"code": 1, "out": "bad\n", "err": "worse"}
+    t.run_cli("install-rex", "--uninstall")
+    put("x\n")
+    t.run_cli("install-rex")
+    rex.answers.pop("config check")
+    os.remove(init)
+    os.symlink("/nonexistent/dir/init.lua", init)
+    t.run_cli("install-rex")
+    os.remove(init)
+    os.makedirs(init)
+    t.run_cli("install-rex")
+
+
+install_rex_round_trip.mixed = False
 
 
 def state_file(t, name, *lines):
@@ -1307,7 +1372,7 @@ def run_parity(args, chosen):
         for fn in chosen:
             ref = run(fn, (a,), folder, stage)
             runs = [("B", (b,))]
-            if not args.no_mixed:
+            if not args.no_mixed and getattr(fn, "mixed", True):
                 runs += [("A,B", (a, b)), ("B,A", (b, a))]
             problems = []
             if ref["error"] and known_step(ref, ref) is None:
