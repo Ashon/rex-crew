@@ -31,6 +31,7 @@ The world (REX_CREW_TEST_REX_WORLD) is plain JSON, shaped like what Rex holds:
     remotes   {host: a world}           what `rex -S HOST ...` reaches
     focused, selected, closed, closed_windows, remote_do, next_pid: what the
                                         writes left behind
+    unsupported [api methods]           an older Rex: each fails as unknown
     checked   [{"path", "text"}]        each file `config check` was given, as it
                                         was then (install-rex's probe is gone after)
 
@@ -233,6 +234,8 @@ if args[:2] == ["api", "call"]:
         payload = json.loads(pos[1]) if len(pos) > 1 else {}
     except ValueError:
         done(code=1, err="error: bad JSON payload")
+    if method in (world.get("unsupported") or []):  # an older Rex
+        done(code=1, err="error: unknown method %s" % method)
     if method == "session.list":
         done({"sessions": [{"session_id": s["session_id"], "label": s.get("label")}
                            for s in sessions]})

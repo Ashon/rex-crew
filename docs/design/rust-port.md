@@ -878,6 +878,15 @@ harm to live crews today, or what the switch itself needs, is still fixed in Pyt
   it is a traceback that ends the relay (the next command starts another). Measured: 3.4 MB
   resident after start, 3.9 MB after 125 ticks and 10 messages, growing only with the
   log it reads each tick (the Python relay: 43-50 MB).
+- **`close`** (ported with phase 7; `tests/cli/test_close.py` and `test_close_paths.py` pin it
+  on both builds: every reason a project isn't quiet (busy, no session id yet, background
+  tasks, messages waiting, the outbox, unread mail, re-crew work, also for names no longer in
+  the crew), `--dry-run`, `--force`, `--json`, the tab holding this pane closed last, `--idle`
+  over several and its named crews, `--all-hosts` and the answers that aren't a result, an
+  older Rex without `session.close_window` closing pane by pane, and a tab that won't close.
+  Parity: `close_projects`). The relay is asked to stop through `NAME.relay.stop` outside the
+  project lock, as in the Python, and the second quiet check runs under it. The fake Rex's
+  world takes `"unsupported"`: API methods that fail as an older Rex's do.
 - **Other programs' output that isn't UTF-8** gives a traceback (UnicodeDecodeError from
   `subprocess.run(text=True)`, which also decodes with the locale's encoding). rex's own output
   is fixed (4.3). Left for the chunk that pins each command, to fix the same way (UTF-8,

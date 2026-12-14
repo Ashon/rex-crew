@@ -112,6 +112,34 @@ pub fn ensure_relay_locked(
     start_relay(project, rex_bin)
 }
 
+/// Seconds `close` waits for the relay to stop.
+pub const RELAY_STOP_WAIT: f64 = 5.0;
+
+/// stop_relay(project, wait), close's: ask the project's relay to stop and
+/// wait for it; true once none runs. A relay that doesn't stop in time finds
+/// the request later, or stops by itself once the panes are gone; open and
+/// up clear the request, and so does any send or report meanwhile (its
+/// ensure_relay): then this times out, and close's second quiet check sees
+/// the new message. A request that outlives its purpose would leave a crew
+/// unserved.
+pub fn request_relay_stop(project: &Project, wait: f64) -> Result<bool> {
+    if !running(project)? {
+        drop_relay_stop(project);
+        return Ok(true);
+    }
+    let request = serde_json::json!({"at": crate::timefmt::now_iso(), "by": std::process::id()});
+    crate::fsx::write_json(&relay_stop_path(project), &request)?;
+    let deadline = mono() + wait;
+    while running(project)? && mono() < deadline {
+        nap(0.2);
+    }
+    if running(project)? {
+        return Ok(false);
+    }
+    drop_relay_stop(project);
+    Ok(true)
+}
+
 /// ensure_relay()'s start: `rex-crew -p CREW relay` through the stub, in a
 /// session of its own, appending to NAME.relay.log; false when no rex is
 /// found (find_rex's CrewError).

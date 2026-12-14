@@ -572,6 +572,58 @@ def overview(t):
 
 
 @scenario
+def close_projects(t):
+    """close: refused with its reasons, --dry-run, --json, --force, a crew
+    with no open tab, --idle over several (this pane's own only when named,
+    and last), other hosts' answers, and an older Rex closing pane by pane."""
+    root = t.init_crew("demo")
+    t.init_crew("web", ("sh:shell",))
+    t.init_crew("api", ("sh:shell",))
+    t.init_crew("gone", ("sh:shell",))
+    rex = t.fake_rex()
+    tabs = {name: t.crew_tab(name) for name in ("demo", "web", "api")}
+    for name, b in tabs.items():
+        rex.blocks[b["leader"]]["resume"] = [
+            {"chosen": True, "command": ["claude", "--resume", name + "-leader"]}]
+    b = tabs["demo"]
+    rex.blocks[b["dev"]]["status"] = [{"state": "working", "msg": "running tests"}]
+    t.edit_state("demo", lambda s: s.update(recrew_pending={
+        "rev": {"action": "restart", "since": "2026-01-02T03:04:05Z"},
+        "old": {"action": "close", "since": "2026-01-02T03:04:05Z"}}))
+    t.run_cli("close", "demo")
+    t.run_cli("close", "--json", cwd=root)
+    t.run_cli("close", "demo", "--dry-run", "--force")
+    t.run_cli("close", "demo", "web")
+    t.run_cli("close", "--all-hosts", "demo")
+    me = {"REX_BLOCK": tabs["web"]["leader"]}
+    t.run_cli("close", "--idle", "--dry-run", env=me)
+    t.run_cli("close", "--idle", "--json", env=me)
+    t.run_cli("close", "--idle", "gone", "web", "nosuch", env=me)
+    t.run_cli("close", "gone")
+    rex.remotes.update({
+        "far.ts.net": {"answers": {"whoami": {"host_id": "far"}, "do crew_close": {
+            "result": json.dumps({"dry_run": True, "projects": [
+                {"name": "x", "status": "would close", "reasons": []},
+                {"name": "y", "status": "skipped", "reasons": ["dev: working"]}]})}}},
+        "empty.ts.net": {"answers": {"whoami": {"host_id": "e"},
+                                     "do crew_close": {"result": "{}"}}},
+        "bad.ts.net": {"answers": {"whoami": {"host_id": "b"},
+                                   "do crew_close": {"result": "not json"}}},
+        "old.ts.net": {"answers": {"whoami": {"host_id": "o"}, "do crew_close": {
+            "code": 1, "err": "error: no action named crew_close"}}},
+        "self.ts.net": {"answers": {"whoami": {"host_id": "fake-host"}}}})
+    hosts = {"REX_CREW_HOSTS": "far.ts.net empty.ts.net bad.ts.net old.ts.net self.ts.net"}
+    t.run_cli("close", "--idle", "--all-hosts", "--dry-run", env=hosts)
+    t.run_cli("close", "--idle", "--all-hosts", "--dry-run", "--json", env=hosts)
+    rex.extra["unsupported"] = ["session.close_window"]
+    rex.blocks[b["rev"]]["fails"] = ["close"]
+    t.run_cli("close", "demo", "--force")
+    rex.blocks[b["rev"]]["fails"] = []
+    t.run_cli("close", "demo", "--force")
+    t.run_cli("close", "demo")
+
+
+@scenario
 def brief_and_whoami(t):
     root = t.init_crew()
     b = t.crew_tab()

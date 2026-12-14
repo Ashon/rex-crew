@@ -12,6 +12,7 @@ use crate::project::Project;
 
 pub mod add;
 pub mod brief;
+pub mod close;
 pub mod config;
 pub mod cycle;
 pub mod down;
@@ -69,6 +70,7 @@ pub const TABLE: &[(&str, Run)] = &[
     ("projects", projects::run),
     ("cycle", cycle::run),
     ("relay", relay::run),
+    ("close", close::run),
 ];
 
 /// The command's entry point, if this binary runs it.
