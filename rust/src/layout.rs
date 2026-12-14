@@ -422,10 +422,21 @@ pub fn ensure_up(
     ask: &UpAsk,
 ) -> Result<std::result::Result<Up, Refused>> {
     register(&project.name, &project.root, &project.config_path)?;
+    // The Python's project.slot() is a setdefault: panes_to_start() leaves
+    // a record, empty if need be, for the leader and every member, which the
+    // state keeps even when Rex makes fewer panes than asked.
+    project.ensure_slot("leader");
+    let names: Vec<String> = project
+        .members()
+        .iter()
+        .map(|m| name_of(m).to_string())
+        .collect();
+    for name in &names {
+        project.ensure_slot(name);
+    }
     let start = panes_to_start(project, world, ask.adopt_block)?;
     let start: Vec<&str> = start.iter().map(String::as_str).collect();
     project.check_startable(&start)?; // before any change
-    project.ensure_slot("leader");
     let mut created = false;
     if let Some(adopt) = ask.adopt_block {
         let current = slot_block(project, "leader").filter(|b| !b.is_empty());

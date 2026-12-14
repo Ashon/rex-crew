@@ -2,7 +2,10 @@
 against the fake: what they create, type and record."""
 
 import os
+import re
 import shlex
+import shutil
+import subprocess
 import sys
 import unittest
 
@@ -36,6 +39,48 @@ class FakeTabCase(CliCase):
 
 def pairs(argv):
     return [argv[i:i + 2] for i in range(len(argv) - 1)]
+
+
+def native_python(path):
+    """The Python the native build starts the relay with (selfstart.rs
+    self_python(), design 6.1): the first that runs Python 3.8 or later of
+    Homebrew's bin/python3, its newest opt/python@3.X, /usr/bin/python3 (on
+    macOS only with developer tools) and python3 on PATH."""
+    brew = ("/opt/homebrew", "/usr/local", "/home/linuxbrew/.linuxbrew")
+    found = [os.path.join(p, "bin", "python3") for p in brew]
+    for p in brew:
+        opt = os.path.join(p, "opt")
+        kegs = []
+        for name in os.listdir(opt) if os.path.isdir(opt) else []:
+            m = re.match(r"^python@3\.(\d+)$", name)
+            bin_ = os.path.join(opt, name, "bin", "python3")
+            if m and os.path.isfile(bin_):
+                kegs.append((int(m.group(1)), bin_))
+        if kegs:
+            found.append(max(kegs)[1])
+    found.append("/usr/bin/python3")
+    on_path = shutil.which("python3", path=path or "")
+    if on_path:
+        found.append(on_path)
+
+    def developer_tools():
+        link = "/var/db/xcode_select_link"
+        chosen = os.environ.get("DEVELOPER_DIR") or (
+            os.readlink(link) if os.path.islink(link) else None)
+        dirs = [chosen] if chosen else [d for d in (
+            "/Applications/Xcode.app/Contents/Developer", "/Library/Developer/CommandLineTools")
+            if os.path.isdir(d)][:1]
+        return any(os.path.isfile(os.path.join(d, "usr", "bin", "python3")) for d in dirs)
+
+    for c in dict.fromkeys(found):
+        if not os.path.exists(c):
+            continue
+        if c == "/usr/bin/python3" and sys.platform == "darwin" and not developer_tools():
+            continue
+        if subprocess.run([c, "-c", "import sys; sys.exit(sys.version_info < (3, 8))"],
+                          stdin=subprocess.DEVNULL).returncode == 0:
+            return c
+    return "python3"
 
 
 # Both ways on every run: what only the stub's start path computes (the hints'
@@ -76,9 +121,11 @@ class UpTest(FakeTabCase):
         self.assertEqual(self.detached(), [{"argv": ["-p", os.path.dirname(
             self.home_crew_path("demo")), "relay"], "cwd": root}])
         if self.mode == "python" and not self.runs_natively("up"):
-            # The interpreter it runs under, passed on (the native build
-            # picks one as design 6.1 says).
+            # The interpreter it runs under, passed on.
             self.assertEqual(self.detached_pythons(), [self.interpreter or sys.executable])
+        elif self.runs_natively("up"):
+            # The native build has none: it picks one as design 6.1 says.
+            self.assertEqual(self.detached_pythons(), [native_python(self.env.get("PATH"))])
 
     def test_up_again_changes_nothing_in_rex(self):
         self.init_crew()

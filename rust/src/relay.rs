@@ -94,7 +94,6 @@ pub fn ensure_relay(project: &mut Project, rex_bin: Option<&str>, fix_stuck: boo
 
 /// ensure_relay() under the project lock this process holds (`close`): the
 /// Python's lock_held path, where stop_stuck_relay takes no lock.
-#[allow(dead_code)] // `close` (phase 3) calls it
 pub fn ensure_relay_locked(
     project: &Locked<'_>,
     rex_bin: Option<&str>,
