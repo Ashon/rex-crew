@@ -2,7 +2,12 @@
 don't, which bin/rex-crew's GuardedParser reads as the later ones do (and the
 native side's args.rs with it): "-h=" was a traceback, and a "--" that is
 itself the value (an option's own, or a positional's one word) became an empty
-list."""
+list.
+list.
+
+And one thing every argparse does that rex-crew's doesn't: wrap usage and help
+to the terminal's width ($COLUMNS). They are wrapped for 80 columns
+everywhere, so the text is one text for the Python and the native build."""
 
 import unittest
 
@@ -58,3 +63,53 @@ class GuardedArgumentsTest(CliCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@both_paths
+class HelpWidthTest(CliCase):
+    """Usage and help read the same in a pane of any width."""
+
+    WIDTHS = (None, "20", "40", "80", "100", "250", "0", "x")
+
+    def texts(self, *args, **kw):
+        seen = {}
+        for width in self.WIDTHS:
+            env = {} if width is None else {"COLUMNS": width}
+            r = self.run_cli(*args, env=env, **kw)
+            seen.setdefault((r.code, r.out, r.err), []).append(width)
+        return seen
+
+    def test_help(self):
+        root = self.init_crew()
+        for args in (["-h"], ["mail", "-h"], ["log", "--help"], ["add", "-h"], ["statusline", "-h"],
+                     ["send", "-h"]):
+            with self.subTest(args=args):
+                seen = self.texts(*args, cwd=root)
+                self.assertEqual(len(seen), 1, sorted(seen.values(), key=str))
+                (code, out, err), = seen
+                self.assertEqual((code, err), (0, ""))
+                self.assertLessEqual(max(len(line) for line in out.splitlines()), 80)
+
+    def test_usage_on_an_error(self):
+        root = self.init_crew()
+        for args in (["statusline", "--base", "off"], ["add"], ["mail", "--nope"], ["nope"]):
+            with self.subTest(args=args):
+                seen = self.texts(*args, cwd=root)
+                self.assertEqual(len(seen), 1, sorted(seen.values(), key=str))
+                (code, out, err), = seen
+                self.assertEqual((code, out), (2, ""))
+                self.assertLessEqual(max(len(line) for line in err.splitlines()[:-1]), 80)
+
+    def test_no_command(self):
+        # The whole help, on stdout, and exit 2.
+        seen = self.texts(cwd=self.init_crew())
+        self.assertEqual(len(seen), 1, sorted(seen.values(), key=str))
+        (code, out, err), = seen
+        self.assertEqual((code, err), (2, ""))
+        self.assertEqual(out, self.ok("-h").out)
+
+    def test_a_long_usage_is_wrapped_for_80_columns(self):
+        r = self.run_cli("statusline", "--base", "off", env={"COLUMNS": "200"})
+        self.assertEqual(r.err.splitlines()[:2], [
+            "usage: rex-crew statusline [-h] [--claude] [--base {show,run}]",
+            "                           [--set-base {show,run,off,default}] [--machine]"])

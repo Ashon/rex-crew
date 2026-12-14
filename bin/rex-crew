@@ -8890,6 +8890,17 @@ def positive_seconds(text):
     return value
 
 
+class FixedWidthHelp(argparse.HelpFormatter):
+    """Usage and help wrapped for an 80-column terminal, whatever $COLUMNS or
+    the terminal says: argparse's own width when it finds neither. The text
+    is then the same in a pane of any width, in a pipe, and from the native
+    build, which doesn't re-wrap."""
+
+    def __init__(self, prog, **kw):
+        kw["width"] = 78
+        super().__init__(prog, **kw)
+
+
 class GuardedParser(argparse.ArgumentParser):
     """argparse, without two things Python 3.9's does and later ones don't:
     a crash on "-h=" (it indexes the empty text after the "="; -h is the only
@@ -8897,6 +8908,10 @@ class GuardedParser(argparse.ArgumentParser):
     an empty list: an option's own (--role=--), or the one word of a
     positional after the "--" that ends the options (`set -- effort --`).
     There the value is the text "--"."""
+
+    def __init__(self, *args, **kw):
+        kw.setdefault("formatter_class", FixedWidthHelp)
+        super().__init__(*args, **kw)
 
     def _get_values(self, action, arg_strings):
         if arg_strings == ["--"] and (action.nargs is None or

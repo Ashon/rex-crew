@@ -129,7 +129,9 @@ What this means:
 - Async I/O. The only concurrency today is threads fanning out to hosts (`all_host_rows`,
   `overview_rows`), and `std::thread` covers it.
 - Byte parity of `--help` text and argparse's usage messages. Same options and exit code 2 on a
-  usage error, yes; identical wrapping, no.
+  usage error, yes; the same words, no (section 5.3). The wrapping is the same, though: argparse
+  wraps to `$COLUMNS` or the terminal's width, and the native build prints fixed text, so the
+  Python wraps for 80 columns everywhere (`FixedWidthHelp`), in any pane and with any `COLUMNS`.
 - Prefix abbreviations of options (decision 2). Python accepts them today, so the Python side
   turns them off (`allow_abbrev=False`) in phase 0c, one release before any Rust command
   ships. Agents and skills already use full names.

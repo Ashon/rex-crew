@@ -20,7 +20,7 @@ you send the chunk for review. Don't copy it into a command file.
 | `main.rs` | `--ported`/`--native`, front parse, dispatch through `cmd::TABLE` | dev |
 | `cli.rs` | the front parser (argparse 3.9's behaviour), `shown()` (`\udcXX`), usage errors | dev |
 | `agents.rs` | `AGENT_PRESETS`, `preset`/`known_preset`, `leader_cfg`, `member_cwd`, `member_setting`, `agent_own_default` (the agents' own settings files), `settings_summary`, `cli(project)`; setting one: `check_setting`, `apply_setting`, `apply_default`, `default_reach` | porter |
-| `args.rs` | a command's own options and words, as its argparse parser reads them (3.9's behaviour): `Spec` -> `Args`, the help, or a usage error. `argparse.json` pins it against real argparse | porter |
+| `args.rs` | a command's own options and words, as its argparse parser reads them (3.9's behaviour): `Spec` -> `Args`, the help, or a usage error. `argparse.json` pins it against real argparse. Usage and help are fixed text wrapped for 80 columns, as the Python's `FixedWidthHelp` wraps them at any `$COLUMNS`: write a new `Spec`'s usage as the Python prints it, never re-wrapped | porter |
 | `out.rs` | all stdout/stderr writes; SIGPIPE only for stdout | dev |
 | `jsonfmt.rs` | `json.dumps` in the four shapes (design 4.5), `float_repr` | dev |
 | `paths.rs` | `os.path.join`, env reads, `config_home`, `state_home`, `which` (shutil.which), `is_executable` | dev |

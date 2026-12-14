@@ -193,7 +193,7 @@
    },
    "code": 2,
    "out": "",
-   "err": "usage: rex-crew statusline [-h] [--claude] [--base {show,run}] [--set-base {show,run,off,default}]\n                           [--machine] [--width WIDTH] [--color] [--remove]\n                           [name]\nrex-crew statusline: error: argument --base: invalid choice: 'off' (choose from 'show', 'run')\n"
+   "err": "usage: rex-crew statusline [-h] [--claude] [--base {show,run}]\n                           [--set-base {show,run,off,default}] [--machine]\n                           [--width WIDTH] [--color] [--remove]\n                           [name]\nrex-crew statusline: error: argument --base: invalid choice: 'off' (choose from 'show', 'run')\n"
   },
   {
    "name": "a session id made safe for a file name",
