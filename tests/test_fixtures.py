@@ -140,6 +140,81 @@ def argparse_parser(spec):
     return top, sp
 
 
+@contextlib.contextmanager
+def eighty_columns():
+    """argparse wraps its usage to the terminal's width: 80 here, whatever
+    the terminal the tests run in."""
+    was = os.environ.get("COLUMNS")
+    os.environ["COLUMNS"] = "80"
+    try:
+        yield
+    finally:
+        if was is None:
+            del os.environ["COLUMNS"]
+        else:
+            os.environ["COLUMNS"] = was
+
+
+def usage_line(parser):
+    with eighty_columns():
+        return parser.format_usage().rstrip("\n")
+
+
+def real_subparsers():
+    """bin/rex-crew's own subcommand parsers, by name."""
+    top = rc.build_parser()
+    return next(a for a in top._actions if isinstance(a, argparse._SubParsersAction)).choices
+
+
+def argparse_spec_of(command):
+    """The spec (as argparse_parser() takes it) of one of bin/rex-crew's own
+    subcommands, read from build_parser(): what argparse.json's specs with a
+    real command's name must equal, so the fixture can't drift from the
+    parsers it stands for. Raises for a parser with something a spec can't
+    say."""
+    sp = real_subparsers()[command]
+    args = []
+    for action in sp._actions:
+        if isinstance(action, argparse._HelpAction):
+            continue
+        arg = {"opt": list(action.option_strings)} if action.option_strings \
+            else {"pos": action.dest}
+        if isinstance(action, argparse._StoreTrueAction):
+            arg["flag"] = True
+        elif isinstance(action, argparse._AppendAction):
+            arg["append"] = True
+        elif type(action) is not argparse._StoreAction:
+            raise ValueError("%s: %s has no spec" % (command, type(action).__name__))
+        if action.nargs is not None and not arg.get("flag"):
+            arg["nargs"] = action.nargs
+        if action.type is not None:
+            arg["type"] = next(k for k, v in ARGPARSE_TYPES.items() if v is action.type)
+        if action.choices is not None:
+            arg["choices"] = list(action.choices)
+        if action.default is not None and not arg.get("flag"):
+            arg["default"] = action.default
+        if action.option_strings:
+            longs = [o for o in action.option_strings if o.startswith("--")]
+            if action.dest != (longs or action.option_strings)[0].lstrip("-").replace("-", "_"):
+                arg["dest"] = action.dest
+        if action.metavar is not None:
+            arg["metavar"] = action.metavar
+        if action.help == argparse.SUPPRESS:
+            arg["hidden"] = True
+        if action.required and action.option_strings or getattr(action, "const", None) not in (
+                None, True):
+            raise ValueError("%s: %s has no spec" % (command, action.dest))
+        args.append(arg)
+    spec = {"command": command, "usage": usage_line(sp), "args": args}
+    groups = [[a.option_strings[0] for a in g._group_actions]
+              for g in sp._mutually_exclusive_groups]
+    if any(not g.required for g in sp._mutually_exclusive_groups):
+        raise ValueError("%s: a group that isn't required has no spec" % command)
+    if groups:
+        spec["exclusive"] = groups
+    return spec
+
+
 def argparse_bytes(value):
     """Text as the fixture holds it: itself, or {"hex"} when it has bytes
     that aren't UTF-8 (argv's surrogates)."""
@@ -160,14 +235,14 @@ def argparse_case(command, argv):
     from cli.harness import usage_error_key
     spec = load("argparse")["specs"][command] if isinstance(command, str) else command
     top, sp = argparse_parser(spec)
-    usage = sp.format_usage().rstrip("\n")
+    usage = usage_line(sp)
     if usage != spec["usage"]:
         return {"usage is": usage}
     argv = [bytes.fromhex(a["hex"]).decode("utf-8", "surrogateescape") if isinstance(a, dict)
             else a for a in argv]
     out, err = io.StringIO(), io.StringIO()
     try:
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), eighty_columns():
             ns = top.parse_args([spec["command"]] + argv)
     except SystemExit as e:
         if e.code == 0:
@@ -240,6 +315,16 @@ class PureFixturesTest(unittest.TestCase):
             for case in fixture["cases"]:
                 with self.subTest(fixture=name, case=case["name"]):
                     self.assertEqual(fn(*case["args"]), case["want"])
+
+    def test_argparse_specs_are_the_real_parsers(self):
+        """A spec named after one of bin/rex-crew's commands is that command's
+        own parser, option for option; the others are made-up shapes."""
+        specs = load("argparse")["specs"]
+        real = [name for name in specs if name in real_subparsers()]
+        self.assertGreater(len(real), 10)
+        for name in real:
+            with self.subTest(command=name):
+                self.assertEqual(specs[name], argparse_spec_of(name))
 
     def test_argparse_as_3_9_reads_it(self):
         """The cases only Python 3.9 reads this way: the native side follows it."""

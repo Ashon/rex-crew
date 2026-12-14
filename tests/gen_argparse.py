@@ -8,8 +8,9 @@ every Python.
 
 Run it with Python 3.9 (the native side follows 3.9's reading); --other is a
 later Python. Cases both read alike go to "cases", the rest to "cases_3_9".
-Add a spec and its command lines below when a command has a shape these
-don't cover.
+A command's spec is read from bin/rex-crew's own parser: add its name to the
+list below, and its command lines. Add a made-up spec only for a shape no
+command has.
 
     /usr/bin/python3 tests/gen_argparse.py --fuzz OUT.json N SEED
     REX_CREW_ARGPARSE_FIXTURE=OUT.json cargo test args::tests::fixture
@@ -32,7 +33,7 @@ import test_fixtures as tf  # noqa: E402
 
 def usage(spec):
     top, sp = tf.argparse_parser(dict(spec, usage=""))
-    return sp.format_usage().rstrip("\n")
+    return tf.usage_line(sp)
 
 SPECS = {}
 def spec(command, args, exclusive=None):
@@ -43,46 +44,12 @@ def spec(command, args, exclusive=None):
     SPECS[command] = s
     return s
 
-spec("log", [{"opt": ["-n", "--lines"], "type": "int", "default": 20},
-             {"opt": ["--pending"], "flag": True}, {"opt": ["--json"], "flag": True}])
-spec("whoami", [{"opt": ["--json"], "flag": True}])
-spec("config", [{"opt": ["--path"], "flag": True}])
-spec("brief", [{"pos": "name", "nargs": "?"}])
-spec("peek", [{"pos": "name"}, {"opt": ["-n", "--lines"], "type": "int", "default": 40},
-              {"opt": ["--compact"], "flag": True}])
-spec("mail", [{"pos": "action", "nargs": "?", "choices": ["list", "next", "read", "all"]},
-              {"pos": "id", "nargs": "?"},
-              {"opt": ["-n", "--lines"], "type": "int", "default": 50},
-              {"opt": ["--json"], "flag": True}])
-spec("projects", [{"opt": ["--all-hosts"], "flag": True},
-                  {"opt": ["--host"], "append": True, "metavar": "HOST"},
-                  {"opt": ["--timeout"], "type": "positive_seconds", "default": 8.0},
-                  {"opt": ["--tabs"], "flag": True}, {"opt": ["--json"], "flag": True}])
-spec("init", [{"opt": ["--in-repo"], "flag": True}, {"opt": ["--name"]},
-              {"opt": ["--leader"], "default": "claude"},
-              {"opt": ["--crew"], "nargs": "*", "metavar": "NAME:AGENT"},
-              {"opt": ["--root"]}, {"opt": ["--force"], "flag": True},
-              {"opt": ["--effort"]}, {"opt": ["--model"]}])
-spec("add", [{"pos": "name"}, {"opt": ["--agent"]}, {"opt": ["--role"]}, {"opt": ["--cwd"]},
-             {"opt": ["--arg"], "append": True}, {"opt": ["--effort"]}, {"opt": ["--model"]}])
-spec("set", [{"pos": "key", "choices": ["effort", "model"]}, {"pos": "value"},
-             {"opt": ["--for"], "dest": "target", "metavar": "NAME"}, {"opt": ["--agent"]}])
-spec("move", [{"opt": ["--to-home"], "flag": True}, {"opt": ["--to-repo"], "flag": True}],
-     exclusive=[["--to-home", "--to-repo"]])
-spec("remove", [{"pos": "name"}, {"opt": ["--close"], "flag": True}])
-spec("statusline", [{"pos": "name", "nargs": "?"}, {"opt": ["--claude"], "flag": True},
-                    {"opt": ["--base"], "choices": ["show", "run"]},
-                    {"opt": ["--set-base"], "choices": ["show", "run", "off", "default"]},
-                    {"opt": ["--machine"], "flag": True}, {"opt": ["--color"], "flag": True},
-                    {"opt": ["--width"], "type": "int"}, {"opt": ["--remove"], "flag": True},
-                    {"opt": ["--claude-refresh"], "hidden": True},
-                    {"opt": ["--key"], "hidden": True},
-                    {"opt": ["--base-command"], "hidden": True}])
-spec("overview", [{"opt": ["--json"], "flag": True}, {"opt": ["--all-hosts"], "flag": True},
-                  {"opt": ["--budget"], "type": "positive_seconds", "default": 3.0}])
-spec("down", [{"pos": "names", "nargs": "*"}])
-spec("close", [{"pos": "names", "nargs": "*", "metavar": "PROJECT"},
-               {"opt": ["--all"], "flag": True}, {"opt": ["--force"], "flag": True}])
+# bin/rex-crew's own parsers, read from build_parser(): tests/test_fixtures.py
+# checks that the fixture still equals them.
+for command in ("log", "whoami", "config", "brief", "peek", "mail", "projects", "init", "add",
+                "set", "move", "remove", "statusline", "overview", "down", "close"):
+    SPECS[command] = tf.argparse_spec_of(command)
+# Made-up parsers, for the shapes those lack.
 spec("many", [{"pos": "first"}, {"pos": "rest", "nargs": "+"}, {"opt": ["--x"], "flag": True},
               {"opt": ["-1", "--one"], "flag": True}, {"opt": ["-v"], "flag": True},
               {"opt": ["-w"], "flag": True}, {"opt": ["-o", "--out"]}])
@@ -177,8 +144,10 @@ ARGV = {
               ["--budget", "abc"], ["--budget"], ["--budget=2", "x"]],
  "down": [[], ["a"], ["a", "b", "c"], ["--", "a", "-b"], ["a", "--", "b"], ["-x"], ["a", "-x", "b"],
           ["-h"], ["--"], ["a", "--"], ["--", "--"], ["-1", "-2"]],
- "close": [[], ["a", "--all"], ["--all", "a", "b"], ["a", "--force", "b"], ["--", "--all"],
-           ["a", "b", "--all", "--force"], ["--nope", "a"]],
+ "close": [[], ["a", "--idle"], ["--idle", "a", "b"], ["a", "--force", "b"], ["--", "--idle"],
+           ["a", "b", "--all-hosts", "--force"], ["--nope", "a"], ["--all", "a"],
+           ["--dry-run", "--json"], ["--timeout", "5", "a"], ["a", "--timeout=0"],
+           ["a", "--timeout"], ["--timeout", "a", "b"]],
  "many": [[], ["a"], ["a", "b"], ["a", "b", "c"], ["a", "--x", "b"], ["--x", "a", "b"],
           ["a", "b", "--x", "c"], ["-1", "a", "b"], ["a", "-1", "b"], ["a", "b", "-1"], ["a", "-2"],
           ["a", "-2", "-1"], ["a", "--", "-2"], ["-vw", "a", "b"], ["-wv1", "a", "b"],
@@ -214,8 +183,9 @@ ABOUT = (
     "every Python; \"cases_3_9\" are the ones Python 3.9 reads its own way (interleaved "
     "optional positionals, a second \"--\", letters after a short flag): the native side "
     "follows 3.9 (rust/src/args.rs), so cargo test replays both lists, and the Python test "
-    "checks cases_3_9 only on 3.9. Generated from real argparse; \"many\" and \"down\" and "
-    "\"close\" are there for the shapes phase 2's commands don't have.")
+    "checks cases_3_9 only on 3.9. Generated from real argparse. A spec named after a command "
+    "is that command's own parser, read from build_parser() (a test checks it still is); "
+    "\"many\" is made up, for the shapes those lack.")
 
 
 def shown(argv):
