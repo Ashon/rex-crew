@@ -164,9 +164,10 @@ class PlanRefusalTest(RecrewCase):
         self.assertEqual(self.recrew("--plan", path, "--dry-run").out, r.out)
 
     def test_no_plan(self):
-        r = self.recrew(ok=False)
-        self.assertEqual(r.err, "rex-crew: give the new crew with --plan FILE (- for stdin), "
-                                "or --apply-pending\n")
+        for args in ([], ["--plan", ""]):  # an empty --plan is none
+            r = self.recrew(*args, ok=False)
+            self.assertEqual(r.err, "rex-crew: give the new crew with --plan FILE (- for "
+                                    "stdin), or --apply-pending\n")
         missing = self.path("nope.json")
         r = self.recrew("--plan", missing, ok=False)
         self.assertEqual(r.err, "rex-crew: can't read the plan %s: [Errno 2] No such file or "

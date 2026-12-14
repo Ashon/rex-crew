@@ -295,7 +295,7 @@ fn mail_notice(project: &Project, unread: &[Message]) -> String {
 /// another form, and for one of this form that is no time (the 13th month).
 ///
 ///   (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?(Z|[+-]\d\d:?\d\d)?$
-fn iso_time(text: &str) -> Option<f64> {
+pub fn iso_time(text: &str) -> Option<f64> {
     let b = text.strip_suffix('\n').unwrap_or(text).as_bytes();
     let digits = |from: usize, n: usize| -> Option<i64> {
         let part = b.get(from..from + n)?;

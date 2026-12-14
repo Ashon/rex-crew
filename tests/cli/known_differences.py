@@ -36,8 +36,9 @@ PYTHON_KNOWN_DIFFERENCES = {
         "lets stdin's bytes through to the name check"),
     "recrew-member-name-not-str": (
         "recrew",
-        "a member whose \"name\" isn't a string (or that isn't an object) is refused in one "
-        "line; Python's NAME_RE.match() is a TypeError traceback"),
+        "a member that isn't an object, or whose \"name\" is missing or isn't a string, is "
+        "refused in one line; Python refuses a missing or empty one as \"bad member name "
+        "None\" and gives a TypeError traceback (NAME_RE.match()) for any other non-string"),
     "recrew-role-not-str": (
         "recrew",
         "a role that isn't a string is refused; Python writes it to crew.json as it came"),

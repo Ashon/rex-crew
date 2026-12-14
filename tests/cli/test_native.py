@@ -22,6 +22,8 @@ BARE = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent-home",
         "XDG_CONFIG_HOME": "/nonexistent-xdg-config", "XDG_STATE_HOME": "/nonexistent-xdg-state",
         "REX_BIN": "/nonexistent-rex", "REX_CREW_HOSTS": ""}
 PYTHON = dict(BARE, REX_CREW_IMPL="python")  # the same, for the Python build
+# A binary without recrew, for what a command it lacks does (the test hook).
+HIDE_RECREW = dict(BARE, REX_CREW_TEST_HIDE_COMMAND="recrew")
 
 
 def read(path):
@@ -81,8 +83,8 @@ class NativeBinaryTest(unittest.TestCase):
                 python = subprocess.run([sys.executable.encode(), DEFAULT_BIN.encode()] + args,
                                         capture_output=True, env=PYTHON, cwd="/")
                 got = subprocess.run([NATIVE.encode()] + args, capture_output=True,
-                                     env=BARE, cwd="/")
-                if args[0] == b"recrew":  # refused before any of its arguments are read
+                                     env=HIDE_RECREW, cwd="/")
+                if args[0] == b"recrew":  # hidden: refused before its arguments are read
                     self.assertEqual(got.returncode, 1)
                     continue
                 self.assertEqual(got.returncode, python.returncode)
@@ -97,9 +99,10 @@ class NativeBinaryTest(unittest.TestCase):
         self.assertEqual(p.stderr, "exit 141\n")
 
     def test_an_unported_command_is_refused_whole(self):
-        # recrew: the last command to be ported (docs/design/rust-port.md).
-        # Forced native, it is refused; else the Python runs it (test_dispatch).
-        p = self.run_native("recrew", "--plan", "-", env=dict(BARE, REX_CREW_IMPL="native"))
+        # Every real command is native: REX_CREW_TEST_HIDE_COMMAND hides recrew
+        # (docs/design/rust-port.md). Forced native, it is refused; else the
+        # Python runs it (test_dispatch).
+        p = self.run_native("recrew", "--plan", "-", env=dict(HIDE_RECREW, REX_CREW_IMPL="native"))
         self.assertEqual(p.returncode, 1)
         self.assertEqual(p.stdout, "")
         self.assertEqual(p.stderr, "rex-crew: `recrew` isn't in the native build yet; "

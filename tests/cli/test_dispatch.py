@@ -93,27 +93,31 @@ class DispatchTest(CliCase):
         for how in ("command", "python"):
             with self.subTest(how=how):
                 self.assertEqual(self.run_as(how, "version"), (0, "native: [version]\n", ""))
-                code, out, _ = self.run_as(how, "recrew", "--help")
+                code, out, _ = self.run_as(how, "update", "--help")
                 self.assertEqual(code, 0)
-                self.assertTrue(out.startswith("usage: rex-crew recrew"), out)
+                self.assertTrue(out.startswith("usage: rex-crew update"), out)
 
     def test_a_native_build_without_the_command_hands_it_to_python(self):
         # A checkout pulled but not rebuilt: its PORTED names a command the
-        # binary doesn't have (recrew stands in: it is ported last). The
-        # Python runs it, without sending it back.
+        # binary doesn't have (REX_CREW_TEST_HIDE_COMMAND hides recrew from it:
+        # every real command is native now). The Python runs it, without
+        # sending it back.
         shutil.copy2(native.native_bin(), self.native)
         source = PORTED_RE.sub('REX_CREW_PORTED="version recrew"', read(source_build()))
         self.write(self.bin, source, 0o755)
+        hide = {"REX_CREW_TEST_HIDE_COMMAND": "recrew"}
         python = self.run_as("command", "recrew", "--help", env={"REX_CREW_IMPL": "python"})
         self.assertEqual(python[0], 0)
+        self.assertTrue(python[1].startswith("usage: rex-crew recrew"), python)
         for how in ("command", "python"):
             with self.subTest(how=how):
-                self.assertEqual(self.run_as(how, "recrew", "--help"), python)
+                self.assertEqual(self.run_as(how, "recrew", "--help", env=hide), python)
                 self.assertTrue(self.python_started(), "the Python ran it")
-                self.assertEqual(self.run_as(how, "version")[1], "rex-crew %s\n" % self.version)
+                self.assertEqual(self.run_as(how, "version", env=hide)[1],
+                                 "rex-crew %s\n" % self.version)
         # Forced native, it is refused whole as before.
         code, out, err = self.run_as("command", "recrew", "--help",
-                                     env={"REX_CREW_IMPL": "native"})
+                                     env=dict(hide, REX_CREW_IMPL="native"))
         self.assertEqual((code, out), (1, ""))
         self.assertIn("`recrew` isn't in the native build yet", err)
 

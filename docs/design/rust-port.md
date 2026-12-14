@@ -582,6 +582,11 @@ implementation**. Today 137 test lines go through `cli()` or `main()`; the rest 
     (`install-rex-test-rex-candidates`). The tests that set it also set a `REX_SERVER` of their
     own: `tests/guard.py` can't tell whether a start runs native or Python, so the hook is no
     rex of the test's own to it.
+  - `REX_CREW_TEST_HIDE_COMMAND=NAME` makes the native binary act as one built without NAME:
+    `cmd::find` and `--native` leave it out, while `cli::parse` still takes it, so a stub
+    whose PORTED names it hands it back to the Python. Unset, it changes nothing; it is read
+    on each call. Only `test_dispatch` sets it, since every real command is native. It goes
+    with the hand-back in phase 8.
 
   They are read only when set.
 
@@ -760,6 +765,17 @@ harm to live crews today, or what the switch itself needs, is still fixed in Pyt
   came); the note "X runs at effort max, the costliest" isn't given for a member whose agent
   takes no effort; changed args read as shell words (`args - -> --model haiku`; Python shows
   `['--model', 'haiku']`), and args in crew.json that aren't strings as JSON.
+  Native `recrew` (`rust/src/cmd/recrew.rs`, the plan, diff and apply in `rust/src/recrew.rs`)
+  meets these, and parity `recrew_plans` matches it with the Python up to its known step. A
+  plan's JSON refusals keep the Python's words where the golden pins them ("a lone
+  surrogate", "NaN is not a number rex-crew reads"); every other JSON error is serde's, as
+  in every native command. `--apply-pending` prints each restart's fresh flag and command
+  and the members still waiting, as the Python does. With `recrew` native every real
+  command is in the native build, so `test_dispatch`'s hand-back test hides one with
+  `REX_CREW_TEST_HIDE_COMMAND` (below). Not met by a test, where the native build decides: a
+  member made a plain shell pane while it has no pane reads "no pane" in the plan's text
+  (the Python's branch for it is never reached, since its ready states include "missing",
+  so it says "its agent stops now"); an empty `--plan` is no plan, as in the Python.
 - **Phase 6, `install-rex`** (pinned by `tests/cli/test_install_rex.py`; the Python is frozen,
   so these are known differences in `tests/cli/known_differences.py` that native `install-rex`
   must meet): an init.lua that isn't UTF-8 is "INIT isn't valid UTF-8; nothing was changed",
@@ -843,10 +859,11 @@ harm to live crews today, or what the switch itself needs, is still fixed in Pyt
 - **`projects`** (`tests/cli/test_projects.py`, now on both paths for other hosts too, pins
   this machine's crews, `--tabs`, and each host's rows: skipped, slow, older, this machine
   under another name, one that can't say who it is, and rows of another shape;
-  `local_project_rows` and `all_host_rows` are what the cycle keys build on). Not met by a
-  test, where the native build decides: a `--host` that isn't UTF-8 is a one-line error, and
-  this machine's projects with an "updated_at" that is a number or another non-text value sort
-  as never updated (the Python gives a traceback comparing it with text).
+  `local_project_rows` and `all_host_rows` are what the cycle keys build on). A `--host` that
+  isn't UTF-8 is a one-line error, as `open`'s is (`projects-host-not-utf8`). Not met by a
+  test, where the native build decides: this machine's projects with an "updated_at" that is
+  a number or another non-text value sort as never updated (the Python gives a traceback
+  comparing it with text).
 - **`cycle`** (`tests/cli/test_cycle.py` pins the tab order, the move from a pane or a session,
   showing the target here and on another host, and `--app`'s skipped hosts, notices, the only
   tab staying and the slow hosts it remembers; `CycleTest` and `CycleCacheTest` in

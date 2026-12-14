@@ -221,7 +221,7 @@ fn slot_block(project: &Project, name: &str) -> Option<String> {
 
 /// add_crew_panes(rex, project, world, session_id, window_id, missing):
 /// split new crew panes into the project's window.
-fn add_crew_panes(
+pub fn add_crew_panes(
     rex: &Rex,
     project: &mut Project,
     world: &mut World,
@@ -344,7 +344,7 @@ fn heal(
 }
 
 /// label_panes(rex, project, world): each pane named for who is in it.
-fn label_panes(rex: &Rex, project: &Project, world: &World) -> Result<()> {
+pub fn label_panes(rex: &Rex, project: &Project, world: &World) -> Result<()> {
     for m in everyone(project) {
         let name = name_of(&m);
         let Some(b) = slot_block(project, name) else {
@@ -700,7 +700,7 @@ pub fn report_up(up: &Up, as_json: bool) {
 /// Claude Code session in the project, through the project's
 /// .claude/settings.local.json. A note for the user, or None when nothing
 /// changed.
-fn install_project_statusline(project: &Project) -> Result<Option<String>> {
+pub fn install_project_statusline(project: &Project) -> Result<Option<String>> {
     let path = join(&project.root, STATUSLINE_SETTINGS);
     let rel = STATUSLINE_SETTINGS;
     let settings = match read_json(&path) {

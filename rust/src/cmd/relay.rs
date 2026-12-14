@@ -73,7 +73,7 @@ fn say(text: &str) {
 
 /// reload_project(project): the same crew read again, wherever it lives now
 /// (`move` changes the path).
-fn reload_project(project: &Project) -> Result<Project> {
+pub fn reload_project(project: &Project) -> Result<Project> {
     if is_file(&project.config_path) {
         return Project::load(&project.config_path);
     }
@@ -349,7 +349,7 @@ fn tick(rex: &Rex, project: &mut Project, now: f64, last_sync: &mut f64) -> Resu
             .get("recrew_pending")
             .is_some_and(|p| p.is_object() && truthy(p))
         {
-            let (done, notes) = apply_recrew_pending(rex, &mut locked, &world)?;
+            let (done, _, notes) = apply_recrew_pending(rex, &mut locked, &world)?;
             for d in &done {
                 say(&format!("re-crew: {}", recrew_done_text(d)));
             }

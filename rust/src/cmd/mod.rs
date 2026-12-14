@@ -25,6 +25,7 @@ pub mod open;
 mod overview;
 pub mod peek;
 pub mod projects;
+pub mod recrew;
 pub mod relay;
 pub mod remove;
 pub mod report;
@@ -71,16 +72,34 @@ pub const TABLE: &[(&str, Run)] = &[
     ("cycle", cycle::run),
     ("relay", relay::run),
     ("close", close::run),
+    ("recrew", recrew::run),
 ];
 
 /// The command's entry point, if this binary runs it.
 pub fn find(name: &str) -> Option<Run> {
+    if hidden(name) {
+        return None;
+    }
     TABLE.iter().find(|(n, _)| *n == name).map(|(_, run)| *run)
+}
+
+/// Test hook: REX_CREW_TEST_HIDE_COMMAND=NAME makes this binary act as one
+/// built without NAME (find() and --native leave it out; cli::parse still
+/// takes it), so the hand-back to the Python can be tested once every real
+/// command is native. Unset, it changes nothing. Read on each call, not
+/// kept, so each test process sees its own.
+fn hidden(name: &str) -> bool {
+    std::env::var_os("REX_CREW_TEST_HIDE_COMMAND").is_some_and(|h| h == name)
 }
 
 /// The names in TABLE, space-separated.
 pub fn names() -> String {
-    TABLE.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(" ")
+    TABLE
+        .iter()
+        .map(|(n, _)| *n)
+        .filter(|n| !hidden(n))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// How a command ends: nothing more to say, or the Python's CrewError

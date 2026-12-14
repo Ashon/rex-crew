@@ -48,7 +48,7 @@ def spec(command, args, exclusive=None):
 # checks that the fixture still equals them.
 for command in ("log", "whoami", "config", "brief", "peek", "mail", "projects", "init", "add",
                 "set", "move", "remove", "statusline", "overview", "down", "close", "send",
-                "report", "open", "cycle", "relay"):
+                "report", "open", "cycle", "relay", "recrew"):
     SPECS[command] = tf.argparse_spec_of(command)
 # Made-up parsers, for the shapes those lack.
 spec("many", [{"pos": "first"}, {"pos": "rest", "nargs": "+"}, {"opt": ["--x"], "flag": True},
@@ -218,6 +218,10 @@ ARGV["cycle"] = [[], ["next"], ["prev", "--app", "--no-focus"], ["up"], [""], ["
                  ["next", "--no-hosts", "-h"], [BAD]]
 ARGV["relay"] = [[], ["--once"], ["--once", "--once"], ["--onc"], ["--once=x"], ["x"],
                  ["--", "--once"], ["-h"], ["--once", "-h"], [BAD]]
+ARGV["recrew"] = [[], ["--plan", "p.json"], ["--plan", "-", "--dry-run", "--json"], ["--plan"],
+                  ["--plan=-"], ["--plan", "--dry-run"], ["--apply-pending", "--json"],
+                  ["--apply", "x"], ["--close", "--close"], ["--pla", "p"], ["x"],
+                  ["--plan", "a", "--plan", "b"], ["--", "--plan"], ["-h"], ["--plan", BAD]]
 ARGV["open"] = [[], ["p"], ["--host", "h", "p", "--no-focus"], ["p", "--host=local"],
                 ["--host", "h", "p", "--timeout", "2.5"], ["--host", "h", "p", "--timeout", "0"],
                 ["--host", "h", "p", "--timeout", "-1"], ["--host", "h", "p", "--timeout", "inf"],
