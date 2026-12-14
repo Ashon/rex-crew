@@ -8,7 +8,7 @@ import hashlib
 import json
 import os
 
-from cli.harness import CliCase, both_paths
+from cli.harness import CliCase, both_paths, python_differs
 
 NOW = 1767323045.0
 BASE = "printf 'one\\n'; printf 'two\\n'; echo \"$REX_CREW_STATUSLINE\"; cat >/dev/null"
@@ -271,6 +271,49 @@ class BaseRefreshTest(CliCase):
                     "--base-command", "echo base-statusline")
         self.assertEqual((r.out, r.err), ("", ""))
         self.assertEqual(self.read_json(self.cache)["lines"], ["base-statusline"])
+
+    def test_claudes_json_goes_to_the_command_byte_for_byte(self):
+        # CRLF between the tokens too: it reaches the command as it came.
+        data = json.dumps(self.INFO, indent=1).replace("\n", "\r\n")
+        self.ok("statusline", "--claude", "--base", "show", stdin=data.encode(),
+                env={"COLUMNS": "100"})
+        self.assertEqual(self.refreshes()[0][4], base_key(BASE, "100", self.INFO))
+        with open(self.cache + ".in", "rb") as f:
+            self.assertEqual(f.read(), data.encode())
+
+    @python_differs("statusline-stdin-not-utf8")
+    def test_input_that_isnt_utf8_is_no_input(self):
+        data = b'{"session_id": "s 1", "model": {"display_name": "M\xff"}}'
+        r = self.ok("statusline", "--claude", "--base", "show", stdin=data,
+                    env={"COLUMNS": "100"})
+        self.assertEqual((r.out, r.err), ("", ""))  # no model line: no JSON
+        cache = os.path.join(self.state_home, "statusline", "none.json")
+        self.assertEqual(self.refreshes(), [["statusline", "--claude-refresh", cache,
+                                             "--key", base_key(BASE, "100", {}),
+                                             "--base-command", BASE]])
+        with open(cache + ".in", "rb") as f:
+            self.assertEqual(f.read(), b"")
+
+    @python_differs("statusline-transcript-not-str")
+    def test_a_transcript_path_that_isnt_text_is_none(self):
+        # Python's os.path.getsize() takes an int as a file descriptor.
+        for path in (0, 1, True, [1], {"a": 1}, 1.5):
+            with self.subTest(path=path):
+                info = dict(self.INFO, transcript_path=path)
+                before = len(self.refreshes())
+                self.ok("statusline", "--claude", "--base", "show", stdin=json.dumps(info),
+                        env={"COLUMNS": "100"})
+                self.assertEqual(self.refreshes()[before][4],
+                                 base_key(BASE, "100", dict(self.INFO, transcript_path="")))
+
+    @python_differs("statusline-base-output-not-utf8")
+    def test_output_that_isnt_utf8_is_shown_with_replacement_characters(self):
+        os.makedirs(os.path.dirname(self.cache))
+        r = self.ok("statusline", "--claude-refresh", self.cache, "--key", "k",
+                    "--base-command", "printf 'a\\377b\\r\\nc\\360\\200\\200d\\re\\n'")
+        self.assertEqual((r.out, r.err), ("", ""))
+        self.assertEqual(self.read_json(self.cache)["lines"],
+                         ["a\ufffdb", "c\ufffd\ufffd\ufffdd", "e"])
 
     def test_a_failing_or_silent_command_caches_no_lines(self):
         os.makedirs(os.path.dirname(self.cache))  # the status line makes it first

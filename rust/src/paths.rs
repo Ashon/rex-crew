@@ -175,6 +175,27 @@ fn join_real(
 
 /// os.path.expanduser: "~" and "~/..." from $HOME (else the password
 /// database), "~NAME/..." from NAME's entry; anything else as it is.
+/// os.path.relpath(path, start) for two absolute paths (posixpath's: the
+/// common leading components, then ".." for each of start's that's left).
+pub fn relpath(path: &str, start: &str) -> String {
+    let parts = |p: &str| -> Vec<String> {
+        abspath(p)
+            .split('/')
+            .filter(|x| !x.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let (path, start) = (parts(path), parts(start));
+    let common = path.iter().zip(&start).take_while(|(a, b)| a == b).count();
+    let mut rel: Vec<&str> = vec![".."; start.len() - common];
+    rel.extend(path[common..].iter().map(String::as_str));
+    if rel.is_empty() {
+        ".".to_string()
+    } else {
+        rel.join("/")
+    }
+}
+
 pub fn expanduser(path: &str) -> String {
     if !path.starts_with('~') {
         return path.to_string();

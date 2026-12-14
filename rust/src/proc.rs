@@ -69,7 +69,7 @@ pub fn text(bytes: &[u8]) -> String {
 /// the run (the Python raises RuntimeError).
 pub fn detach(
     argv: &[String],
-    cwd: &str,
+    cwd: Option<&str>,
     env: &BTreeMap<OsString, OsString>,
     log: &File,
 ) -> std::io::Result<()> {
@@ -79,7 +79,7 @@ pub fn detach(
             .map(|p| p.to_string_lossy().into_owned());
         let mut record = serde_json::Map::new();
         record.insert("argv".into(), argv.iter().cloned().collect());
-        record.insert("cwd".into(), cwd.into());
+        record.insert("cwd".into(), cwd.map(str::to_string).into());
         record.insert("python".into(), python.into());
         let line = crate::jsonfmt::dumps(
             &serde_json::Value::Object(record),
@@ -106,9 +106,11 @@ pub fn detach(
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log.try_clone()?)
-        .current_dir(cwd)
         .env_clear()
         .envs(env);
+    if let Some(cwd) = cwd {
+        cmd.current_dir(cwd);
+    }
     // SAFETY: setsid() is async-signal-safe, and nothing else runs between
     // fork and exec.
     unsafe {
@@ -145,14 +147,38 @@ fn collect(rx: &mpsc::Receiver<Vec<u8>>, deadline: Instant) -> Option<Vec<u8>> {
 
 /// Run cmd (its program, args, env and cwd already set) to the end or the
 /// deadline.
-pub fn run(mut cmd: Command, input: Option<&[u8]>, timeout: Duration) -> Result<Output, RunError> {
+pub fn run(cmd: Command, input: Option<&[u8]>, timeout: Duration) -> Result<Output, RunError> {
+    run_with(cmd, input, timeout, true)
+}
+
+/// run() with stderr=subprocess.DEVNULL: stderr is empty in the Output, and
+/// a process the command leaves behind holding its stderr doesn't keep the
+/// run waiting.
+pub fn run_stdout(
+    cmd: Command,
+    input: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<Output, RunError> {
+    run_with(cmd, input, timeout, false)
+}
+
+fn run_with(
+    mut cmd: Command,
+    input: Option<&[u8]>,
+    timeout: Duration,
+    stderr: bool,
+) -> Result<Output, RunError> {
     cmd.stdin(if input.is_some() {
         Stdio::piped()
     } else {
         Stdio::inherit()
     })
     .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
+    .stderr(if stderr {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    });
     let mut child = cmd.spawn().map_err(RunError::Os)?;
     let feeder = match (child.stdin.take(), input) {
         (Some(mut stdin), Some(data)) => {
@@ -164,7 +190,14 @@ pub fn run(mut cmd: Command, input: Option<&[u8]>, timeout: Duration) -> Result<
         _ => None,
     };
     let out = drain(child.stdout.take().expect("piped stdout"));
-    let err = drain(child.stderr.take().expect("piped stderr"));
+    let err = match child.stderr.take() {
+        Some(pipe) => drain(pipe),
+        None => {
+            let (tx, rx) = mpsc::channel();
+            let _ = tx.send(Vec::new());
+            rx
+        }
+    };
     let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {

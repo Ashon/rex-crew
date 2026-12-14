@@ -364,75 +364,11 @@ pub fn repr(arg: &OsStr) -> String {
     pyrepr::str_repr(text)
 }
 
-/// The zero of each run of ten decimal digits (Unicode category Nd) that
-/// isn't ASCII: int() and float() read these as digits. From the pinned
-/// Python's unicodedata, as rust/src/unicode_tables.rs is:
-/// [c for c in range(128, 0x110000) if unicodedata.category(chr(c)) == "Nd"
-///  and unicodedata.digit(chr(c)) == 0].
-#[rustfmt::skip]
-const DIGIT_ZEROS: &[u32] = &[
-    0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66, 0xde6,
-    0xe50, 0xed0, 0xf20, 0x1040, 0x1090, 0x17e0, 0x1810, 0x1946, 0x19d0, 0x1a80, 0x1a90, 0x1b50,
-    0x1bb0, 0x1c40, 0x1c50, 0xa620, 0xa8d0, 0xa900, 0xa9d0, 0xa9f0, 0xaa50, 0xabf0, 0xff10,
-    0x104a0, 0x10d30, 0x11066, 0x110f0, 0x11136, 0x111d0, 0x112f0, 0x11450, 0x114d0, 0x11650,
-    0x116c0, 0x11730, 0x118e0, 0x11950, 0x11c50, 0x11d50, 0x11da0, 0x11f50, 0x16a60, 0x16ac0,
-    0x16b50, 0x1d7ce, 0x1d7d8, 0x1d7e2, 0x1d7ec, 0x1d7f6, 0x1e140, 0x1e2f0, 0x1e4f0, 0x1e950,
-    0x1fbf0,
-];
-
-/// A number's text as int() and float() see it: decimal digits of any
-/// script as ASCII ones, any whitespace as a space.
-fn ascii_number(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            let cp = c as u32;
-            if cp < 128 {
-                return c;
-            }
-            if pyrepr::is_space(c) {
-                return ' ';
-            }
-            match DIGIT_ZEROS.iter().find(|&&z| (z..z + 10).contains(&cp)) {
-                Some(z) => char::from(b'0' + (cp - z) as u8),
-                None => c,
-            }
-        })
-        .collect()
-}
-
-/// int(text): whitespace around, a sign, digits with single underscores
-/// between them. None where Python raises ValueError.
-fn py_int(text: &str) -> Option<i64> {
-    let s = ascii_number(text);
-    let s = s.trim_matches(|c: char| pyrepr::is_space(c));
-    let (negative, digits) = match s.as_bytes().first() {
-        Some(b'-') => (true, &s[1..]),
-        Some(b'+') => (false, &s[1..]),
-        _ => (false, s),
-    };
-    let b = digits.as_bytes();
-    if b.is_empty() || !b[0].is_ascii_digit() || !b[b.len() - 1].is_ascii_digit() {
-        return None;
-    }
-    let mut value: i64 = 0;
-    for (i, c) in b.iter().enumerate() {
-        match c {
-            b'_' if b[i - 1] != b'_' => {}
-            b'0'..=b'9' => {
-                let d = i64::from(c - b'0');
-                value = value
-                    .saturating_mul(10)
-                    .saturating_add(if negative { -d } else { d });
-            }
-            _ => return None,
-        }
-    }
-    Some(value)
-}
-
 /// positive_seconds(text): a finite number above zero, or its message.
 fn positive_seconds(arg: &OsStr) -> Result<f64, String> {
-    let value = arg.to_str().and_then(|t| py_float_str(&ascii_number(t)));
+    let value = arg
+        .to_str()
+        .and_then(|t| py_float_str(&pyrepr::ascii_number(t)));
     match value {
         None => Err(format!("{} is not a number of seconds", repr(arg))),
         Some(v) if v > 0.0 && v < f64::INFINITY => Ok(v),
@@ -536,7 +472,7 @@ impl<'a> Run<'a> {
     fn value(&self, arg: &Arg, word: &OsStr) -> Result<Val, Stop> {
         let val = match arg.kind {
             Type::Text => Val::Text(word.to_os_string()),
-            Type::Int => match word.to_str().and_then(py_int) {
+            Type::Int => match word.to_str().and_then(pyrepr::py_int) {
                 Some(n) => Val::Int(n),
                 None => {
                     return Err(argument_error(

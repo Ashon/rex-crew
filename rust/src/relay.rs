@@ -138,7 +138,7 @@ fn start_relay(project: &Project, rex_bin: Option<&str>) -> Result<bool> {
         .open(&path)
         .map_err(failed)?;
     let argv = self_command(&["-p", project.selector(), "relay"]);
-    proc::detach(&argv, &project.root, &self_env(env), &log).map_err(|err| FsError {
+    proc::detach(&argv, Some(&project.root), &self_env(env), &log).map_err(|err| FsError {
         path: argv[0].clone(),
         err,
     })?;

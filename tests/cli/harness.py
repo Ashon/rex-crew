@@ -492,12 +492,15 @@ class CliCase(unittest.TestCase):
         full_env = dict(self.env)
         full_env.update(env or {})
         full_env = {k: v for k, v in full_env.items() if v is not None}
+        raw = isinstance(stdin, bytes)  # bytes in: what isn't UTF-8 goes as it is
         try:
-            p = subprocess.run(self.argv(args), input=stdin, capture_output=True, text=True,
+            p = subprocess.run(self.argv(args), input=stdin, capture_output=True, text=not raw,
                                cwd=cwd or self.work, env=full_env, timeout=timeout)
         finally:
             if self._fake is not None:
                 self._fake.load()
+        if raw:
+            return Result(list(args), p.returncode, p.stdout.decode(), p.stderr.decode())
         return Result(list(args), p.returncode, p.stdout, p.stderr)
 
     def start_cli(self, *args, cwd=None, env=None):

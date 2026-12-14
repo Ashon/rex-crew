@@ -3,6 +3,7 @@
 //! for every command with REX_CREW_IMPL=native; everything else runs in the
 //! stub's Python.
 
+mod claudeline;
 mod cli;
 mod cmd;
 mod out;

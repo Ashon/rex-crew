@@ -1,12 +1,16 @@
 //! `rex-crew statusline`: the crew line for a pane, from the relay's status
-//! snapshot (and starting the relay when there is none). --claude,
-//! --set-base and --remove come next (phase 1, part 6).
+//! snapshot (and starting the relay when there is none); with --claude,
+//! Claude Code's status line (claudeline.rs); --set-base and --remove.
 
 use std::ffi::OsStr;
 
 use serde_json::{Map, Value};
 
 use crate::args::{self, Arg, Spec};
+use crate::claudeline::{
+    base_mode, claude_base_lines, claude_base_refresh, claude_info, info_variants,
+    user_config_path, Part, CLAUDE_STATUSLINE_MARK,
+};
 use crate::cli::Invocation;
 use crate::error::Result;
 use crate::identity::statusline_identity;
@@ -65,39 +69,31 @@ fn spec() -> Spec {
         .arg(Arg::opt(&["--base-command"]))
 }
 
-/// What part 6 brings (--claude, --set-base, --remove and the background
-/// refresh) refuses whole until then, in the order cmd_statusline() takes
-/// them.
-fn not_yet(option: &str) -> ! {
-    out::eprint(&format!(
-        "rex-crew: `statusline {}` isn't in the native build yet; REX_CREW_IMPL=python runs it\n",
-        option
-    ));
-    out::exit(1)
-}
-
 pub fn run(inv: &Invocation) {
     let args = args::parse_or_exit(&spec(), &inv.rest);
-    if args.text("claude_refresh").is_some() {
-        not_yet("--claude-refresh");
+    if let Some(cache) = args.text("claude_refresh") {
+        let key = args.text("key").map(|k| k.to_string_lossy().into_owned());
+        let command = args.text("base_command").unwrap_or_default();
+        return super::ended(claude_base_refresh(cache, key.as_deref(), command));
     }
-    if args.text("set_base").is_some() {
-        not_yet("--set-base");
+    if let Some(mode) = args.text("set_base") {
+        let mode = mode.to_string_lossy();
+        return super::ended(set_base_mode(inv, &mode, args.flag("machine")));
     }
     if args.flag("machine") {
         out::eprint("rex-crew: --machine goes with --set-base\n");
         out::exit(1);
     }
     if args.flag("remove") {
-        not_yet("--remove");
-    }
-    if args.flag("claude") {
-        not_yet("--claude");
+        return super::ended(remove(inv));
     }
     // `int(os.environ.get("COLUMNS") or 0) or None`, when --width isn't given.
     let width = args
         .int("width")
         .or_else(|| py_int(&var("COLUMNS").unwrap_or_default()).filter(|w| *w != 0));
+    if args.flag("claude") {
+        return claude(inv, &args, width);
+    }
     match crew_statusline(inv, args.text("name"), width, args.flag("color")) {
         Ok(Some(line)) if !line.is_empty() => out::print(&format!("{}\n", line)),
         Ok(_) => {}
@@ -106,6 +102,171 @@ pub fn run(inv: &Invocation) {
             out::exit(1);
         }
     }
+}
+
+/// --claude: Claude Code's statusLine command. Claude Code shows nothing
+/// when this fails, so it never fails: each part that can't be made is
+/// left out (the crew line, Claude's own line, the user's own lines).
+fn claude(inv: &Invocation, args: &args::Args, width: Option<i64>) {
+    // Claude's JSON on stdin; input that isn't UTF-8 is none.
+    let mut raw = Vec::new();
+    let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut raw);
+    let data = String::from_utf8(raw).unwrap_or_default();
+    let info = claude_info(&data);
+    let mut lines: Vec<String> = Vec::new();
+    let name = args.text("name").map(|n| n.to_string_lossy().into_owned());
+    let mut ident = super::project_arg(inv)
+        .ok()
+        .and_then(|p| statusline_identity(p, name.as_deref()).ok().flatten());
+    if let Some((project, name)) = ident.as_mut() {
+        lines.push(crew_line(project, name, width, true));
+    }
+    let root = ident.as_ref().map(|(p, _)| p.root.as_str());
+    let variants = info_variants(&info, root);
+    if !variants.is_empty() {
+        lines.push(fit_parts(&variants, width, true));
+    }
+    let base = args.text("base").map(|b| b.to_string_lossy().into_owned());
+    let mode = match base.as_deref() {
+        Some(b) if !b.is_empty() => Some(b),
+        _ => base_mode(ident.as_ref().map(|(p, _)| p)),
+    };
+    if matches!(mode, Some("show") | Some("run")) {
+        if let Ok(own) = claude_base_lines(&data) {
+            if mode == Some("show") {
+                lines.extend(own);
+            }
+        }
+    }
+    let lines: Vec<String> = lines.into_iter().filter(|l| !l.is_empty()).collect();
+    if !lines.is_empty() {
+        out::print(&format!("{}\n", lines.join("\n")));
+    }
+}
+
+/// set_base_mode(args): save what --claude does with the user's own
+/// statusLine command, for this crew, or this machine with --machine.
+fn set_base_mode(inv: &Invocation, mode: &str, machine: bool) -> Result<()> {
+    let value = match mode {
+        "default" => None,
+        "show" | "run" => Some(Value::from(mode)),
+        _ => Some(Value::Bool(false)),
+    };
+    let set = |cfg: &mut Map<String, Value>| {
+        if !matches!(cfg.get("statusline"), Some(Value::Object(_))) {
+            cfg.insert("statusline".into(), Value::Object(Map::new()));
+        }
+        let Some(Value::Object(line)) = cfg.get_mut("statusline") else {
+            return;
+        };
+        match &value {
+            None => {
+                line.shift_remove("base");
+            }
+            Some(v) => {
+                line.insert("base".into(), v.clone());
+            }
+        }
+        if line.is_empty() {
+            cfg.shift_remove("statusline");
+        }
+    };
+    let place = if machine {
+        let path = user_config_path();
+        let cfg = match std::fs::read(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Value::Object(Map::new())),
+            Err(_) => None, // unreadable: never overwritten
+            Ok(bytes) => String::from_utf8(bytes)
+                .ok()
+                .and_then(|text| crate::jsonfmt::loads(&text).ok()),
+        };
+        let Some(Value::Object(mut cfg)) = cfg else {
+            return Err(crate::crew_err!(
+                "{} isn't a JSON object; fix or remove {}",
+                path,
+                path
+            ));
+        };
+        set(&mut cfg);
+        let home = crate::paths::config_home();
+        crate::fsx::makedirs(std::path::Path::new(&home)).map_err(|err| crate::fsx::FsError {
+            path: home.clone(),
+            err,
+        })?;
+        crate::fsx::write_json(&user_config_path(), &Value::Object(cfg))?;
+        format!("this machine ({})", user_config_path())
+    } else {
+        let mut project = super::resolve(inv)?;
+        {
+            let mut locked = project.lock()?;
+            if let Value::Object(cfg) = &mut locked.config {
+                set(cfg);
+            }
+            locked.save_config()?;
+        }
+        format!("crew {}", project.name)
+    };
+    match value {
+        None => out::print(&format!(
+            "{}: base status line setting cleared ({})\n",
+            place,
+            if machine {
+                "off unless a crew sets it"
+            } else {
+                "falls back to this machine's"
+            }
+        )),
+        Some(v) => out::print(&format!(
+            "{}: your own Claude Code statusLine command {}\n",
+            place,
+            match v.as_str() {
+                Some("show") => "runs and is shown under the crew line",
+                Some("run") => "runs in the background; its output isn't shown",
+                _ => "doesn't run",
+            }
+        )),
+    }
+    out::print("  Claude Code panes pick it up on their next status line refresh.\n");
+    Ok(())
+}
+
+/// --remove: take the crew status line out of the project's
+/// .claude/settings.local.json (remove_project_statusline).
+fn remove(inv: &Invocation) -> Result<()> {
+    let project = super::resolve(inv)?;
+    let path = crate::paths::join_all(&[&project.root, ".claude", "settings.local.json"]);
+    let removed = match crate::fsx::read_json(&path) {
+        Ok(Some(Value::Object(mut settings))) => {
+            let ours = match settings.get("statusLine") {
+                Some(Value::Object(line)) => {
+                    let command = line
+                        .get("command")
+                        .map(|c| crate::cmd::log::py_str(Some(c)));
+                    command.unwrap_or_default().contains(CLAUDE_STATUSLINE_MARK)
+                }
+                _ => false,
+            };
+            if ours {
+                settings.shift_remove("statusLine");
+                if settings.is_empty() {
+                    std::fs::remove_file(&path).map_err(|err| crate::fsx::FsError {
+                        path: path.clone(),
+                        err,
+                    })?;
+                } else {
+                    crate::fsx::write_json(&path, &Value::Object(settings))?;
+                }
+            }
+            ours
+        }
+        _ => false,
+    };
+    out::print(&if removed {
+        format!("removed the crew status line from {}\n", path)
+    } else {
+        "no crew status line to remove\n".to_string()
+    });
+    Ok(())
 }
 
 /// crew_statusline(args, width, color): the line, or None when this pane
@@ -122,19 +283,19 @@ fn crew_statusline(
     let Some((mut project, name)) = statusline_identity(project, name.as_deref())? else {
         return Ok(None);
     };
-    let snap = read_snapshot(&project);
-    if snap.is_none() {
-        // e.g. Rex restarted and nothing started it; never waited on.
-        let _ = ensure_relay(&mut project, None, false);
-    }
-    Ok(Some(fit_parts(
-        &variants(&project, &name, snap.as_ref()),
-        width,
-        color,
-    )))
+    Ok(Some(crew_line(&mut project, &name, width, color)))
 }
 
-type Part = (String, Option<&'static str>);
+/// crew_statusline() for a pane whose crew and name are known: the line
+/// from the snapshot, starting the relay when there is none (e.g. Rex
+/// restarted and nothing started it; never waited on).
+fn crew_line(project: &mut Project, name: &str, width: Option<i64>, color: bool) -> String {
+    let snap = read_snapshot(project);
+    if snap.is_none() {
+        let _ = ensure_relay(project, None, false);
+    }
+    fit_parts(&variants(project, name, snap.as_ref()), width, color)
+}
 
 fn part(text: impl Into<String>, color: Option<&'static str>) -> Part {
     (text.into(), color)

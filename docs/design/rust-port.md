@@ -699,6 +699,9 @@ Effort is in crew-days (one dev member, with reviewer time counted in).
 
 Known Python crashes waiting for a phase. Each is fixed in Python (a one-line error and a test)
 by the chunk that pins that command before it is ported:
+(Since 2026-12-15 the Python is frozen: a crash or edge case found from then on is left in
+the Python and listed in `tests/cli/known_differences.py`, with the native side pinned; only
+harm to live crews today, or what the switch itself needs, is still fixed in Python.)
 
 - **Phase 3, `send` / `report`** (fixed with the tests that pin them, `tests/cli/test_send.py`):
   a message with bytes that aren't UTF-8 (`send dev $'hi\xff'`, `report --from dev $'done\xff'`,
@@ -718,13 +721,20 @@ by the chunk that pins that command before it is ported:
   Enter never pressed); an "input_marker" that isn't text (no way to tell whether the user
   is typing); an agent's "updated_at" that matches the pattern but is no time (the 13th
   month); a pane id in the state that isn't text (no pane).
+- **Phase 1, `statusline --claude`**: three Python crashes, left in the frozen Python and listed
+  as known differences (`tests/cli/known_differences.py`; the native side is pinned by
+  `tests/cli/test_statusline.py`): the user's own status line command printing bytes that
+  aren't UTF-8 kills the background refresh, so its cache is never written and every status
+  line starts another (native: U+FFFD, `\r\n` and a lone `\r` as `\n`); stdin that isn't
+  UTF-8 is read as surrogates that the `.in` write refuses, so no refresh starts (native: no
+  input, and the refresh starts); a `transcript_path` that isn't a str is a file descriptor
+  or a TypeError that drops the user's lines (native: none).
 - **Other programs' output that isn't UTF-8** gives a traceback (UnicodeDecodeError from
   `subprocess.run(text=True)`, which also decodes with the locale's encoding). rex's own output
   is fixed (4.3). Left for the chunk that pins each command, to fix the same way (UTF-8,
   U+FFFD):
-  - phase 1, `statusline --claude`: the user's own status line command; and the project status
-    line's setup, which reads `git rev-parse --git-path` (`exclude_from_git`; a path may hold
-    any bytes);
+  - the project status line's setup, which reads `git rev-parse --git-path`
+    (`exclude_from_git`; a path may hold any bytes);
   - phases 3 and 5, every command that reads a pane's process: `ps -o command=`;
   - phase 6, `update` / `install-rex`: `git`, `brew`, `claude plugin list --json` and the
     plugin commands, and the relay's `version` check of a new build.
