@@ -20,7 +20,7 @@ The world (REX_CREW_TEST_REX_WORLD) is plain JSON, shaped like what Rex holds:
                           "on_run": "start" (default) or "ignore",
                           "reports": false: a started program reports no state,
                           "fails": [what fails for this pane: block call methods,
-                                    "paste", "send", "send-key"]}}
+                                    "paste", "send", "send-key", "close"]}}
     ps        {pid: command line}       answered by the fake `ps`
     answers   {"whoami" | "hosts" | "client ls" | "actions" | "config check" |
                "config reload" | "do ACTION": a JSON value, or {"code", "out", "err"},
@@ -360,7 +360,8 @@ if args[:1] in (["send"], ["send-key"]):
 if args[:2] == ["block", "close"]:
     opts, pos = options(args[2:])
     b = pos[0] if pos else opts.get("-b")
-    block_or_fail(b, opts)
+    if "close" in (block_or_fail(b, opts).get("fails") or []):
+        done(code=1, err="error: fake rex: close fails here\nand a second line")
     dirty = True
     del blocks[b]
     world.setdefault("closed", []).append(b)

@@ -1340,6 +1340,26 @@ def remove_and_close(t):
 
 
 @scenario
+def down_and_what_stays(t):
+    root = t.init_crew(crew=("dev:claude", "rev:codex", "qa:codex", "sh:shell"))
+    b = t.crew_tab()
+    rex = t.fake_rex()
+    rex.blocks[b["dev"]]["resume"] = [{"chosen": True, "command": ["claude", "--resume", "S1"]}]
+    rex.blocks[b["rev"]]["fails"] = ["close"]
+    del rex.blocks[b["qa"]]
+    rex.save()
+    t.run_cli("down", "ghost", "leader", "sh", "sh", cwd=root)
+    t.run_cli("down", cwd=root)          # dev closes, rev won't, qa is gone already
+    rex = t.fake_rex()
+    rex.blocks[b["rev"]]["fails"] = []
+    rex.save()
+    t.run_cli("down", cwd=root)
+    t.run_cli("down", cwd=root)          # nothing left to close
+    t.run_cli("status", cwd=root)
+    t.run_cli("down", "--nope", cwd=root)
+
+
+@scenario
 def values_that_arent_utf8(t):
     root = t.init_crew()
     other = t.project_dir("other")

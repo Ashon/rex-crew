@@ -796,6 +796,10 @@ harm to live crews today, or what the switch itself needs, is still fixed in Pyt
   follows Python's `join(timeout)` loop: each host thread in turn, for what is left of the
   budget then, in real time. Under the test clock `mono()` doesn't move, so a wait measured on
   it alone ran on until the slowest host gave up.
+- **Phase 5, `down`** (`tests/cli/test_down.py` pins it: which panes close and in what order,
+  names that are nobody's, a pane that is gone, one that won't close, what the state keeps).
+  No crash was found in it; the fake rex learned to fail a `block close` (`"fails":
+  ["close"]`).
 - **Other programs' output that isn't UTF-8** gives a traceback (UnicodeDecodeError from
   `subprocess.run(text=True)`, which also decodes with the locale's encoding). rex's own output
   is fixed (4.3). Left for the chunk that pins each command, to fix the same way (UTF-8,

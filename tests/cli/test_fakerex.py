@@ -79,6 +79,23 @@ class FakeRexTest(CliCase):
         code, _, err = self.rex("api", "call", "-s", sid, "session.close_window", payload)
         self.assertEqual((code, err), (1, "error: window not found: %s\n" % wid))
 
+    def test_a_pane_that_wont_close(self):
+        rex = self.fake_rex()
+        sid = rex.session()
+        b = rex.block(rex.window(sid, "demo"), "dev")
+        rex.blocks[b]["fails"] = ["close"]
+        rex.save()
+        self.assertEqual(self.rex("block", "close", "-s", b, b),
+                         (1, "", "error: fake rex: close fails here\nand a second line\n"))
+        rex.load()
+        self.assertIn(b, rex.blocks)
+        self.assertIsNone(rex.get("closed"))
+        rex.blocks[b]["fails"] = []
+        rex.save()
+        self.assertEqual(self.rex("block", "close", "-s", b, b)[0], 0)
+        rex.load()
+        self.assertEqual((list(rex.blocks), rex.get("closed")), ([], [b]))
+
     def test_fake_pids_are_never_real(self):
         self.init_crew()
         b = self.crew_tab()
