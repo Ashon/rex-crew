@@ -24,6 +24,8 @@ FIXTURES = os.path.join(HERE, "fixtures")
 if HERE not in sys.path:
     sys.path.insert(0, HERE)  # cli.harness, also when this is run without tests/run.py
 
+import guard  # noqa: E402,F401  (no build is started on the user's own home)
+
 os.environ.setdefault("REX_CREW_HOSTS", "")
 rc = SourceFileLoader("rexcrew_fixtures", os.path.join(ROOT, "bin", "rex-crew")).load_module()
 

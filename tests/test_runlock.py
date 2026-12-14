@@ -7,6 +7,8 @@ import tempfile
 import time
 import unittest
 
+import guard  # noqa: F401  (no build is started on the user's own home)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 HOLD = """

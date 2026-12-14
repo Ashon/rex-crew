@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 
+import guard  # noqa: F401  (no build is started on the user's own home)
 import parity
 from cli import harness
 
@@ -104,7 +105,9 @@ class ParityRunnerTest(unittest.TestCase):
                  "l = m.SourceFileLoader('rc', sys.argv[1])\n"
                  "rc = u.module_from_spec(u.spec_from_loader('rc', l)); l.exec_module(rc)\n"
                  "print(rc.rex_lua_dir())\n")
+        # The build's code in a process of its own: a home of its own too.
         env = {k: v for k, v in os.environ.items() if not k.startswith("REX_")}
+        env.update(HOME=self.tmp, REX_BIN=os.path.join(self.tmp, "no-rex"))
         found = subprocess.run([sys.executable, "-c", probe, stage], capture_output=True,
                                text=True, env=env, check=True).stdout.strip()
         self.assertEqual(os.path.realpath(found), os.path.dirname(lua))

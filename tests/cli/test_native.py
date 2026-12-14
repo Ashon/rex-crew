@@ -21,6 +21,7 @@ BARE = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent-home",
         "REX_CREW_HOME": "/nonexistent-state", "REX_CREW_CONFIG_HOME": "/nonexistent-config",
         "XDG_CONFIG_HOME": "/nonexistent-xdg-config", "XDG_STATE_HOME": "/nonexistent-xdg-state",
         "REX_BIN": "/nonexistent-rex", "REX_CREW_HOSTS": ""}
+PYTHON = dict(BARE, REX_CREW_IMPL="python")  # the same, for the Python build
 
 
 def read(path):
@@ -65,9 +66,7 @@ class NativeBinaryTest(unittest.TestCase):
             with self.subTest(args=args):
                 python = subprocess.run([sys.executable, DEFAULT_BIN] + args.split(),
                                         capture_output=True, text=True,
-                                        env={"PATH": "/usr/bin:/bin", "REX_CREW_IMPL": "python",
-                                             "REX_CREW_HOME": "/nonexistent-state",
-                                             "REX_CREW_CONFIG_HOME": "/nonexistent-config"})
+                                        env=PYTHON, cwd="/")
                 got = self.run_native(*args.split())
                 self.assertEqual(got.returncode, python.returncode)
                 if got.returncode == 2:
@@ -80,10 +79,7 @@ class NativeBinaryTest(unittest.TestCase):
         for args in ([b"version", b"\xff"], [b"recrew", b"--plan", b"p\xff"], [b"n\xffpe"]):
             with self.subTest(args=args):
                 python = subprocess.run([sys.executable.encode(), DEFAULT_BIN.encode()] + args,
-                                        capture_output=True, env={"PATH": "/usr/bin:/bin",
-                                                                  "REX_CREW_IMPL": "python",
-                                                                  "REX_CREW_HOME": "/nonexistent-state",
-                                                                  "REX_CREW_CONFIG_HOME": "/nonexistent-config"})
+                                        capture_output=True, env=PYTHON, cwd="/")
                 got = subprocess.run([NATIVE.encode()] + args, capture_output=True,
                                      env=BARE, cwd="/")
                 if args[0] == b"recrew":  # refused before any of its arguments are read
@@ -96,7 +92,8 @@ class NativeBinaryTest(unittest.TestCase):
     def test_a_reader_that_goes_away(self):
         # SIGPIPE's default: an exit by signal, nothing printed (no panic).
         p = subprocess.run(["/bin/sh", "-c", '(sleep 0.3; "$0" version; echo "exit $?" >&2) | true',
-                            NATIVE], capture_output=True, text=True, timeout=30)
+                            NATIVE], capture_output=True, text=True, timeout=30, env=BARE,
+                           cwd="/")
         self.assertEqual(p.stderr, "exit 141\n")
 
     def test_an_unported_command_is_refused_whole(self):
@@ -113,7 +110,7 @@ class NativeBinaryTest(unittest.TestCase):
         def choices(err):
             return re.findall(r"[a-z-]+", err.split("choose from", 1)[1])
         python = subprocess.run([sys.executable, DEFAULT_BIN, "nope"], capture_output=True,
-                                text=True, env={"PATH": "/usr/bin:/bin", "REX_CREW_IMPL": "python"})
+                                text=True, env=PYTHON, cwd="/")
         got = self.run_native("nope")
         self.assertEqual((got.returncode, python.returncode), (2, 2))
         self.assertEqual(choices(got.stderr), choices(python.stderr))

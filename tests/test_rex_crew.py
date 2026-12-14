@@ -35,6 +35,8 @@ import time
 import types
 import unittest
 
+import guard  # noqa: F401  (before anything below changes os.environ)
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Home crews live in REX_CREW_CONFIG_HOME: never the user's ~/.config/rex-crew.
@@ -42,6 +44,19 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 import atexit
 _CONFIG_HOME = tempfile.mkdtemp(prefix="rex-crew-config-home-")
 os.environ["REX_CREW_CONFIG_HOME"] = _CONFIG_HOME
+# These tests run rex-crew's code in this process, and some start a build
+# from it (a smoke test, a relay). So the process itself gets what the
+# black-box tests give each build: a home folder of its own, none of a
+# pane's variables, and a Rex server that isn't there. tests/guard.py,
+# imported above, refuses a build started with less.
+_HOME = tempfile.mkdtemp(prefix="rex-crew-test-home-")
+os.environ.update(HOME=_HOME, XDG_CONFIG_HOME=os.path.join(_HOME, ".config"),
+                  XDG_STATE_HOME=os.path.join(_HOME, ".local", "state"),
+                  REX_SERVER="unix://%s/no-server.sock" % _HOME)
+for _name in ("REX_BLOCK", "REX_SESSION", "REX_CREW_PROJECT", "REX_CREW_NAME",
+              "REX_CREW_SERVER_INSTANCE"):
+    os.environ.pop(_name, None)
+atexit.register(shutil.rmtree, _HOME, True)
 # No other hosts unless a test names them: never the user's `rex hosts`.
 os.environ["REX_CREW_HOSTS"] = ""
 atexit.register(shutil.rmtree, _CONFIG_HOME, True)
@@ -3550,6 +3565,10 @@ class RexServerTest(unittest.TestCase):
         cls.rex = rex_cli_path()
         cls.tmp = tempfile.mkdtemp(prefix="rcs-")
         cls.home = os.path.join(cls.tmp, "home")
+        # The server, its actions' rex-crew and the relays started here get a
+        # home folder of their own too (tests/guard.py asks for it).
+        cls.user_home = os.path.join(cls.tmp, "user-home")
+        os.makedirs(cls.user_home)
         cls.sock = os.path.join(cls.tmp, "r.sock")
         cls.addr = "unix://" + cls.sock
         init = os.path.join(cls.tmp, "init.lua")
@@ -3561,7 +3580,8 @@ class RexServerTest(unittest.TestCase):
         # REX_SERVER names a server that isn't there: what rex-crew runs from
         # an action must reach this server all the same (rex_crew.lua pins it).
         env.update(REX_CREW_HOME=cls.home, REX_SERVER="unix://%s/decoy.sock" % cls.tmp,
-                   REX_CREW_CONFIG_HOME=os.path.join(cls.home, "config"), REX_CREW_HOSTS="")
+                   REX_CREW_CONFIG_HOME=os.path.join(cls.home, "config"), REX_CREW_HOSTS="",
+                   HOME=cls.user_home)
         cls.log = open(os.path.join(cls.tmp, "server.log"), "w")
         cls.proc = subprocess.Popen(
             [cls.rex, "server", "run", "--listen", cls.addr, "--config", init,
@@ -3634,7 +3654,7 @@ class RexServerTest(unittest.TestCase):
         # An instance id from before a Rex restart, inherited from an action.
         env.update(REX_SERVER=self.addr, REX_CREW_SERVER_INSTANCE="instance-before-restart",
                    REX_CREW_HOME=self.home, REX_CREW_CONFIG_HOME=os.path.join(self.home, "config"),
-                   REX_CREW_HOSTS="", REX_BIN=self.rex)
+                   REX_CREW_HOSTS="", REX_BIN=self.rex, HOME=self.user_home)
         return env
 
     def test_a_relay_outlives_its_actions_instance_pin(self):
@@ -4035,8 +4055,16 @@ class LauncherTest(unittest.TestCase):
         os.makedirs(bindir)
         os.symlink(sys.executable, os.path.join(bindir, "python3"))  # the python3 it starts
         self.cache = os.path.join(self.tmp, "cache")
-        self.env = dict(os.environ, PATH=bindir + os.pathsep + os.environ.get("PATH", ""),
-                        XDG_CACHE_HOME=self.cache)
+        home = os.path.join(self.tmp, "home")
+        os.makedirs(home)
+        # Not the environment the tests were started from: no real home, no
+        # REX_* of a pane (tests/guard.py refuses those).
+        self.env = {"PATH": bindir + os.pathsep + "/usr/bin:/bin", "HOME": home,
+                    "LANG": "en_US.UTF-8", "TMPDIR": tempfile.gettempdir(),
+                    "XDG_CACHE_HOME": self.cache,
+                    "REX_CREW_HOME": os.path.join(self.tmp, "state"),
+                    "REX_CREW_CONFIG_HOME": os.path.join(self.tmp, "config"),
+                    "REX_CREW_HOSTS": "", "REX_BIN": os.path.join(self.tmp, "no-rex")}
 
     def run_cli(self, script, *argv, stdin="", cwd=None, env=None):
         return subprocess.run([script] + list(argv), input=stdin, capture_output=True,

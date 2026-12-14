@@ -144,7 +144,9 @@ The crew that builds rex-crew runs on rex-crew, so a slip here breaks the tools 
   `~/.config/rex-crew` / `~/.local/state/rex-crew`. Reading them is fine.
 - **Keep the real Rex, the real crews, `~/.claude` and every other machine out of every test:**
   temporary homes, the fake rex (`tests/cli/fakerex.py`), and `REX_*` unset. The harness does
-  this; anything you run by hand must do it too.
+  this, and `tests/guard.py` fails any test that starts a build with no `HOME`, the real one,
+  or a `REX_*` value of the shell the tests run in (without `HOME` the native build looks the
+  real home up). Anything you run by hand must do it too: the guard isn't there.
 - **End-to-end tests (`tests/e2e/`) use a throwaway Rex server.** Run them with
   `env -u REX_SERVER -u REX_BLOCK -u REX_SESSION -u REX_CREW_PROJECT -u REX_CREW_NAME` and
   every other `REX_CREW_*` your shell has (`REX_CREW_HOME`, `REX_CREW_IMPL`, `REX_CREW_PYTHON`...:

@@ -54,6 +54,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+import guard  # noqa: E402,F401  (no build is started on the user's own home)
 from cli import harness, native  # noqa: E402
 from cli.harness import CliCase  # noqa: E402
 from runlock import machine_lock  # noqa: E402
