@@ -1,0 +1,370 @@
+{
+ "about": "mail, in order (each case changes what the next sees): the unread list, the history with its marks, next and read (by number, #number or id) marking one read, the hints that name the build, and --json. Lines cut short or without a whole-number seq are left out; messages are in seq order whatever the file's.",
+ "crew": {
+  "name": "demo",
+  "crew": [
+   "dev:claude",
+   "rev:codex"
+  ]
+ },
+ "tab": null,
+ "files": {
+  "{state}/projects/demo.mail.jsonl": "{\"seq\": 2, \"id\": \"bbbb2222\", \"at\": \"2026-01-02T03:02:00Z\", \"from\": \"rev\", \"text\": \"second\\nwith two   lines ✓ 한글\"}\n{\"seq\": 1, \"id\": \"aaaa1111\", \"at\": \"2026-01-02T03:01:00Z\", \"from\": \"dev\", \"text\": \"first: done\", \"sent_at\": \"2026-01-02T02:59:00Z\", \"src\": \"outbox:1\"}\n{\"seq\": 3, \"id\": \"cccc3333\", \"at\": \"2026-01-02T03:03:00Z\", \"from\": \"dev\", \"text\": \"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww\"}\n{\"seq\": 4, \"id\": \"dddd4444\", \"from\": \"de\n\n{\"seq\": 5, \"id\": \"eeee5555\", \"at\": \"2026-01-02T03:05:00Z\", \"from\": \"ops\", \"text\": \"\"}\n{\"seq\": \"6\", \"id\": \"ffff6666\", \"at\": \"2026-01-02T03:06:00Z\", \"from\": \"dev\", \"text\": \"a seq that isn't a number\"}\n{\"seq\": 7, \"at\": null, \"from\": 3, \"text\": 5}\n{\"seq\": 8, \"id\": \"8\", \"at\": \"2026-01-02T03:08:00Z\", \"from\": \"dev\", \"text\": [\"a\", 1, null]}\n{\"seq\": 9, \"id\": \"1\", \"at\": \"2026-01-02T03:09:00Z\", \"from\": \"dev\", \"text\": \"my id is another's number\"}\n"
+ },
+ "cases": [
+  {
+   "name": "unread",
+   "args": [
+    "mail"
+   ],
+   "code": 0,
+   "out": "7 unread (oldest first; `{cli} -p {config}/crews/demo mail next` reads one):\n  #1    2026-01-02T03:01:00Z dev: first: done\n  #2    2026-01-02T03:02:00Z rev: second with two lines ✓ 한글\n  #3    2026-01-02T03:03:00Z dev: zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz…\n  #5    2026-01-02T03:05:00Z ops: \n  #7    None 3: 5\n  #8    2026-01-02T03:08:00Z dev: ['a', 1, None]\n  #9    2026-01-02T03:09:00Z dev: my id is another's number\n",
+   "err": ""
+  },
+  {
+   "name": "list is the same",
+   "args": [
+    "mail",
+    "list"
+   ],
+   "code": 0,
+   "out": "7 unread (oldest first; `{cli} -p {config}/crews/demo mail next` reads one):\n  #1    2026-01-02T03:01:00Z dev: first: done\n  #2    2026-01-02T03:02:00Z rev: second with two lines ✓ 한글\n  #3    2026-01-02T03:03:00Z dev: zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz…\n  #5    2026-01-02T03:05:00Z ops: \n  #7    None 3: 5\n  #8    2026-01-02T03:08:00Z dev: ['a', 1, None]\n  #9    2026-01-02T03:09:00Z dev: my id is another's number\n",
+   "err": ""
+  },
+  {
+   "name": "unread, json",
+   "args": [
+    "mail",
+    "--json"
+   ],
+   "code": 0,
+   "out": "{\n  \"unread\": 7,\n  \"messages\": [\n    {\n      \"seq\": 1,\n      \"id\": \"aaaa1111\",\n      \"at\": \"2026-01-02T03:01:00Z\",\n      \"from\": \"dev\",\n      \"preview\": \"first: done\"\n    },\n    {\n      \"seq\": 2,\n      \"id\": \"bbbb2222\",\n      \"at\": \"2026-01-02T03:02:00Z\",\n      \"from\": \"rev\",\n      \"preview\": \"second with two lines ✓ 한글\"\n    },\n    {\n      \"seq\": 3,\n      \"id\": \"cccc3333\",\n      \"at\": \"2026-01-02T03:03:00Z\",\n      \"from\": \"dev\",\n      \"preview\": \"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz…\"\n    },\n    {\n      \"seq\": 5,\n      \"id\": \"eeee5555\",\n      \"at\": \"2026-01-02T03:05:00Z\",\n      \"from\": \"ops\",\n      \"preview\": \"\"\n    },\n    {\n      \"seq\": 7,\n      \"id\": null,\n      \"at\": null,\n      \"from\": 3,\n      \"preview\": \"5\"\n    },\n    {\n      \"seq\": 8,\n      \"id\": \"8\",\n      \"at\": \"2026-01-02T03:08:00Z\",\n      \"from\": \"dev\",\n      \"preview\": \"['a', 1, None]\"\n    },\n    {\n      \"seq\": 9,\n      \"id\": \"1\",\n      \"at\": \"2026-01-02T03:09:00Z\",\n      \"from\": \"dev\",\n      \"preview\": \"my id is another's number\"\n    }\n  ]\n}\n",
+   "err": ""
+  },
+  {
+   "name": "the history",
+   "args": [
+    "mail",
+    "all"
+   ],
+   "code": 0,
+   "out": "* #1    2026-01-02T03:01:00Z dev: first: done\n* #2    2026-01-02T03:02:00Z rev: second with two lines ✓ 한글\n* #3    2026-01-02T03:03:00Z dev: zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz…\n* #5    2026-01-02T03:05:00Z ops: \n* #7    None 3: 5\n* #8    2026-01-02T03:08:00Z dev: ['a', 1, None]\n* #9    2026-01-02T03:09:00Z dev: my id is another's number\n",
+   "err": ""
+  },
+  {
+   "name": "the history, json",
+   "args": [
+    "mail",
+    "all",
+    "--json"
+   ],
+   "code": 0,
+   "out": "[\n  {\n    \"seq\": 1,\n    \"id\": \"aaaa1111\",\n    \"at\": \"2026-01-02T03:01:00Z\",\n    \"from\": \"dev\",\n    \"text\": \"first: done\",\n    \"sent_at\": \"2026-01-02T02:59:00Z\",\n    \"src\": \"outbox:1\",\n    \"read\": false\n  },\n  {\n    \"seq\": 2,\n    \"id\": \"bbbb2222\",\n    \"at\": \"2026-01-02T03:02:00Z\",\n    \"from\": \"rev\",\n    \"text\": \"second\\nwith two   lines ✓ 한글\",\n    \"read\": false\n  },\n  {\n    \"seq\": 3,\n    \"id\": \"cccc3333\",\n    \"at\": \"2026-01-02T03:03:00Z\",\n    \"from\": \"dev\",\n    \"text\": \"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww\",\n    \"read\": false\n  },\n  {\n    \"seq\": 5,\n    \"id\": \"eeee5555\",\n    \"at\": \"2026-01-02T03:05:00Z\",\n    \"from\": \"ops\",\n    \"text\": \"\",\n    \"read\": false\n  },\n  {\n    \"seq\": 7,\n    \"at\": null,\n    \"from\": 3,\n    \"text\": 5,\n    \"read\": false\n  },\n  {\n    \"seq\": 8,\n    \"id\": \"8\",\n    \"at\": \"2026-01-02T03:08:00Z\",\n    \"from\": \"dev\",\n    \"text\": [\n      \"a\",\n      1,\n      null\n    ],\n    \"read\": false\n  },\n  {\n    \"seq\": 9,\n    \"id\": \"1\",\n    \"at\": \"2026-01-02T03:09:00Z\",\n    \"from\": \"dev\",\n    \"text\": \"my id is another's number\",\n    \"read\": false\n  }\n]\n",
+   "err": ""
+  },
+  {
+   "name": "the last 2 of the history",
+   "args": [
+    "mail",
+    "all",
+    "-n",
+    "2"
+   ],
+   "code": 0,
+   "out": "* #8    2026-01-02T03:08:00Z dev: ['a', 1, None]\n* #9    2026-01-02T03:09:00Z dev: my id is another's number\n",
+   "err": ""
+  },
+  {
+   "name": "-n 0: all of it",
+   "args": [
+    "mail",
+    "all",
+    "--lines",
+    "0"
+   ],
+   "code": 0,
+   "out": "* #1    2026-01-02T03:01:00Z dev: first: done\n* #2    2026-01-02T03:02:00Z rev: second with two lines ✓ 한글\n* #3    2026-01-02T03:03:00Z dev: zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz…\n* #5    2026-01-02T03:05:00Z ops: \n* #7    None 3: 5\n* #8    2026-01-02T03:08:00Z dev: ['a', 1, None]\n* #9    2026-01-02T03:09:00Z dev: my id is another's number\n",
+   "err": ""
+  },
+  {
+   "name": "-n -1: all but the first",
+   "args": [
+    "mail",
+    "all",
+    "-n",
+    "-1"
+   ],
+   "code": 0,
+   "out": "* #2    2026-01-02T03:02:00Z rev: second with two lines ✓ 한글\n* #3    2026-01-02T03:03:00Z dev: zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz…\n* #5    2026-01-02T03:05:00Z ops: \n* #7    None 3: 5\n* #8    2026-01-02T03:08:00Z dev: ['a', 1, None]\n* #9    2026-01-02T03:09:00Z dev: my id is another's number\n",
+   "err": ""
+  },
+  {
+   "name": "-n doesn't cut the unread list",
+   "args": [
+    "mail",
+    "-n",
+    "1"
+   ],
+   "code": 0,
+   "out": "7 unread (oldest first; `{cli} -p {config}/crews/demo mail next` reads one):\n  #1    2026-01-02T03:01:00Z dev: first: done\n  #2    2026-01-02T03:02:00Z rev: second with two lines ✓ 한글\n  #3    2026-01-02T03:03:00Z dev: zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz…\n  #5    2026-01-02T03:05:00Z ops: \n  #7    None 3: 5\n  #8    2026-01-02T03:08:00Z dev: ['a', 1, None]\n  #9    2026-01-02T03:09:00Z dev: my id is another's number\n",
+   "err": ""
+  },
+  {
+   "name": "next: the oldest",
+   "args": [
+    "mail",
+    "next"
+   ],
+   "code": 0,
+   "out": "[from dev] #1 2026-01-02T03:01:00Z (sent 2026-01-02T02:59:00Z)\nfirst: done\n\n(6 more unread: handle this one, then run `{cli} -p {config}/crews/demo mail next`)\n",
+   "err": ""
+  },
+  {
+   "name": "next, json",
+   "args": [
+    "mail",
+    "next",
+    "--json"
+   ],
+   "code": 0,
+   "out": "{\n  \"message\": {\n    \"seq\": 2,\n    \"id\": \"bbbb2222\",\n    \"at\": \"2026-01-02T03:02:00Z\",\n    \"from\": \"rev\",\n    \"text\": \"second\\nwith two   lines ✓ 한글\"\n  },\n  \"unread\": 5\n}\n",
+   "err": ""
+  },
+  {
+   "name": "read by number",
+   "args": [
+    "mail",
+    "read",
+    "5"
+   ],
+   "code": 0,
+   "out": "[from ops] #5 2026-01-02T03:05:00Z\n\n\n(4 more unread: handle this one, then run `{cli} -p {config}/crews/demo mail next`)\n",
+   "err": ""
+  },
+  {
+   "name": "read by #number",
+   "args": [
+    "mail",
+    "read",
+    "#3"
+   ],
+   "code": 0,
+   "out": "[from dev] #3 2026-01-02T03:03:00Z\nzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww\n\n(3 more unread: handle this one, then run `{cli} -p {config}/crews/demo mail next`)\n",
+   "err": ""
+  },
+  {
+   "name": "read again by id: still there, nothing changes",
+   "args": [
+    "mail",
+    "read",
+    "bbbb2222"
+   ],
+   "code": 0,
+   "out": "[from rev] #2 2026-01-02T03:02:00Z\nsecond\nwith two   lines ✓ 한글\n\n(3 more unread: handle this one, then run `{cli} -p {config}/crews/demo mail next`)\n",
+   "err": ""
+  },
+  {
+   "name": "a number wins over another message's id",
+   "args": [
+    "mail",
+    "read",
+    "1",
+    "--json"
+   ],
+   "code": 0,
+   "out": "{\n  \"message\": {\n    \"seq\": 1,\n    \"id\": \"aaaa1111\",\n    \"at\": \"2026-01-02T03:01:00Z\",\n    \"from\": \"dev\",\n    \"text\": \"first: done\",\n    \"sent_at\": \"2026-01-02T02:59:00Z\",\n    \"src\": \"outbox:1\"\n  },\n  \"unread\": 3\n}\n",
+   "err": ""
+  },
+  {
+   "name": "an id that is no number",
+   "args": [
+    "mail",
+    "read",
+    "eeee5555",
+    "--json"
+   ],
+   "code": 0,
+   "out": "{\n  \"message\": {\n    \"seq\": 5,\n    \"id\": \"eeee5555\",\n    \"at\": \"2026-01-02T03:05:00Z\",\n    \"from\": \"ops\",\n    \"text\": \"\"\n  },\n  \"unread\": 3\n}\n",
+   "err": ""
+  },
+  {
+   "name": "no such number",
+   "args": [
+    "mail",
+    "read",
+    "99"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: no message 99 in the mailbox (`rex-crew mail all` lists them)\n"
+  },
+  {
+   "name": "the line cut short isn't a message",
+   "args": [
+    "mail",
+    "read",
+    "4"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: no message 4 in the mailbox (`rex-crew mail all` lists them)\n"
+  },
+  {
+   "name": "read needs a number",
+   "args": [
+    "mail",
+    "read"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: which message? `{cli} -p {config}/crews/demo mail read NUMBER` (`{cli} -p {config}/crews/demo mail all` lists them)\n"
+  },
+  {
+   "name": "read needs a number, json too",
+   "args": [
+    "mail",
+    "read",
+    "--json"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: which message? `{cli} -p {config}/crews/demo mail read NUMBER` (`{cli} -p {config}/crews/demo mail all` lists them)\n"
+  },
+  {
+   "name": "the history's marks",
+   "args": [
+    "mail",
+    "all"
+   ],
+   "code": 0,
+   "out": "  #1    2026-01-02T03:01:00Z dev: first: done\n  #2    2026-01-02T03:02:00Z rev: second with two lines ✓ 한글\n  #3    2026-01-02T03:03:00Z dev: zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz…\n  #5    2026-01-02T03:05:00Z ops: \n* #7    None 3: 5\n* #8    2026-01-02T03:08:00Z dev: ['a', 1, None]\n* #9    2026-01-02T03:09:00Z dev: my id is another's number\n",
+   "err": ""
+  },
+  {
+   "name": "what is left",
+   "args": [
+    "mail"
+   ],
+   "code": 0,
+   "out": "3 unread (oldest first; `{cli} -p {config}/crews/demo mail next` reads one):\n  #7    None 3: 5\n  #8    2026-01-02T03:08:00Z dev: ['a', 1, None]\n  #9    2026-01-02T03:09:00Z dev: my id is another's number\n",
+   "err": ""
+  },
+  {
+   "name": "next ignores a number; text and sender of other types",
+   "args": [
+    "mail",
+    "next",
+    "9"
+   ],
+   "code": 0,
+   "out": "[from 3] #7 None\n5\n\n(2 more unread: handle this one, then run `{cli} -p {config}/crews/demo mail next`)\n",
+   "err": ""
+  },
+  {
+   "name": "next: a list as text",
+   "args": [
+    "mail",
+    "next"
+   ],
+   "code": 0,
+   "out": "[from dev] #8 2026-01-02T03:08:00Z\n['a', 1, None]\n\n(1 more unread: handle this one, then run `{cli} -p {config}/crews/demo mail next`)\n",
+   "err": ""
+  },
+  {
+   "name": "next: the last one",
+   "args": [
+    "mail",
+    "next"
+   ],
+   "code": 0,
+   "out": "[from dev] #9 2026-01-02T03:09:00Z\nmy id is another's number\n\n(no more unread mail)\n",
+   "err": ""
+  },
+  {
+   "name": "next: nothing left",
+   "args": [
+    "mail",
+    "next"
+   ],
+   "code": 0,
+   "out": "no unread mail\n",
+   "err": ""
+  },
+  {
+   "name": "nothing left, json",
+   "args": [
+    "mail",
+    "next",
+    "--json"
+   ],
+   "code": 0,
+   "out": "{\n  \"message\": null,\n  \"unread\": 0\n}\n",
+   "err": ""
+  },
+  {
+   "name": "no unread",
+   "args": [
+    "mail"
+   ],
+   "code": 0,
+   "out": "no unread mail (`{cli} -p {config}/crews/demo mail all` shows the history)\n",
+   "err": ""
+  },
+  {
+   "name": "no unread, json",
+   "args": [
+    "mail",
+    "--json"
+   ],
+   "code": 0,
+   "out": "{\n  \"unread\": 0,\n  \"messages\": []\n}\n",
+   "err": ""
+  },
+  {
+   "name": "found on PATH: the bare name",
+   "args": [
+    "mail"
+   ],
+   "env": {
+    "PATH": "{bindir}:{path}"
+   },
+   "code": 0,
+   "out": "no unread mail (`rex-crew -p {config}/crews/demo mail all` shows the history)\n",
+   "err": ""
+  },
+  {
+   "name": "not an action",
+   "args": [
+    "mail",
+    "bogus"
+   ],
+   "code": 2,
+   "out": "",
+   "err": "usage: rex-crew mail [-h] [-n LINES] [--json] [{list,next,read,all}] [id]\nrex-crew mail: error: argument action: invalid choice: 'bogus' (choose from 'list', 'next', 'read', 'all')\n"
+  },
+  {
+   "name": "a word too many",
+   "args": [
+    "mail",
+    "read",
+    "1",
+    "2"
+   ],
+   "code": 2,
+   "out": "",
+   "err": "usage: rex-crew [-h] [-p PROJECT] COMMAND ...\nrex-crew: error: unrecognized arguments: 2\n"
+  },
+  {
+   "name": "not a number of lines",
+   "args": [
+    "mail",
+    "all",
+    "-n",
+    "x"
+   ],
+   "code": 2,
+   "out": "",
+   "err": "usage: rex-crew mail [-h] [-n LINES] [--json] [{list,next,read,all}] [id]\nrex-crew mail: error: argument -n/--lines: invalid int value: 'x'\n"
+  }
+ ]
+}

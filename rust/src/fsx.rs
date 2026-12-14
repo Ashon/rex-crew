@@ -94,7 +94,9 @@ pub fn makedirs(path: &std::path::Path) -> std::io::Result<()> {
 
 /// write_json(path, data): the parent made, the pretty shape plus "\n"
 /// written to PATH.tmp.PID, then renamed over PATH. When that fails, the
-/// temp file is removed and the error names PATH itself.
+/// temp file is removed and the error names PATH itself. A file where its
+/// folder goes is "Not a directory" (makedirs says "File exists", of a path
+/// the line doesn't name).
 pub fn write_json(path: &str, value: &Value) -> Result<(), FsError> {
     let named = |err| FsError {
         path: path.to_string(),
@@ -102,7 +104,13 @@ pub fn write_json(path: &str, value: &Value) -> Result<(), FsError> {
     };
     if let Some(parent) = std::path::Path::new(path).parent() {
         if !parent.as_os_str().is_empty() {
-            makedirs(parent).map_err(named)?;
+            makedirs(parent).map_err(|e| {
+                named(if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    std::io::Error::from_raw_os_error(libc::ENOTDIR)
+                } else {
+                    e
+                })
+            })?;
         }
     }
     let tmp = format!("{}.tmp.{}", path, std::process::id());
@@ -131,10 +139,12 @@ mod tests {
         let e = write_json(&target, &v).unwrap_err();
         assert_eq!(e.path, target);
         assert!(!std::path::Path::new(&format!("{}.tmp.{}", target, std::process::id())).exists());
-        // Its folder is a file: EEXIST from makedirs, naming the target.
+        // Its folder is a file: makedirs says EEXIST, write_json ENOTDIR of the target.
         let target = format!("{}/file/x.json", base);
         let e = write_json(&target, &v).unwrap_err();
-        assert_eq!(e.to_string(), format!("{}: File exists", target));
+        assert_eq!(e.to_string(), format!("{}: Not a directory", target));
+        let e = makedirs(std::path::Path::new(&format!("{}/file", base))).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
         // A folder to make under a file: ENOTDIR, as os.makedirs says.
         let target = format!("{}/file/sub/x.json", base);
         let e = write_json(&target, &v).unwrap_err();

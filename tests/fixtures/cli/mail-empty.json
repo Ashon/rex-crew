@@ -1,0 +1,84 @@
+{
+ "about": "mail with no mailbox yet.",
+ "crew": {
+  "name": "demo",
+  "crew": [
+   "dev:claude"
+  ]
+ },
+ "tab": null,
+ "cases": [
+  {
+   "name": "unread",
+   "args": [
+    "mail"
+   ],
+   "code": 0,
+   "out": "no unread mail (`{cli} -p {config}/crews/demo mail all` shows the history)\n",
+   "err": ""
+  },
+  {
+   "name": "unread, json",
+   "args": [
+    "mail",
+    "--json"
+   ],
+   "code": 0,
+   "out": "{\n  \"unread\": 0,\n  \"messages\": []\n}\n",
+   "err": ""
+  },
+  {
+   "name": "the history",
+   "args": [
+    "mail",
+    "all"
+   ],
+   "code": 0,
+   "out": "the mailbox is empty\n",
+   "err": ""
+  },
+  {
+   "name": "the history, json",
+   "args": [
+    "mail",
+    "all",
+    "--json"
+   ],
+   "code": 0,
+   "out": "[]\n",
+   "err": ""
+  },
+  {
+   "name": "next",
+   "args": [
+    "mail",
+    "next"
+   ],
+   "code": 0,
+   "out": "no unread mail\n",
+   "err": ""
+  },
+  {
+   "name": "next, json",
+   "args": [
+    "mail",
+    "next",
+    "--json"
+   ],
+   "code": 0,
+   "out": "{\n  \"message\": null,\n  \"unread\": 0\n}\n",
+   "err": ""
+  },
+  {
+   "name": "read",
+   "args": [
+    "mail",
+    "read",
+    "1"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: no message 1 in the mailbox (`rex-crew mail all` lists them)\n"
+  }
+ ]
+}

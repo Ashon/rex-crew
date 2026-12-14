@@ -14,7 +14,9 @@ A file:
      "cases": [{"name", "args": [...], "env": {...}, "stdin": "..." | null,
                 "stdin_json": {...}, "code": 0, "out": "...", "err": "..."}]}
 {root}, {state}, {config}, {claude} (CLAUDE_CONFIG_DIR) and {home} stand for
-the test's paths. Before the cases
+the test's paths; {cli} for the build as it names itself to agents (its path,
+quoted for a shell), {bindir} for its folder and {path} for the test's PATH
+(so "PATH": "{bindir}:{path}" is a PATH that finds the build). Before the cases
 run, `status` writes the snapshot the status line reads, under a virtual
 clock that starts at 2026-01-02T03:04:05Z and never moves by itself.
 
@@ -26,6 +28,7 @@ how many cases it rewrote.
 
 import json
 import os
+import shlex
 import unittest
 
 from cli.harness import DEFAULT_BIN, CliCase, target, usage_error_key
@@ -39,8 +42,11 @@ BIN = os.path.realpath(DEFAULT_BIN)
 class GoldenTest(CliCase):
 
     def places(self):
+        build = os.path.realpath(self.build())
         return {"{root}": self.root, "{state}": self.state_home, "{config}": self.config_home,
-                "{claude}": self.env["CLAUDE_CONFIG_DIR"], "{home}": self.home}
+                "{claude}": self.env["CLAUDE_CONFIG_DIR"], "{home}": self.home,
+                "{cli}": shlex.quote(build), "{bindir}": os.path.dirname(build),
+                "{path}": self.env["PATH"]}
 
     def fill(self, value):
         if isinstance(value, str):

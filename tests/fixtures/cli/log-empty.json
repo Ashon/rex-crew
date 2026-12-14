@@ -1,0 +1,42 @@
+{
+ "about": "log with no log file yet.",
+ "crew": {
+  "name": "demo",
+  "crew": [
+   "dev:claude"
+  ]
+ },
+ "tab": null,
+ "cases": [
+  {
+   "name": "nothing",
+   "args": [
+    "log"
+   ],
+   "code": 0,
+   "out": "",
+   "err": ""
+  },
+  {
+   "name": "json",
+   "args": [
+    "log",
+    "--json"
+   ],
+   "code": 0,
+   "out": "[]\n",
+   "err": ""
+  },
+  {
+   "name": "pending, json",
+   "args": [
+    "log",
+    "--pending",
+    "--json"
+   ],
+   "code": 0,
+   "out": "[]\n",
+   "err": ""
+  }
+ ]
+}

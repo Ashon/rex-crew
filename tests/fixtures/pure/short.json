@@ -1,6 +1,6 @@
 {
  "function": "short",
- "about": "Whitespace collapsed, cut to a width with an ellipsis.",
+ "about": "Whitespace collapsed, cut to a width with an ellipsis. A value that isn't text (from a hand-edited log or mailbox line) is shown as Python's str() shows it; a falsy one is nothing.",
  "cases": [
   {
    "name": "collapses whitespace",
@@ -47,6 +47,128 @@
    "args": [
     "abc",
     0
+   ],
+   "want": "…"
+  },
+  {
+   "name": "a number",
+   "args": [
+    5,
+    10
+   ],
+   "want": "5"
+  },
+  {
+   "name": "a long number is cut too",
+   "args": [
+    123456789012,
+    6
+   ],
+   "want": "12345…"
+  },
+  {
+   "name": "a float",
+   "args": [
+    1.5,
+    10
+   ],
+   "want": "1.5"
+  },
+  {
+   "name": "true",
+   "args": [
+    true,
+    10
+   ],
+   "want": "True"
+  },
+  {
+   "name": "false is nothing",
+   "args": [
+    false,
+    10
+   ],
+   "want": ""
+  },
+  {
+   "name": "zero is nothing",
+   "args": [
+    0,
+    10
+   ],
+   "want": ""
+  },
+  {
+   "name": "an empty list is nothing",
+   "args": [
+    [],
+    10
+   ],
+   "want": ""
+  },
+  {
+   "name": "an empty object is nothing",
+   "args": [
+    {},
+    10
+   ],
+   "want": ""
+  },
+  {
+   "name": "a list, as Python shows it",
+   "args": [
+    [
+     "a",
+     1,
+     null,
+     true,
+     1.5,
+     {
+      "k": "v"
+     }
+    ],
+    100
+   ],
+   "want": "['a', 1, None, True, 1.5, {'k': 'v'}]"
+  },
+  {
+   "name": "an object, as Python shows it",
+   "args": [
+    {
+     "k": "v",
+     "n": [
+      1,
+      2
+     ]
+    },
+    100
+   ],
+   "want": "{'k': 'v', 'n': [1, 2]}"
+  },
+  {
+   "name": "a list is cut like text",
+   "args": [
+    [
+     "abc",
+     "def"
+    ],
+    8
+   ],
+   "want": "['abc',…"
+  },
+  {
+   "name": "Unicode spaces and the separators split words",
+   "args": [
+    " a b c\u001fd\te \n",
+    20
+   ],
+   "want": "a b c d e"
+  },
+  {
+   "name": "a negative width",
+   "args": [
+    "abc",
+    -3
    ],
    "want": "…"
   }

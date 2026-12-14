@@ -1,0 +1,189 @@
+{
+ "about": "log, line for line: each status ([mail #N], [STATUS: REASON], nothing for delivered), text on one line cut at 120, -n (0 and negative as Python slices them), --pending, --json. Lines that aren't JSON objects are left out; fields of another type print as Python prints them.",
+ "crew": {
+  "name": "demo",
+  "crew": [
+   "dev:claude",
+   "rev:codex"
+  ]
+ },
+ "tab": null,
+ "files": {
+  "{state}/projects/demo.log.jsonl": "{\"at\": \"2026-01-02T03:00:00Z\", \"from\": \"leader\", \"to\": \"dev\", \"text\": \"[from leader] please look at the tests\", \"status\": \"delivered\", \"id\": \"a1\"}\n{\"at\": \"2026-01-02T03:01:00Z\", \"from\": \"dev\", \"to\": \"leader\", \"text\": \"[from dev] done: 3 files\", \"status\": \"mailed\", \"mail\": 1, \"mailed_at\": \"2026-01-02T03:01:00Z\"}\n{\"at\": \"2026-01-02T03:02:00Z\", \"from\": \"leader\", \"to\": \"rev\", \"text\": \"[from leader] review it\", \"status\": \"pending\", \"reason\": \"rev is working\"}\n{\"at\": \"cut short by a cra\n\n[1, 2]\n\"text\"\n5\nnull\n{\"at\": \"2026-01-02T03:03:00Z\", \"from\": \"dev\", \"to\": \"rev\", \"text\": \"no reason given\", \"status\": \"pending\"}\n{\"text\": \"no other field\"}\n{\"at\": \"2026-01-02T03:04:00Z\", \"from\": \"rev\", \"to\": \"leader\", \"text\": \"  a long one ✓ 한글:\\n\\nword   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   \\tend\", \"status\": \"mailed\", \"mail\": \"7\"}\n{\"at\": null, \"from\": 3, \"to\": [\"a\", \"b\"], \"text\": 5, \"status\": \"delivered\"}\n{\"at\": \"2026-01-02T03:05:00Z\", \"from\": \"dev\", \"to\": \"leader\", \"text\": [\"a\", 1, null, true, 1.5, {\"k\": \"v\"}], \"status\": \"failed\", \"reason\": 7}\n{\"at\": \"2026-01-02T03:06:00Z\", \"from\": \"dev\", \"to\": \"leader\", \"text\": null, \"status\": null, \"reason\": null}\n{\"at\": \"2026-01-02T03:07:00Z\", \"from\": \"dev\", \"to\": \"rev\", \"text\": false, \"status\": \"pending\", \"reason\": \"it's \\\"quoted\\\"\"}\n{\"at\": \"2026-01-02T03:08:00Z\", \"from\": \"leader\", \"to\": \"dev\", \"text\": \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"status\": \"delivered\"}\n{\"at\": \"2026-01-02T03:09:00Z\", \"from\": \"leader\", \"to\": \"dev\", \"text\": \"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\", \"status\": \"delivered\"}\n"
+ },
+ "cases": [
+  {
+   "name": "the last 20",
+   "args": [
+    "log"
+   ],
+   "code": 0,
+   "out": "2026-01-02T03:00:00Z leader -> dev: [from leader] please look at the tests\n2026-01-02T03:01:00Z dev -> leader: [from dev] done: 3 files  [mail #1]\n2026-01-02T03:02:00Z leader -> rev: [from leader] review it  [pending: rev is working]\n2026-01-02T03:03:00Z dev -> rev: no reason given  [pending: ]\n None -> None: no other field  [None: ]\n2026-01-02T03:04:00Z rev -> leader: a long one ✓ 한글: word word word word word word word word word word word word word word word word word word word word wo…  [mail #7]\nNone 3 -> ['a', 'b']: 5\n2026-01-02T03:05:00Z dev -> leader: ['a', 1, None, True, 1.5, {'k': 'v'}]  [failed: 7]\n2026-01-02T03:06:00Z dev -> leader:   [None: None]\n2026-01-02T03:07:00Z dev -> rev:   [pending: it's \"quoted\"]\n2026-01-02T03:08:00Z leader -> dev: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n2026-01-02T03:09:00Z leader -> dev: yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy…\n",
+   "err": ""
+  },
+  {
+   "name": "the last 3",
+   "args": [
+    "log",
+    "-n",
+    "3"
+   ],
+   "code": 0,
+   "out": "2026-01-02T03:07:00Z dev -> rev:   [pending: it's \"quoted\"]\n2026-01-02T03:08:00Z leader -> dev: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n2026-01-02T03:09:00Z leader -> dev: yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy…\n",
+   "err": ""
+  },
+  {
+   "name": "--lines=2",
+   "args": [
+    "log",
+    "--lines=2"
+   ],
+   "code": 0,
+   "out": "2026-01-02T03:08:00Z leader -> dev: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n2026-01-02T03:09:00Z leader -> dev: yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy…\n",
+   "err": ""
+  },
+  {
+   "name": "-n 0: all of them",
+   "args": [
+    "log",
+    "-n",
+    "0"
+   ],
+   "code": 0,
+   "out": "2026-01-02T03:00:00Z leader -> dev: [from leader] please look at the tests\n2026-01-02T03:01:00Z dev -> leader: [from dev] done: 3 files  [mail #1]\n2026-01-02T03:02:00Z leader -> rev: [from leader] review it  [pending: rev is working]\n2026-01-02T03:03:00Z dev -> rev: no reason given  [pending: ]\n None -> None: no other field  [None: ]\n2026-01-02T03:04:00Z rev -> leader: a long one ✓ 한글: word word word word word word word word word word word word word word word word word word word word wo…  [mail #7]\nNone 3 -> ['a', 'b']: 5\n2026-01-02T03:05:00Z dev -> leader: ['a', 1, None, True, 1.5, {'k': 'v'}]  [failed: 7]\n2026-01-02T03:06:00Z dev -> leader:   [None: None]\n2026-01-02T03:07:00Z dev -> rev:   [pending: it's \"quoted\"]\n2026-01-02T03:08:00Z leader -> dev: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n2026-01-02T03:09:00Z leader -> dev: yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy…\n",
+   "err": ""
+  },
+  {
+   "name": "-n -2: all but the first two",
+   "args": [
+    "log",
+    "-n",
+    "-2"
+   ],
+   "code": 0,
+   "out": "2026-01-02T03:02:00Z leader -> rev: [from leader] review it  [pending: rev is working]\n2026-01-02T03:03:00Z dev -> rev: no reason given  [pending: ]\n None -> None: no other field  [None: ]\n2026-01-02T03:04:00Z rev -> leader: a long one ✓ 한글: word word word word word word word word word word word word word word word word word word word word wo…  [mail #7]\nNone 3 -> ['a', 'b']: 5\n2026-01-02T03:05:00Z dev -> leader: ['a', 1, None, True, 1.5, {'k': 'v'}]  [failed: 7]\n2026-01-02T03:06:00Z dev -> leader:   [None: None]\n2026-01-02T03:07:00Z dev -> rev:   [pending: it's \"quoted\"]\n2026-01-02T03:08:00Z leader -> dev: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n2026-01-02T03:09:00Z leader -> dev: yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy…\n",
+   "err": ""
+  },
+  {
+   "name": "more than there are",
+   "args": [
+    "log",
+    "--lines",
+    "100"
+   ],
+   "code": 0,
+   "out": "2026-01-02T03:00:00Z leader -> dev: [from leader] please look at the tests\n2026-01-02T03:01:00Z dev -> leader: [from dev] done: 3 files  [mail #1]\n2026-01-02T03:02:00Z leader -> rev: [from leader] review it  [pending: rev is working]\n2026-01-02T03:03:00Z dev -> rev: no reason given  [pending: ]\n None -> None: no other field  [None: ]\n2026-01-02T03:04:00Z rev -> leader: a long one ✓ 한글: word word word word word word word word word word word word word word word word word word word word wo…  [mail #7]\nNone 3 -> ['a', 'b']: 5\n2026-01-02T03:05:00Z dev -> leader: ['a', 1, None, True, 1.5, {'k': 'v'}]  [failed: 7]\n2026-01-02T03:06:00Z dev -> leader:   [None: None]\n2026-01-02T03:07:00Z dev -> rev:   [pending: it's \"quoted\"]\n2026-01-02T03:08:00Z leader -> dev: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n2026-01-02T03:09:00Z leader -> dev: yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy…\n",
+   "err": ""
+  },
+  {
+   "name": "pending",
+   "args": [
+    "log",
+    "--pending"
+   ],
+   "code": 0,
+   "out": "2026-01-02T03:02:00Z leader -> rev: [from leader] review it  [pending: rev is working]\n2026-01-02T03:03:00Z dev -> rev: no reason given  [pending: ]\n2026-01-02T03:07:00Z dev -> rev:   [pending: it's \"quoted\"]\n",
+   "err": ""
+  },
+  {
+   "name": "the last pending",
+   "args": [
+    "log",
+    "--pending",
+    "-n",
+    "1"
+   ],
+   "code": 0,
+   "out": "2026-01-02T03:07:00Z dev -> rev:   [pending: it's \"quoted\"]\n",
+   "err": ""
+  },
+  {
+   "name": "json",
+   "args": [
+    "log",
+    "--json"
+   ],
+   "code": 0,
+   "out": "[\n  {\n    \"at\": \"2026-01-02T03:00:00Z\",\n    \"from\": \"leader\",\n    \"to\": \"dev\",\n    \"text\": \"[from leader] please look at the tests\",\n    \"status\": \"delivered\",\n    \"id\": \"a1\"\n  },\n  {\n    \"at\": \"2026-01-02T03:01:00Z\",\n    \"from\": \"dev\",\n    \"to\": \"leader\",\n    \"text\": \"[from dev] done: 3 files\",\n    \"status\": \"mailed\",\n    \"mail\": 1,\n    \"mailed_at\": \"2026-01-02T03:01:00Z\"\n  },\n  {\n    \"at\": \"2026-01-02T03:02:00Z\",\n    \"from\": \"leader\",\n    \"to\": \"rev\",\n    \"text\": \"[from leader] review it\",\n    \"status\": \"pending\",\n    \"reason\": \"rev is working\"\n  },\n  {\n    \"at\": \"2026-01-02T03:03:00Z\",\n    \"from\": \"dev\",\n    \"to\": \"rev\",\n    \"text\": \"no reason given\",\n    \"status\": \"pending\"\n  },\n  {\n    \"text\": \"no other field\"\n  },\n  {\n    \"at\": \"2026-01-02T03:04:00Z\",\n    \"from\": \"rev\",\n    \"to\": \"leader\",\n    \"text\": \"  a long one ✓ 한글:\\n\\nword   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   word   \\tend\",\n    \"status\": \"mailed\",\n    \"mail\": \"7\"\n  },\n  {\n    \"at\": null,\n    \"from\": 3,\n    \"to\": [\n      \"a\",\n      \"b\"\n    ],\n    \"text\": 5,\n    \"status\": \"delivered\"\n  },\n  {\n    \"at\": \"2026-01-02T03:05:00Z\",\n    \"from\": \"dev\",\n    \"to\": \"leader\",\n    \"text\": [\n      \"a\",\n      1,\n      null,\n      true,\n      1.5,\n      {\n        \"k\": \"v\"\n      }\n    ],\n    \"status\": \"failed\",\n    \"reason\": 7\n  },\n  {\n    \"at\": \"2026-01-02T03:06:00Z\",\n    \"from\": \"dev\",\n    \"to\": \"leader\",\n    \"text\": null,\n    \"status\": null,\n    \"reason\": null\n  },\n  {\n    \"at\": \"2026-01-02T03:07:00Z\",\n    \"from\": \"dev\",\n    \"to\": \"rev\",\n    \"text\": false,\n    \"status\": \"pending\",\n    \"reason\": \"it's \\\"quoted\\\"\"\n  },\n  {\n    \"at\": \"2026-01-02T03:08:00Z\",\n    \"from\": \"leader\",\n    \"to\": \"dev\",\n    \"text\": \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\n    \"status\": \"delivered\"\n  },\n  {\n    \"at\": \"2026-01-02T03:09:00Z\",\n    \"from\": \"leader\",\n    \"to\": \"dev\",\n    \"text\": \"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\",\n    \"status\": \"delivered\"\n  }\n]\n",
+   "err": ""
+  },
+  {
+   "name": "json, the last 2",
+   "args": [
+    "log",
+    "--json",
+    "-n",
+    "2"
+   ],
+   "code": 0,
+   "out": "[\n  {\n    \"at\": \"2026-01-02T03:08:00Z\",\n    \"from\": \"leader\",\n    \"to\": \"dev\",\n    \"text\": \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\n    \"status\": \"delivered\"\n  },\n  {\n    \"at\": \"2026-01-02T03:09:00Z\",\n    \"from\": \"leader\",\n    \"to\": \"dev\",\n    \"text\": \"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\",\n    \"status\": \"delivered\"\n  }\n]\n",
+   "err": ""
+  },
+  {
+   "name": "json, pending",
+   "args": [
+    "log",
+    "--pending",
+    "--json"
+   ],
+   "code": 0,
+   "out": "[\n  {\n    \"at\": \"2026-01-02T03:02:00Z\",\n    \"from\": \"leader\",\n    \"to\": \"rev\",\n    \"text\": \"[from leader] review it\",\n    \"status\": \"pending\",\n    \"reason\": \"rev is working\"\n  },\n  {\n    \"at\": \"2026-01-02T03:03:00Z\",\n    \"from\": \"dev\",\n    \"to\": \"rev\",\n    \"text\": \"no reason given\",\n    \"status\": \"pending\"\n  },\n  {\n    \"at\": \"2026-01-02T03:07:00Z\",\n    \"from\": \"dev\",\n    \"to\": \"rev\",\n    \"text\": false,\n    \"status\": \"pending\",\n    \"reason\": \"it's \\\"quoted\\\"\"\n  }\n]\n",
+   "err": ""
+  },
+  {
+   "name": "by name",
+   "args": [
+    "-p",
+    "demo",
+    "log",
+    "-n",
+    "1"
+   ],
+   "code": 0,
+   "out": "2026-01-02T03:09:00Z leader -> dev: yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy…\n",
+   "err": ""
+  },
+  {
+   "name": "not a number",
+   "args": [
+    "log",
+    "-n",
+    "x"
+   ],
+   "code": 2,
+   "out": "",
+   "err": "usage: rex-crew log [-h] [-n LINES] [--pending] [--json]\nrex-crew log: error: argument -n/--lines: invalid int value: 'x'\n"
+  },
+  {
+   "name": "not a whole number",
+   "args": [
+    "log",
+    "-n",
+    "1.5"
+   ],
+   "code": 2,
+   "out": "",
+   "err": "usage: rex-crew log [-h] [-n LINES] [--pending] [--json]\nrex-crew log: error: argument -n/--lines: invalid int value: '1.5'\n"
+  },
+  {
+   "name": "no number",
+   "args": [
+    "log",
+    "-n"
+   ],
+   "code": 2,
+   "out": "",
+   "err": "usage: rex-crew log [-h] [-n LINES] [--pending] [--json]\nrex-crew log: error: argument -n/--lines: expected one argument\n"
+  },
+  {
+   "name": "a word too many",
+   "args": [
+    "log",
+    "extra"
+   ],
+   "code": 2,
+   "out": "",
+   "err": "usage: rex-crew [-h] [-p PROJECT] COMMAND ...\nrex-crew: error: unrecognized arguments: extra\n"
+  }
+ ]
+}

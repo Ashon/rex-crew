@@ -602,6 +602,220 @@ def peek_and_restart(t):
     t.run_cli("status", cwd=root)
 
 
+def state_file(t, name, *lines):
+    """Write a file under the state's projects folder: each line as it is
+    (bytes) or as JSON."""
+    path = os.path.join(t.state_home, "projects", name)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        for line in lines:
+            f.write(line if isinstance(line, bytes)
+                    else (json.dumps(line, ensure_ascii=False) + "\n").encode("utf-8"))
+    return path
+
+
+@scenario
+def brief_notes(t):
+    root = t.init_crew()
+    t.edit_crew("demo", lambda c: c.update(brief="  From crew.json \u2713\u00a0"))
+    t.edit_crew("demo", lambda c: c["crew"][0].update(role="Builds \ud55c\uae00", cwd="pkg/web"))
+    notes = os.path.join(os.path.dirname(t.home_crew_path("demo")), "brief.md")
+    with open(notes, "wb") as f:
+        f.write("\u00a0\nFrom brief.md \u2713\r\nline two\rline three\n\n".encode("utf-8"))
+    t.run_cli("brief", cwd=root)
+    t.run_cli("brief", "dev", cwd=root)
+    t.run_cli("brief", "rev", cwd=root, env={"PATH": "%s:%s" % (
+        os.path.dirname(t.stage or harness.DEFAULT_BIN), t.env["PATH"])})  # found on PATH
+    t.run_cli("brief", "nobody", cwd=root)
+    with open(notes, "wb") as f:
+        f.write(b"caf\xe9\n")
+    t.run_cli("brief", "dev", cwd=root)  # not UTF-8: refused
+    t.run_cli("brief", cwd=root)
+    os.remove(notes)
+    t.edit_crew("demo", lambda c: c.update(brief=["notes"]))
+    t.run_cli("brief", cwd=root)  # not a string: refused
+    t.run_cli("brief", "dev", cwd=root)
+    repo = t.project_dir("repo")
+    t.run_cli("init", "--in-repo", "--name", "repo", "--crew", "solo:shell", cwd=repo)
+    t.run_cli("brief", cwd=repo)
+    t.run_cli("brief", "solo", cwd=repo)
+
+
+@scenario
+def mail_marks(t):
+    """Each side reads the marks the other wrote (mixed runs)."""
+    root = t.init_crew()
+    at = "2026-01-02T03:0%d:00Z"
+    state_file(t, "demo.mail.jsonl",
+               {"seq": 1, "id": "aaaa1111", "at": at % 1, "from": "dev", "text": "first: done",
+                "sent_at": "2026-01-02T02:59:00Z"},
+               b'{"seq": 2, "id": "bbbb2222", "from": "de',
+               b"\n",
+               {"seq": 3, "id": "cccc3333", "at": at % 3, "from": "rev",
+                "text": "third\nwith two   lines \u2713 \ud55c\uae00"},
+               b'{"seq": 4, "id": "dddd4444", "from": "dev", "text": "not UTF-8 \xff"}\n',
+               {"seq": 5, "at": None, "from": 3, "text": ["a", 1, None]},
+               {"seq": "6", "id": "ffff6666", "from": "dev", "text": "a seq that is no number"},
+               {"seq": 7, "id": "gggg7777", "at": at % 7, "from": "dev", "text": "x" * 150})
+    t.run_cli("mail", cwd=root)
+    t.run_cli("mail", "--json", cwd=root)
+    t.run_cli("mail", "read", "3", cwd=root)
+    t.run_cli("mail", "next", "--json", cwd=root)
+    t.run_cli("mail", "read", "#3", cwd=root)
+    t.run_cli("mail", "all", cwd=root)
+    t.run_cli("mail", "next", cwd=root)
+    t.run_cli("mail", "read", "gggg7777", "--json", cwd=root)
+    t.run_cli("mail", "all", "--json", "-n", "2", cwd=root)
+    t.run_cli("mail", "read", "99", cwd=root)
+    t.run_cli("mail", "read", cwd=root)
+    t.run_cli("mail", "next", cwd=root)  # nothing left
+    t.run_cli("mail", "next", "--json", cwd=root)
+    t.run_cli("mail", cwd=root)
+    t.run_cli("report", "--from", "dev", "one more", cwd=root)
+    t.run_cli("mail", cwd=root)
+    t.run_cli("mail", "next", cwd=root)
+    t.run_cli("report", "--from", "rev", "and another", cwd=root)
+    t.run_cli("mail", "next", "--json", cwd=root)
+    t.run_cli("mail", "all", "-n", "3", cwd=root)
+    t.run_cli("mail", "bogus", cwd=root)  # exit 2
+
+
+@scenario
+def log_of_many_shapes(t):
+    root = t.init_crew()
+    at = "2026-01-02T03:0%d:00Z"
+    state_file(t, "demo.log.jsonl",
+               {"at": at % 0, "from": "leader", "to": "dev", "text": "[from leader] a task",
+                "status": "delivered", "id": "a1"},
+               {"at": at % 1, "from": "dev", "to": "leader", "text": "[from dev] done",
+                "status": "mailed", "mail": 1, "mailed_at": at % 1},
+               {"at": at % 2, "from": "leader", "to": "rev", "text": "[from leader] review it",
+                "status": "pending", "reason": "rev is working"},
+               b'{"at": "cut short by a cra',
+               b"\n", b"[1, 2]\n", b'"text"\n', b"5\n", b"null\n",
+               b'{"at": "x", "from": "dev", "to": "rev", "text": "not UTF-8 \xff"}\n',
+               {"at": at % 3, "from": "dev", "to": "rev", "text": "no reason", "status": "pending"},
+               {"text": "no other field"},
+               {"at": at % 4, "from": "rev", "to": "leader",
+                "text": "  long \u2713 \ud55c\uae00:\n\n" + "word   " * 40, "status": "mailed",
+                "mail": "7"},
+               {"at": None, "from": 3, "to": ["a", "b"], "text": 5, "status": "delivered"},
+               {"at": at % 5, "from": "dev", "to": "leader",
+                "text": ["a", 1, None, True, 1.5, {"k": "v"}], "status": "failed", "reason": 7},
+               {"at": at % 6, "from": "dev", "to": "rev", "text": False, "status": "pending",
+                "reason": "it's \"quoted\""})
+    t.run_cli("log", cwd=root)
+    t.run_cli("log", "-n", "2", cwd=root)
+    t.run_cli("log", "-n", "0", cwd=root)
+    t.run_cli("log", "--lines=-3", cwd=root)
+    t.run_cli("log", "--pending", cwd=root)
+    t.run_cli("log", "--json", cwd=root)
+    t.run_cli("log", "--pending", "--json", "-n", "1", cwd=root)
+    t.run_cli("log", "-n", "x", cwd=root)  # exit 2
+    t.run_cli("-p", "demo", "log", "-n", "1")
+    t.run_cli("-p", "nope", "log")
+
+
+@scenario
+def projects_and_hosts(t):
+    t.run_cli("projects")  # none yet
+    t.run_cli("projects", "--json")
+    root = t.init_crew()
+    t.init_crew("closed", crew=())
+    repo = t.project_dir("repo")
+    t.run_cli("init", "--in-repo", "--name", "repo", "--crew", "solo:shell", cwd=repo)
+    gone = t.project_dir("gone")
+    t.run_cli("init", "--in-repo", "--name", "gone", cwd=gone)
+    os.remove(os.path.join(gone, ".rex-crew", "crew.json"))
+    t.crew_tab()
+    t.edit_state("closed", lambda s: s.update(updated_at="2026-01-01T00:00:00Z"))
+    t.run_cli("projects", cwd=root)
+    t.run_cli("projects", "--json")
+    t.run_cli("projects", "--tabs", "--json")
+    rows = [{"name": "api", "root": "/srv/api", "config": True, "crew": ["dev", "rev"],
+             "kind": "repo", "config_path": "/srv/api/.rex-crew/crew.json",
+             "updated_at": "2026-01-01T00:00:00Z"},
+            {"name": "ml \u2713", "root": "/srv/ml", "config": False, "crew": [], "kind": "home",
+             "config_path": "/home/u/.config/rex-crew/crews/ml/crew.json",
+             "updated_at": "2026-02-01T00:00:00Z",
+             "tab": {"session_id": "s", "window_id": "w", "blocks": ["b"]}}]
+    odd = [{"name": "bare"}, {"name": "typed", "root": 5, "crew": "a,b", "config": 0,
+                              "kind": ["x"], "updated_at": 7},
+           {"name": ""}, {"name": 5}, {"root": "/r"}, "junk", None]
+    t.fake_rex().remotes.update({
+        "pro.ts.net": {"answers": {"do crew_projects": {"host_id": "h-pro",
+                                                        "projects": json.dumps(rows)}}},
+        "odd.ts.net": {"answers": {"do crew_projects": {"host_id": "h-odd", "projects": odd}}},
+        "old.ts.net": {"answers": {"do crew_projects": {
+            "code": 1, "err": 'Error: no action named "crew_projects". Run "rex actions" to '
+                              'list them.'}}},
+        "self.ts.net": {"answers": {"do crew_projects": {"host_id": "fake-host",
+                                                         "projects": rows}}},
+        "alias.ts.net": {"answers": {"do crew_projects": {"projects": rows}}},
+        "text.ts.net": {"answers": {"do crew_projects": {"code": 0, "out": "hello"}}},
+        "empty.ts.net": {"answers": {"do crew_projects": {"host_id": "h-empty",
+                                                          "projects": {}}}}})
+    hosts = {"REX_CREW_HOSTS": "pro.ts.net odd.ts.net old.ts.net self.ts.net alias.ts.net "
+                               "text.ts.net empty.ts.net gone.ts.net"}
+    t.run_cli("projects", "--all-hosts", env=hosts)
+    t.run_cli("projects", "--all-hosts", "--json", env=hosts)
+    t.run_cli("projects", "--all-hosts", "--tabs", "--json", "--timeout", "1.5", env=hosts)
+    t.run_cli("projects", "--host", "pro.ts.net", "--host", "local")
+    t.run_cli("projects", "--host", "empty.ts.net")
+    t.run_cli("projects", "--host", "gone.ts.net", "--json")
+    t.run_cli("projects", "--timeout", "0")  # exit 2
+    t.run_cli("projects", "--all-hosts", "--host", "pro.ts.net", env={"REX_CREW_HOSTS": None})
+
+
+@scenario
+def peek_screens(t):
+    root = t.init_crew()
+    b = t.crew_tab()
+    rex = t.fake_rex()
+    rex.blocks[b["dev"]]["screen"] = "\n".join("line %d  " % i for i in range(1, 61)) + "\n\n \n"
+    rex.blocks[b["rev"]]["screen"] = ("a\x0bb\x0cc\x85d\u2028e\u2029f \u00a0\u3000\n\n"
+                                      "  indented \u2713\t\n\u00a0\n\x1f\nend\n\n")
+    t.run_cli("peek", "dev", cwd=root)
+    t.run_cli("peek", "dev", "-n", "3", cwd=root)
+    t.run_cli("peek", "dev", "--lines=0", "--compact", cwd=root)
+    t.run_cli("peek", "dev", "-n", "-58", cwd=root)
+    t.run_cli("peek", "rev", cwd=root)
+    t.run_cli("peek", "rev", "--compact", cwd=root)
+    t.run_cli("peek", "leader", cwd=root)
+    t.run_cli("peek", "nobody", cwd=root)
+    t.run_cli("peek", cwd=root)  # exit 2
+    t.edit_state("demo", lambda s: s["crew"]["dev"].update(block_id="block:closed"))
+    t.run_cli("peek", "dev", cwd=root)
+    t.edit_state("demo", lambda s: s["crew"]["dev"].update(block_id=5))
+    t.run_cli("peek", "dev", cwd=root)
+
+
+@scenario
+def config_of_many_shapes(t):
+    root = t.init_crew(crew=("dev:claude", "rev:codex", "oc:opencode", "sh:shell"))
+    t.edit_crew("demo", lambda c: c.update({
+        "defaults": {"effort": "high", "model": {"claude": "opus"}},
+        "x-notes": {"\ud55c\uae00": ["\u2713", 1, 2.5, 1e22, 1e-7, True, None, {}, []],
+                    "quote": "a \"b\" \\ c\n\td </script> \u007f \u2028"},
+        "leader": {"agent": "claude", "model": "sonnet"}}))
+    t.edit_crew("demo", lambda c: c["crew"][0].update(effort="max", args=["--model", "haiku"]))
+    t.run_cli("config", cwd=root)
+    t.run_cli("config", "--path", cwd=root)
+    t.run_cli("-p", root, "config", "--path")
+    t.run_cli("-p", os.path.dirname(t.home_crew_path("demo")), "config", "--path")
+    t.run_cli("-p", "nope", "config")
+    t.run_cli("config", "--json", cwd=root)  # exit 2
+    # Fields of another type than rex-crew writes: read as not given.
+    t.edit_crew("demo", lambda c: c.update(agents={
+        "claude": {"start": "claude", "efforts": 5, "effort_flags": {"a": 1}},
+        "codex": "codex", "mine": {"start": [5, "mine"], "efforts": ["low", 7]}}))
+    t.edit_crew("demo", lambda c: c["crew"][0].update(args="--model haiku"))
+    t.edit_crew("demo", lambda c: c["crew"][1].update(args=[5, "--x", None]))
+    t.run_cli("config", cwd=root)
+    t.edit_crew("demo", lambda c: c.update(agents=["claude"]))
+    t.run_cli("config", cwd=root)
+
+
 @scenario
 def errors(t):
     t.run_cli("status")  # no project here

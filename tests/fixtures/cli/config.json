@@ -1,0 +1,178 @@
+{
+ "about": "config: stdout is the crew.json as rex-crew reads it (indent 2, non-ASCII kept, unknown keys and their order kept, floats as Python writes them), stderr says where it lives and each pane's effort and model; --path prints only the path.",
+ "crew": {
+  "name": "demo",
+  "crew": [
+   "dev:claude",
+   "rev:codex",
+   "oc:opencode",
+   "sh:shell"
+  ],
+  "config": {
+   "defaults": {
+    "effort": "high",
+    "model": {
+     "claude": "opus"
+    }
+   },
+   "x-notes": {
+    "한글": [
+     "✓",
+     1,
+     2.5,
+     1e+22,
+     1e-07,
+     true,
+     null,
+     {},
+     []
+    ],
+    "quote": "a \"b\" \\ c\n\td </script>   "
+   },
+   "layout": {
+    "leader_ratio": 0.6
+   },
+   "leader": {
+    "agent": "claude",
+    "model": "sonnet"
+   },
+   "crew": [
+    {
+     "name": "dev",
+     "agent": "claude",
+     "role": "리뷰 ✓ <&>",
+     "effort": "max",
+     "args": [
+      "--model",
+      "haiku"
+     ]
+    },
+    {
+     "name": "rev",
+     "agent": "codex",
+     "role": ""
+    },
+    {
+     "name": "oc",
+     "agent": "opencode",
+     "effort": "low"
+    },
+    {
+     "name": "sh",
+     "agent": "shell"
+    },
+    {
+     "name": "aid",
+     "agent": "aider",
+     "model": "gpt"
+    }
+   ]
+  }
+ },
+ "tab": null,
+ "files": {
+  "{claude}/settings.json": {
+   "effortLevel": "xhigh",
+   "model": "sonnet"
+  }
+ },
+ "cases": [
+  {
+   "name": "the config",
+   "args": [
+    "config"
+   ],
+   "code": 0,
+   "out": "{\n  \"version\": 1,\n  \"project\": \"demo\",\n  \"leader\": {\n    \"agent\": \"claude\",\n    \"model\": \"sonnet\"\n  },\n  \"layout\": {\n    \"leader_ratio\": 0.6\n  },\n  \"brief\": \"\",\n  \"crew\": [\n    {\n      \"name\": \"dev\",\n      \"agent\": \"claude\",\n      \"role\": \"리뷰 ✓ <&>\",\n      \"effort\": \"max\",\n      \"args\": [\n        \"--model\",\n        \"haiku\"\n      ]\n    },\n    {\n      \"name\": \"rev\",\n      \"agent\": \"codex\",\n      \"role\": \"\"\n    },\n    {\n      \"name\": \"oc\",\n      \"agent\": \"opencode\",\n      \"effort\": \"low\"\n    },\n    {\n      \"name\": \"sh\",\n      \"agent\": \"shell\"\n    },\n    {\n      \"name\": \"aid\",\n      \"agent\": \"aider\",\n      \"model\": \"gpt\"\n    }\n  ],\n  \"root\": \"{root}\",\n  \"defaults\": {\n    \"effort\": \"high\",\n    \"model\": {\n      \"claude\": \"opus\"\n    }\n  },\n  \"x-notes\": {\n    \"한글\": [\n      \"✓\",\n      1,\n      2.5,\n      1e+22,\n      1e-07,\n      true,\n      null,\n      {},\n      []\n    ],\n    \"quote\": \"a \\\"b\\\" \\\\ c\\n\\td </script>   \"\n  }\n}\n",
+   "err": "# home crew, {config}/crews/demo/crew.json\n#   leader       claude    effort xhigh (from {claude}/settings.json), model sonnet\n#   dev          claude    effort max, model opus (crew default) (overridden by args)\n#   rev          codex     effort high (crew default), model -\n#   oc           opencode  effort low (ignored by opencode), model -\n#   sh           shell     effort -, model -\n#   aid          aider     effort high (crew default) (agent not defined), model gpt (agent not defined)\n"
+  },
+  {
+   "name": "its path",
+   "args": [
+    "config",
+    "--path"
+   ],
+   "code": 0,
+   "out": "{config}/crews/demo/crew.json\n",
+   "err": ""
+  },
+  {
+   "name": "by name",
+   "args": [
+    "-p",
+    "demo",
+    "config",
+    "--path"
+   ],
+   "code": 0,
+   "out": "{config}/crews/demo/crew.json\n",
+   "err": ""
+  },
+  {
+   "name": "by its root",
+   "args": [
+    "-p",
+    "{root}",
+    "config",
+    "--path"
+   ],
+   "code": 0,
+   "out": "{config}/crews/demo/crew.json\n",
+   "err": ""
+  },
+  {
+   "name": "by its folder",
+   "args": [
+    "-p",
+    "{config}/crews/demo",
+    "config",
+    "--path"
+   ],
+   "code": 0,
+   "out": "{config}/crews/demo/crew.json\n",
+   "err": ""
+  },
+  {
+   "name": "no such project",
+   "args": [
+    "-p",
+    "nope",
+    "config"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: no project named 'nope'; run `rex-crew projects` to list them\n"
+  },
+  {
+   "name": "no crew there",
+   "args": [
+    "-p",
+    "{home}",
+    "config"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: no crew for {home}: no .rex-crew/crew.json in or above it, and no home crew ({config}/crews) whose \"root\" is it or a directory above it\n"
+  },
+  {
+   "name": "an option it doesn't have",
+   "args": [
+    "config",
+    "--json"
+   ],
+   "code": 2,
+   "out": "",
+   "err": "usage: rex-crew [-h] [-p PROJECT] COMMAND ...\nrex-crew: error: unrecognized arguments: --json\n"
+  },
+  {
+   "name": "a word too many",
+   "args": [
+    "config",
+    "extra"
+   ],
+   "code": 2,
+   "out": "",
+   "err": "usage: rex-crew [-h] [-p PROJECT] COMMAND ...\nrex-crew: error: unrecognized arguments: extra\n"
+  }
+ ]
+}

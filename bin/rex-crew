@@ -121,6 +121,7 @@ import argparse
 import contextlib
 import copy
 import datetime
+import errno
 import fcntl
 import glob
 import hashlib
@@ -440,7 +441,12 @@ def write_json(path, data):
     the temp file, whose name has this process's pid)."""
     tmp = "%s.tmp.%d" % (path, os.getpid())
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+        except FileExistsError:
+            # A file where path's folder should be. "PATH: File exists" would
+            # read as if path were there.
+            raise OSError(errno.ENOTDIR, os.strerror(errno.ENOTDIR)) from None
         try:
             with open(tmp, "w") as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
@@ -468,7 +474,9 @@ def shell_join(argv):
 
 
 def short(text, width):
-    text = " ".join((text or "").split())
+    if not isinstance(text, str):  # from a file: shown as Python shows it
+        text = str(text) if text else ""
+    text = " ".join(text.split())
     return text if len(text) <= width else text[: max(0, width - 1)] + "…"
 
 
@@ -588,7 +596,19 @@ class Rex:
         if p.returncode != 0:
             return None
         out = p.stdout.strip()
-        return json.loads(out) if out else {}
+        if not out:
+            return {}
+        try:
+            data = json.loads(out)
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            # rex said it worked, and printed something that is no answer.
+            if check:
+                raise CrewError("rex api call %s: the answer isn't JSON: %s"
+                                % (method, short(out, 80)))
+            return None
+        return data
 
     def block_call(self, block, method, payload=None):
         p = self.run(["block", "call"] + block_target(block) + [method] +
@@ -1092,8 +1112,11 @@ class Project:
 
     def preset(self, agent):
         base = dict(AGENT_PRESETS.get(agent) or {})
-        override = (self.config.get("agents") or {}).get(agent)
-        if override:
+        # "agents" that isn't an object, or an entry of it that isn't one,
+        # defines nothing.
+        agents = self.config.get("agents")
+        override = agents.get(agent) if isinstance(agents, dict) else None
+        if override and isinstance(override, dict):
             base.update(override)
         if not base:
             raise CrewError("unknown agent %r; define it under \"agents\" in %s"
@@ -1388,10 +1411,22 @@ def default_model(project, agent):
     return default_models(project).get(agent)
 
 
+def str_list(value):
+    """A list's strings; [] for anything that isn't a list. A preset's argv,
+    levels and flags and a member's "args" come from crew.json: what has
+    another shape there counts as not given."""
+    return [x for x in value if isinstance(x, str)] if isinstance(value, list) else []
+
+
 def uses_placeholder(preset, key):
     token = "{%s}" % key
     return any(token in a for k in ("start", "resume", "resume_last")
-               for a in (preset.get(k) or []))
+               for a in str_list(preset.get(k)))
+
+
+def effort_levels(preset):
+    """The effort levels an agent takes; [] when it takes any."""
+    return str_list(preset.get("efforts"))
 
 
 def setting_supported(preset, key):
@@ -1400,8 +1435,8 @@ def setting_supported(preset, key):
 
 def raw_setting_args(preset, member, key):
     """Raw "args" that already set this (such as --effort medium)."""
-    flags = preset.get(key + "_flags") or []
-    return [a for a in (member.get("args") or [])
+    flags = str_list(preset.get(key + "_flags"))
+    return [a for a in str_list(member.get("args"))
             if any(a == f or a.startswith(f + "=") for f in flags)]
 
 
@@ -1410,7 +1445,7 @@ def check_setting(project, agent, key, value):
     preset = project.preset(agent)
     if not setting_supported(preset, key):
         return "%s has no %s option; it is ignored for this agent" % (agent, key)
-    levels = preset.get("efforts") if key == "effort" else None
+    levels = effort_levels(preset) if key == "effort" else None
     if levels and value not in levels:
         raise CrewError("%s takes effort %s, not %r" % (agent, ", ".join(levels), value))
     return None
@@ -1433,7 +1468,7 @@ def setting_args(project, member, preset):
                 warn_once("%s: %s has no %s option; %r is ignored"
                           % (who, member["agent"], key, value))
             continue
-        levels = preset.get("efforts") if key == "effort" else None
+        levels = effort_levels(preset) if key == "effort" else None
         if levels and value not in levels:
             warn_once("%s: %s takes effort %s, not %r; started without it"
                       % (who, member["agent"], ", ".join(levels), value))
@@ -1457,8 +1492,9 @@ def agent_family(project, member):
     """Which agent program a member runs (claude, codex, opencode), for reading
     its own settings; None for anything else."""
     preset = known_preset(project, member["agent"]) or {}
-    start = preset.get("start") or []
-    for name in [member["agent"], os.path.basename(start[0]) if start else ""]:
+    start = preset.get("start")
+    program = start[0] if isinstance(start, list) and start and isinstance(start[0], str) else ""
+    for name in [member["agent"], os.path.basename(program)]:
         for family in ("claude", "codex", "opencode"):
             if name == family or name.startswith(family + "-"):
                 return family
@@ -1976,16 +2012,18 @@ def log_message(project, entry):
 
 
 def read_log(project):
+    """The log's entries, oldest first. A line that isn't a JSON object (cut
+    short by a crash, not UTF-8) is left out."""
     entries = []
     try:
-        with open(project.log_path) as f:
+        with open(project.log_path, "rb") as f:
             for line in f:
-                line = line.strip()
-                if line:
-                    try:
-                        entries.append(json.loads(line))
-                    except ValueError:
-                        pass
+                try:
+                    entry = json.loads(line.decode("utf-8")) if line.strip() else None
+                except ValueError:  # not JSON, or not UTF-8 (UnicodeDecodeError)
+                    continue
+                if isinstance(entry, dict):
+                    entries.append(entry)
     except FileNotFoundError:
         pass
     return entries
@@ -4352,8 +4390,8 @@ def apply_default(project, key, value, agent=None):
                     if a in member_agents:
                         notes.append("%s has no effort option; its members ignore it" % a)
                     continue
-                if preset.get("efforts") and value not in preset["efforts"]:
-                    levels[a] = preset["efforts"]
+                if effort_levels(preset) and value not in effort_levels(preset):
+                    levels[a] = effort_levels(preset)
                     if a in member_agents:
                         notes.append("%s doesn't take effort %r; its members start without it"
                                      % (a, value))
@@ -5104,7 +5142,7 @@ def cmd_peek(args):
     if args.name != "leader" and not project.member(args.name):
         raise CrewError("no crew member named %r" % args.name)
     block = project.slot(args.name).get("block_id")
-    if not block:
+    if not block or not isinstance(block, str):
         raise CrewError("%s has no pane yet" % args.name)
     p = rex.run(["capture"] + block_target(block) + ["--trim", "--unwrap"])
     lines = [ln.rstrip() for ln in p.stdout.splitlines()]
@@ -6321,11 +6359,17 @@ def cmd_brief(args):
             "",
             "Reply to this brief with one short line confirming your role, then end your turn.",
         ]
-    extra = (project.config.get("brief") or "").strip()
+    extra = project.config.get("brief") or ""
+    if not isinstance(extra, str):
+        raise CrewError("%s: \"brief\" must be a string" % project.config_path)
+    extra = extra.strip()
     brief_file = project.brief_path
     if os.path.isfile(brief_file):
-        with open(brief_file) as f:
-            extra = (extra + "\n\n" + f.read().strip()).strip()
+        try:
+            with open(brief_file, encoding="utf-8") as f:
+                extra = (extra + "\n\n" + f.read().strip()).strip()
+        except UnicodeDecodeError:
+            raise CrewError("%s isn't valid UTF-8" % brief_file)
     if extra:
         lines += ["", "## Project notes", extra]
     print("\n".join(lines))
@@ -6559,7 +6603,8 @@ def parse_remote_projects(result):
         projects = []  # an empty Lua table comes back as {}
     if not isinstance(projects, list):
         raise CrewError("unexpected answer from crew_projects")
-    rows = [p for p in projects if isinstance(p, dict) and p.get("name")]
+    rows = [p for p in projects if isinstance(p, dict) and isinstance(p.get("name"), str)
+            and p["name"]]
     return result.get("host_id"), rows
 
 
@@ -6578,6 +6623,11 @@ def host_projects(rex_bin, host, timeout=HOST_TIMEOUT, tabs=False):
     if not host_id:  # an older rex_crew.lua there doesn't say
         host_id = server_host_id(rex_bin, host, timeout)
     return host_id, rows
+
+
+def text_or(value, default):
+    """value when it is a string that says something, else default."""
+    return value if isinstance(value, str) and value else default
 
 
 def all_host_rows(rex_bin, hosts=None, timeout=HOST_TIMEOUT, fetch=None, include_local=True,
@@ -6628,7 +6678,7 @@ def all_host_rows(rex_bin, hosts=None, timeout=HOST_TIMEOUT, fetch=None, include
             # local server when the host's address didn't answer.
             skipped.append({"host": h, "reason": "%s: answered as this machine" % h})
             continue
-        remote = sorted(remote, key=lambda r: r.get("updated_at") or "", reverse=True)
+        remote = sorted(remote, key=lambda r: text_or(r.get("updated_at"), ""), reverse=True)
         rows += [label_row(r, h) for r in remote]
     return rows, skipped
 
@@ -8270,10 +8320,12 @@ def cmd_projects(args):
         if not rows:
             print("no projects yet; run `rex-crew init` in a project root")
         for r in rows:
-            flag = "" if r["config"] else "  (config missing)"
+            # A row from another host may lack a field or have one of another
+            # type (an older or newer rex-crew there).
+            flag = "" if r.get("config", True) else "  (config missing)"
             print("%-20s %-16s %-4s %s  crew: %s%s" % (
-                r["name"], r["host_name"], r.get("kind") or "?", r["root"],
-                ", ".join(r["crew"]) or "-", flag))
+                r["name"], r["host_name"], text_or(r.get("kind"), "?"),
+                text_or(r.get("root"), ""), ", ".join(str_list(r.get("crew"))) or "-", flag))
         return
     rows = local_project_rows(tabs=args.tabs)
     if args.json:
@@ -8327,13 +8379,13 @@ def cmd_mail(args):
         for m in msgs:
             mark = " " if mail_is_read(st, int(m["seq"])) else "*"
             print("%s #%-4s %s %s: %s" % (mark, m["seq"], m.get("at"), m.get("from"),
-                                         short(" ".join((m.get("text") or "").split()), 100)))
+                                         short(m.get("text"), 100)))
         return
     unread = unread_mail(project)  # list
     if args.json:
         print(json.dumps({"unread": len(unread), "messages": [
             {"seq": m["seq"], "id": m.get("id"), "at": m.get("at"), "from": m.get("from"),
-             "preview": short(" ".join((m.get("text") or "").split()), 100)}
+             "preview": short(m.get("text"), 100)}
             for m in unread]}, indent=2, ensure_ascii=False))
         return
     if not unread:
@@ -8342,7 +8394,7 @@ def cmd_mail(args):
     print("%d unread (oldest first; `%s mail next` reads one):" % (len(unread), cli))
     for m in unread:
         print("  #%-4s %s %s: %s" % (m["seq"], m.get("at"), m.get("from"),
-                                     short(" ".join((m.get("text") or "").split()), 100)))
+                                     short(m.get("text"), 100)))
 
 
 def cmd_log(args):

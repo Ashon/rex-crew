@@ -67,6 +67,19 @@ class OsErrorTest(CliCase):
         self.assertEqual(os.listdir(os.path.dirname(path)), ["crew.json"])
         self.assertEqual(os.listdir(path), [])
 
+    def test_a_file_where_the_folder_goes(self):
+        # Python's makedirs says "File exists" here, which would read as if
+        # crew.json were there; one level deeper it says "Not a directory".
+        root = self.project_dir("flat")
+        with open(os.path.join(root, ".rex-crew"), "w") as f:
+            f.write("not a folder\n")
+        before = self.snapshot()
+        path = os.path.join(root, ".rex-crew", "crew.json")
+        self.assertEqual(self.failed("init", "--in-repo", "--name", "flat", cwd=root),
+                         "rex-crew: %s: Not a directory\n" % path)
+        self.assertUnchanged(before)
+        self.assertEqual(self.registry(), {})
+
     def test_a_registry_that_cant_be_written(self):
         # init writes the crew, then can't record it: said in one line. The
         # crew is there and found from its folder; the next init --force or
