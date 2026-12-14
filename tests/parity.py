@@ -817,6 +817,106 @@ def config_of_many_shapes(t):
 
 
 @scenario
+def init_of_many_kinds(t):
+    one = t.project_dir("one")
+    named = t.project_dir("My Project! \u2713")
+    repo = t.project_dir("repo")
+    free = t.project_dir("free")
+    t.run_cli("init", cwd=one)
+    t.run_cli("init", "--crew", "a:claude", "b:codex", "c", "d:shell", "--leader", "codex",
+              "--effort", "high", "--model", "gpt-5", cwd=named)
+    t.run_cli("-p", "my-project", "config")
+    t.run_cli("init", cwd=one)  # there already
+    t.run_cli("init", "--force", "--crew", "solo:opencode", "--effort", "low", cwd=one)
+    t.run_cli("init", "--name", "other", cwd=one)  # one directory, one home crew
+    t.run_cli("init", "--in-repo", cwd=one)  # a home crew works there
+    t.run_cli("init", "--in-repo", "--root", repo, "--crew", "solo:shell", "rev:codex")
+    t.run_cli("init", "--root", repo, "--name", "repo-home")  # the repo crew wins
+    t.run_cli("init", "--in-repo", "--root", free, "--name", "one")  # the name is taken
+    t.run_cli("init", "--root", free, "--name", "Bad Name")
+    t.run_cli("init", "--root", free, "--crew", "a:claude", "a:codex")
+    t.run_cli("init", "--root", free, "--leader", "mine", "--crew", "x:nosuch")
+    t.run_cli("init", "--root", free, "--force", "--effort", "loud")
+    t.run_cli("init", "--root", os.path.join(t.work, "missing"))
+    t.run_cli("init", "--in-repo", "--root", os.path.join(t.work, "made", "deep"), "--name",
+              "made")
+    t.run_cli("projects")
+    t.run_cli("projects", "--json")
+
+
+@scenario
+def members_and_their_settings(t):
+    root = t.init_crew(crew=("dev:claude", "rev:codex", "oc:opencode", "sh:shell"))
+    t.edit_crew("demo", lambda c: c.update({"x-keep": {"\ud55c\uae00": [1.5, None, 1e22]}}))
+    t.run_cli("add", "qa", "--agent", "codex", "--role", "Tests things \u2713", "--cwd",
+              "pkg/web", "--arg=--verbose", "--arg", "x y", "--effort", "low", "--model",
+              "gpt-5", cwd=root)
+    t.run_cli("add", "dev", "--role", "Implements", "--arg=--effort=low", "--effort", "high",
+              cwd=root)
+    t.run_cli("add", "dev", "--agent", "opencode", cwd=root)
+    t.run_cli("add", "qa", "--effort", "default", "--model", "", cwd=root)
+    t.run_cli("add", "Bad Name", cwd=root)
+    t.run_cli("add", "new", "--agent", "nosuch", cwd=root)
+    t.run_cli("add", "rev", "--effort", "loud", cwd=root)
+    t.run_cli("set", "effort", "high", cwd=root)
+    t.run_cli("set", "model", "opus", cwd=root)
+    t.run_cli("set", "model", "gpt-5", "--agent", "codex", cwd=root)
+    t.run_cli("set", "effort", "ultra", cwd=root)
+    t.run_cli("set", "effort", "max", "--for", "rev", cwd=root)
+    t.run_cli("set", "model", "sonnet", "--for", "leader", cwd=root)
+    t.run_cli("set", "model", "x", "--for", "dev", "--agent", "codex", cwd=root)
+    t.run_cli("set", "effort", "high", "--agent", "codex", cwd=root)
+    t.run_cli("set", "effort", "default", "--for", "rev", cwd=root)
+    t.run_cli("set", "model", "default", cwd=root)
+    t.run_cli("set", "effort", "", cwd=root)
+    t.run_cli("set", "colour", "red", cwd=root)  # exit 2
+    t.run_cli("remove", "oc", cwd=root)
+    t.run_cli("remove", "oc", cwd=root)
+    t.run_cli("remove", "leader", cwd=root)
+    t.run_cli("-p", "demo", "remove", "sh", "--close")  # no pane to close
+    t.run_cli("config", cwd=root)
+
+
+@scenario
+def remove_and_close(t):
+    root = t.init_crew(crew=("dev:claude", "rev:codex", "qa:codex"))
+    b = t.crew_tab()
+    t.run_cli("remove", "qa", cwd=root)  # its pane stays
+    t.run_cli("remove", "rev", "--close", cwd=root)
+    rex = t.fake_rex()
+    del rex.blocks[b["dev"]]
+    rex.save()
+    t.run_cli("remove", "dev", "--close", cwd=root)  # removed, and the pane is gone already
+    t.run_cli("config", cwd=root)
+
+
+@scenario
+def values_that_arent_utf8(t):
+    root = t.init_crew()
+    other = t.project_dir("other")
+    bad = b"a\xffb".decode("utf-8", "surrogateescape")
+    t.run_cli("add", "new", "--role", bad, cwd=root)
+    t.run_cli("add", "dev", "--arg", "fine", "--arg", bad, cwd=root)
+    t.run_cli("add", "dev", "--model", bad, "--cwd", bad, cwd=root)
+    t.run_cli("add", bad, cwd=root)
+    t.run_cli("add", "new", "--agent", bad, cwd=root)
+    t.run_cli("set", "model", bad, cwd=root)
+    t.run_cli("set", "effort", bad, "--for", "dev", cwd=root)
+    t.run_cli("set", "model", "x", "--for", bad, cwd=root)
+    t.run_cli("remove", bad, cwd=root)
+    t.run_cli("init", "--root", other, "--leader", bad)
+    t.run_cli("init", "--root", other, "--crew", "a:" + bad)
+    t.run_cli("init", "--root", other, "--name", bad)
+    t.run_cli("init", "--root", os.path.join(other, bad))
+    t.run_cli("brief", bad, cwd=root)
+    t.run_cli("peek", bad, cwd=root)
+    t.run_cli("mail", "read", bad, cwd=root)
+    t.run_cli("-p", bad, "config")
+    t.run_cli("log", "-n", bad, cwd=root)  # exit 2
+    t.run_cli("config", cwd=root)
+
+
+@scenario
 def errors(t):
     t.run_cli("status")  # no project here
     t.run_cli("-p", "nope", "status")

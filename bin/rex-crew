@@ -4015,6 +4015,19 @@ def cmd_statusline(args):
 # Commands
 
 
+def refuse_non_utf8(*options):
+    """Refuse the first of (what to call it, value or list of values) that
+    isn't valid UTF-8, before anything is written. argv keeps such bytes as
+    lone surrogates, which a JSON file can't hold."""
+    for label, value in options:
+        for v in value if isinstance(value, list) else [value]:
+            if isinstance(v, str):
+                try:
+                    v.encode("utf-8")
+                except UnicodeEncodeError:
+                    raise CrewError("%s isn't valid UTF-8" % label)
+
+
 def new_crew_config(name, leader, crew_specs):
     cfg = {
         "version": 1,
@@ -4048,7 +4061,10 @@ def home_crews_on(root, but=None):
 
 
 def cmd_init(args):
+    refuse_non_utf8(("--root", args.root), ("--leader", args.leader), ("--crew", args.crew),
+                    ("--effort", args.effort), ("--model", args.model))
     root = os.path.realpath(args.root or os.getcwd())
+    refuse_non_utf8(("this directory's path", root))
     name = args.name or slugify(os.path.basename(root))
     if not NAME_RE.match(name) or name in RESERVED_NAMES:
         raise CrewError("bad project name %r (use a-z, 0-9, - and _)" % name)
@@ -4130,8 +4146,9 @@ def crew_json_bytes(cfg):
 def git_says(root, *args):
     """Run git in root; its exit status, or None when git or a repo is missing."""
     try:
-        p = subprocess.run(["git", "-C", root] + list(args), capture_output=True,
-                           text=True, timeout=10)
+        # Only its exit status is read: what it prints (a path, which may hold
+        # any bytes) is never decoded.
+        p = subprocess.run(["git", "-C", root] + list(args), capture_output=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return p.returncode
@@ -4286,6 +4303,8 @@ def cmd_add(args):
     project = resolve_project(args.project)
     if not NAME_RE.match(args.name) or args.name in RESERVED_NAMES:
         raise CrewError("bad crew name %r" % args.name)
+    refuse_non_utf8(("--role", args.role), ("--cwd", args.cwd), ("--arg", args.arg),
+                    ("--effort", args.effort), ("--model", args.model))
     member = project.member(args.name)
     created = member is None
     if created:
@@ -4450,6 +4469,7 @@ def default_reach(project, key, agent=None):
 
 def cmd_set(args):
     project = resolve_project(args.project)
+    refuse_non_utf8(("the value", args.value))
     who = args.target
     with project.lock():
         if args.agent and who is not None:

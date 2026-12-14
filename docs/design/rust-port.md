@@ -660,12 +660,14 @@ by the chunk that pins that command before it is ported:
   `subprocess.run(text=True)`, which also decodes with the locale's encoding). rex's own output
   is fixed (4.3). Left for the chunk that pins each command, to fix the same way (UTF-8,
   U+FFFD):
-  - phase 1, `statusline --claude`: the user's own status line command;
-  - phase 2, `move`: `git check-ignore` and `git rev-parse --git-path` (a path may hold any
-    bytes);
+  - phase 1, `statusline --claude`: the user's own status line command; and the project status
+    line's setup, which reads `git rev-parse --git-path` (`exclude_from_git`; a path may hold
+    any bytes);
   - phases 3 and 5, every command that reads a pane's process: `ps -o command=`;
   - phase 6, `update` / `install-rex`: `git`, `brew`, `claude plugin list --json` and the
     plugin commands, and the relay's `version` check of a new build.
+  `move` asks git too (`ls-files`, `check-ignore`), and reads only its exit status: what git
+  prints is never decoded there (`git_says`), and the native side does the same.
 
 The total is roughly **65–85 crew-days**. Phases 0a–1 (≈ 20–30 days) remove the status line
 cost.

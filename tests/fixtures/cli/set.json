@@ -1,0 +1,415 @@
+{
+ "about": "set, in order: the crew default, one agent's default model, a member's and the leader's, clearing, the notes and the refusals, each with the lines about every pane it prints.",
+ "crew": {
+  "name": "demo",
+  "crew": [
+   "dev:claude",
+   "rev:codex",
+   "oc:opencode",
+   "sh:shell"
+  ],
+  "config": {
+   "crew": [
+    {
+     "name": "dev",
+     "agent": "claude",
+     "role": "",
+     "args": [
+      "--model",
+      "haiku"
+     ]
+    },
+    {
+     "name": "rev",
+     "agent": "codex",
+     "role": ""
+    },
+    {
+     "name": "oc",
+     "agent": "opencode",
+     "role": ""
+    },
+    {
+     "name": "sh",
+     "agent": "shell",
+     "role": ""
+    }
+   ]
+  }
+ },
+ "tab": null,
+ "files": {
+  "{claude}/settings.json": {
+   "effortLevel": "xhigh",
+   "model": "sonnet"
+  }
+ },
+ "cases": [
+  {
+   "name": "the crew's default effort",
+   "args": [
+    "set",
+    "effort",
+    "high"
+   ],
+   "code": 0,
+   "out": "crew default effort: high, for crew members: dev, rev, oc, sh. They pick it up on `rex-crew restart NAME`.\n  note: opencode has no effort option; its members ignore it\n  note: shell has no effort option; its members ignore it\n  leader       claude    effort xhigh (from {claude}/settings.json), model sonnet (from {claude}/settings.json)\n  dev          claude    effort high (crew default), model sonnet (from {claude}/settings.json)\n  rev          codex     effort high (crew default), model -\n  oc           opencode  effort high (crew default) (ignored by opencode), model -\n  sh           shell     effort -, model -\n",
+   "err": ""
+  },
+  {
+   "name": "the crew's default model",
+   "args": [
+    "set",
+    "model",
+    "opus"
+   ],
+   "code": 0,
+   "out": "crew default model: opus, for claude members: dev. They pick it up on `rex-crew restart NAME`.\n  leader       claude    effort xhigh (from {claude}/settings.json), model sonnet (from {claude}/settings.json)\n  dev          claude    effort high (crew default), model opus (crew default) (overridden by args)\n  rev          codex     effort high (crew default), model -\n  oc           opencode  effort high (crew default) (ignored by opencode), model -\n  sh           shell     effort -, model -\n",
+   "err": ""
+  },
+  {
+   "name": "a default model for another agent",
+   "args": [
+    "set",
+    "model",
+    "gpt-5",
+    "--agent",
+    "codex"
+   ],
+   "code": 0,
+   "out": "crew default model: gpt-5, for codex members: rev. They pick it up on `rex-crew restart NAME`.\n  leader       claude    effort xhigh (from {claude}/settings.json), model sonnet (from {claude}/settings.json)\n  dev          claude    effort high (crew default), model opus (crew default) (overridden by args)\n  rev          codex     effort high (crew default), model gpt-5 (crew default)\n  oc           opencode  effort high (crew default) (ignored by opencode), model -\n  sh           shell     effort -, model -\n",
+   "err": ""
+  },
+  {
+   "name": "a default model for an agent that takes none",
+   "args": [
+    "set",
+    "model",
+    "x",
+    "--agent",
+    "opencode"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: opencode has no model option\n"
+  },
+  {
+   "name": "a default model for an agent nobody defined",
+   "args": [
+    "set",
+    "model",
+    "x",
+    "--agent",
+    "nosuch"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: unknown agent 'nosuch'; define it under \"agents\" in {config}/crews/demo/crew.json\n"
+  },
+  {
+   "name": "a member's effort",
+   "args": [
+    "set",
+    "effort",
+    "max",
+    "--for",
+    "dev"
+   ],
+   "code": 0,
+   "out": "dev effort: max. It takes effect on `rex-crew restart dev`.\n  leader       claude    effort xhigh (from {claude}/settings.json), model sonnet (from {claude}/settings.json)\n  dev          claude    effort max, model opus (crew default) (overridden by args)\n  rev          codex     effort high (crew default), model gpt-5 (crew default)\n  oc           opencode  effort high (crew default) (ignored by opencode), model -\n  sh           shell     effort -, model -\n",
+   "err": ""
+  },
+  {
+   "name": "a member's model, which its args set too",
+   "args": [
+    "set",
+    "model",
+    "sonnet",
+    "--for",
+    "dev"
+   ],
+   "code": 0,
+   "out": "dev model: sonnet. It takes effect on `rex-crew restart dev`.\n  note: \"args\" sets the model too (--model) and wins; remove it with `rex-crew add dev --arg ...` to use this setting\n  leader       claude    effort xhigh (from {claude}/settings.json), model sonnet (from {claude}/settings.json)\n  dev          claude    effort max, model sonnet (overridden by args)\n  rev          codex     effort high (crew default), model gpt-5 (crew default)\n  oc           opencode  effort high (crew default) (ignored by opencode), model -\n  sh           shell     effort -, model -\n",
+   "err": ""
+  },
+  {
+   "name": "the leader's",
+   "args": [
+    "set",
+    "effort",
+    "low",
+    "--for",
+    "leader"
+   ],
+   "code": 0,
+   "out": "leader effort: low. It applies when rex-crew next starts the leader (a running leader is not changed).\n  leader       claude    effort low, model sonnet (from {claude}/settings.json)\n  dev          claude    effort max, model sonnet (overridden by args)\n  rev          codex     effort high (crew default), model gpt-5 (crew default)\n  oc           opencode  effort high (crew default) (ignored by opencode), model -\n  sh           shell     effort -, model -\n",
+   "err": ""
+  },
+  {
+   "name": "the leader's model",
+   "args": [
+    "set",
+    "model",
+    "opus",
+    "--for=leader"
+   ],
+   "code": 0,
+   "out": "leader model: opus. It applies when rex-crew next starts the leader (a running leader is not changed).\n  leader       claude    effort low, model opus\n  dev          claude    effort max, model sonnet (overridden by args)\n  rev          codex     effort high (crew default), model gpt-5 (crew default)\n  oc           opencode  effort high (crew default) (ignored by opencode), model -\n  sh           shell     effort -, model -\n",
+   "err": ""
+  },
+  {
+   "name": "a member whose agent has no such option",
+   "args": [
+    "set",
+    "effort",
+    "high",
+    "--for",
+    "sh"
+   ],
+   "code": 0,
+   "out": "sh effort: high. It takes effect on `rex-crew restart sh`.\n  note: shell has no effort option; it is ignored for this agent\n  leader       claude    effort low, model opus\n  dev          claude    effort max, model sonnet (overridden by args)\n  rev          codex     effort high (crew default), model gpt-5 (crew default)\n  oc           opencode  effort high (crew default) (ignored by opencode), model -\n  sh           shell     effort -, model -\n",
+   "err": ""
+  },
+  {
+   "name": "an effort a member's agent doesn't take",
+   "args": [
+    "set",
+    "effort",
+    "loud",
+    "--for",
+    "rev"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: codex takes effort none, minimal, low, medium, high, xhigh, max, ultra, not 'loud'\n"
+  },
+  {
+   "name": "an effort no agent takes",
+   "args": [
+    "set",
+    "effort",
+    "loud"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: no agent of this crew takes effort 'loud' (claude: low, medium, high, xhigh, max; codex: none, minimal, low, medium, high, xhigh, max, ultra)\n"
+  },
+  {
+   "name": "members with their own keep it",
+   "args": [
+    "set",
+    "effort",
+    "xhigh"
+   ],
+   "code": 0,
+   "out": "crew default effort: xhigh, for crew members: rev, oc; dev, sh keep their own. They pick it up on `rex-crew restart NAME`.\n  note: opencode has no effort option; its members ignore it\n  note: shell has no effort option; its members ignore it\n  leader       claude    effort low, model opus\n  dev          claude    effort max, model sonnet (overridden by args)\n  rev          codex     effort xhigh (crew default), model gpt-5 (crew default)\n  oc           opencode  effort xhigh (crew default) (ignored by opencode), model -\n  sh           shell     effort -, model -\n",
+   "err": ""
+  },
+  {
+   "name": "an effort only some agents take",
+   "args": [
+    "set",
+    "effort",
+    "ultra"
+   ],
+   "code": 0,
+   "out": "crew default effort: ultra, for crew members: rev, oc; dev, sh keep their own. They pick it up on `rex-crew restart NAME`.\n  note: claude doesn't take effort 'ultra'; its members start without it\n  note: opencode has no effort option; its members ignore it\n  note: shell has no effort option; its members ignore it\n  leader       claude    effort low, model opus\n  dev          claude    effort max, model sonnet (overridden by args)\n  rev          codex     effort ultra (crew default), model gpt-5 (crew default)\n  oc           opencode  effort ultra (crew default) (ignored by opencode), model -\n  sh           shell     effort -, model -\n",
+   "err": ""
+  },
+  {
+   "name": "back to one they all take",
+   "args": [
+    "set",
+    "effort",
+    "xhigh"
+   ],
+   "code": 0,
+   "out": "crew default effort: xhigh, for crew members: rev, oc; dev, sh keep their own. They pick it up on `rex-crew restart NAME`.\n  note: opencode has no effort option; its members ignore it\n  note: shell has no effort option; its members ignore it\n  leader       claude    effort low, model opus\n  dev          claude    effort max, model sonnet (overridden by args)\n  rev          codex     effort xhigh (crew default), model gpt-5 (crew default)\n  oc           opencode  effort xhigh (crew default) (ignored by opencode), model -\n  sh           shell     effort -, model -\n",
+   "err": ""
+  },
+  {
+   "name": "nobody",
+   "args": [
+    "set",
+    "effort",
+    "high",
+    "--for",
+    "nobody"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: no crew member 'nobody'\n"
+  },
+  {
+   "name": "--agent with --for",
+   "args": [
+    "set",
+    "model",
+    "x",
+    "--for",
+    "dev",
+    "--agent",
+    "codex"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: --agent goes with the crew default; --for already names who\n"
+  },
+  {
+   "name": "--agent with effort",
+   "args": [
+    "set",
+    "effort",
+    "high",
+    "--agent",
+    "codex"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: --agent goes with model; the effort default is shared and each agent checks it against its own levels\n"
+  },
+  {
+   "name": "clear a member's",
+   "args": [
+    "set",
+    "effort",
+    "default",
+    "--for",
+    "dev"
+   ],
+   "code": 0,
+   "out": "dev effort: cleared. It takes effect on `rex-crew restart dev`.\n  leader       claude    effort low, model opus\n  dev          claude    effort xhigh (crew default), model sonnet (overridden by args)\n  rev          codex     effort xhigh (crew default), model gpt-5 (crew default)\n  oc           opencode  effort xhigh (crew default) (ignored by opencode), model -\n  sh           shell     effort -, model -\n",
+   "err": ""
+  },
+  {
+   "name": "clear with an empty value",
+   "args": [
+    "set",
+    "model",
+    "",
+    "--for",
+    "dev"
+   ],
+   "code": 0,
+   "out": "dev model: cleared. It takes effect on `rex-crew restart dev`.\n  leader       claude    effort low, model opus\n  dev          claude    effort xhigh (crew default), model opus (crew default) (overridden by args)\n  rev          codex     effort xhigh (crew default), model gpt-5 (crew default)\n  oc           opencode  effort xhigh (crew default) (ignored by opencode), model -\n  sh           shell     effort -, model -\n",
+   "err": ""
+  },
+  {
+   "name": "clear the leader's",
+   "args": [
+    "set",
+    "effort",
+    "default",
+    "--for",
+    "leader"
+   ],
+   "code": 0,
+   "out": "leader effort: cleared. It applies when rex-crew next starts the leader (a running leader is not changed).\n  leader       claude    effort xhigh (from {claude}/settings.json), model opus\n  dev          claude    effort xhigh (crew default), model opus (crew default) (overridden by args)\n  rev          codex     effort xhigh (crew default), model gpt-5 (crew default)\n  oc           opencode  effort xhigh (crew default) (ignored by opencode), model -\n  sh           shell     effort -, model -\n",
+   "err": ""
+  },
+  {
+   "name": "clear the crew default",
+   "args": [
+    "set",
+    "effort",
+    "default"
+   ],
+   "code": 0,
+   "out": "crew default effort: cleared, for crew members: dev, rev, oc; sh keep their own. They pick it up on `rex-crew restart NAME`.\n  leader       claude    effort xhigh (from {claude}/settings.json), model opus\n  dev          claude    effort xhigh (from {claude}/settings.json), model opus (crew default) (overridden by args)\n  rev          codex     effort -, model gpt-5 (crew default)\n  oc           opencode  effort -, model -\n  sh           shell     effort -, model -\n",
+   "err": ""
+  },
+  {
+   "name": "clear one agent's default model",
+   "args": [
+    "set",
+    "model",
+    "default",
+    "--agent",
+    "codex"
+   ],
+   "code": 0,
+   "out": "crew default model: cleared, for codex members: rev. They pick it up on `rex-crew restart NAME`.\n  leader       claude    effort xhigh (from {claude}/settings.json), model opus\n  dev          claude    effort xhigh (from {claude}/settings.json), model opus (crew default) (overridden by args)\n  rev          codex     effort -, model -\n  oc           opencode  effort -, model -\n  sh           shell     effort -, model -\n",
+   "err": ""
+  },
+  {
+   "name": "clear what isn't set",
+   "args": [
+    "set",
+    "effort",
+    "default",
+    "--for",
+    "rev"
+   ],
+   "code": 0,
+   "out": "rev effort: cleared. It takes effect on `rex-crew restart rev`.\n  leader       claude    effort xhigh (from {claude}/settings.json), model opus\n  dev          claude    effort xhigh (from {claude}/settings.json), model opus (crew default) (overridden by args)\n  rev          codex     effort -, model -\n  oc           opencode  effort -, model -\n  sh           shell     effort -, model -\n",
+   "err": ""
+  },
+  {
+   "name": "what they wrote",
+   "args": [
+    "config"
+   ],
+   "code": 0,
+   "out": "{\n  \"version\": 1,\n  \"project\": \"demo\",\n  \"leader\": {\n    \"agent\": \"claude\",\n    \"model\": \"opus\"\n  },\n  \"layout\": {\n    \"leader_ratio\": 0.5\n  },\n  \"brief\": \"\",\n  \"crew\": [\n    {\n      \"name\": \"dev\",\n      \"agent\": \"claude\",\n      \"role\": \"\",\n      \"args\": [\n        \"--model\",\n        \"haiku\"\n      ]\n    },\n    {\n      \"name\": \"rev\",\n      \"agent\": \"codex\",\n      \"role\": \"\"\n    },\n    {\n      \"name\": \"oc\",\n      \"agent\": \"opencode\",\n      \"role\": \"\"\n    },\n    {\n      \"name\": \"sh\",\n      \"agent\": \"shell\",\n      \"role\": \"\",\n      \"effort\": \"high\"\n    }\n  ],\n  \"root\": \"{root}\",\n  \"defaults\": {\n    \"model\": {\n      \"claude\": \"opus\"\n    }\n  }\n}\n",
+   "err": "# home crew, {config}/crews/demo/crew.json\n#   leader       claude    effort xhigh (from {claude}/settings.json), model opus\n#   dev          claude    effort xhigh (from {claude}/settings.json), model opus (crew default) (overridden by args)\n#   rev          codex     effort -, model -\n#   oc           opencode  effort -, model -\n#   sh           shell     effort -, model -\n"
+  },
+  {
+   "name": "by name from anywhere",
+   "args": [
+    "-p",
+    "demo",
+    "set",
+    "model",
+    "default"
+   ],
+   "code": 0,
+   "out": "crew default model: cleared, for claude members: dev. They pick it up on `rex-crew restart NAME`.\n  leader       claude    effort xhigh (from {claude}/settings.json), model opus\n  dev          claude    effort xhigh (from {claude}/settings.json), model sonnet (from {claude}/settings.json)\n  rev          codex     effort -, model -\n  oc           opencode  effort -, model -\n  sh           shell     effort -, model -\n",
+   "err": ""
+  },
+  {
+   "name": "not a setting",
+   "args": [
+    "set",
+    "colour",
+    "red"
+   ],
+   "code": 2,
+   "out": "",
+   "err": "usage: rex-crew set [-h] [--for NAME] [--agent AGENT] {effort,model} value\nrex-crew set: error: argument key: invalid choice: 'colour' (choose from 'effort', 'model')\n"
+  },
+  {
+   "name": "no value",
+   "args": [
+    "set",
+    "effort"
+   ],
+   "code": 2,
+   "out": "",
+   "err": "usage: rex-crew set [-h] [--for NAME] [--agent AGENT] {effort,model} value\nrex-crew set: error: the following arguments are required: value\n"
+  },
+  {
+   "name": "a word too many",
+   "args": [
+    "set",
+    "effort",
+    "high",
+    "low"
+   ],
+   "code": 2,
+   "out": "",
+   "err": "usage: rex-crew [-h] [-p PROJECT] COMMAND ...\nrex-crew: error: unrecognized arguments: low\n"
+  },
+  {
+   "name": "--for without a name",
+   "args": [
+    "set",
+    "effort",
+    "high",
+    "--for"
+   ],
+   "code": 2,
+   "out": "",
+   "err": "usage: rex-crew set [-h] [--for NAME] [--agent AGENT] {effort,model} value\nrex-crew set: error: argument --for: expected one argument\n"
+  }
+ ]
+}

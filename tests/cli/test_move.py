@@ -186,6 +186,22 @@ class MoveGitTest(MoveCase):
         self.ok("-p", self.root, "move", "--to-home")
         self.assertEqual(self.status(), "")
 
+    def test_git_words_that_arent_utf8(self):
+        """Only git's exit status is read. Its words were decoded too, so a
+        git that complains in other bytes was a traceback."""
+        self.home_crew("gitproj", self.root)
+        with open(os.path.join(self.root, ".git", "config"), "ab") as f:
+            f.write(b"[core]\n\tautocrlf = a\xffb\n")
+        said = subprocess.run(["git", "-C", self.root, "ls-files"], capture_output=True,
+                              env=self.env)
+        self.assertEqual((said.returncode, b"a\xffb" in said.stderr), (128, True), said)
+        r = self.ok("-p", "gitproj", "move", "--to-repo")
+        self.assertEqual(r.err, "")
+        self.assertTrue(r.out.startswith("moved crew gitproj to repo crew, "), r)
+        r = self.ok("-p", self.root, "move", "--to-home")
+        self.assertEqual(r.err, "")
+        self.assertTrue(r.out.startswith("moved crew gitproj to home crew, "), r)
+
     def test_a_tracked_gitignore_is_left_alone(self):
         self.repo_crew(self.root, "gitproj")
         ignore = os.path.join(self.root, ".rex-crew", ".gitignore")

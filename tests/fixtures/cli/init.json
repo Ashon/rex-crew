@@ -1,0 +1,587 @@
+{
+ "about": "init, in order (each case sees what the ones before made): a home crew for another directory, its name from the directory's, members and defaults, --force, a repo crew, and each refusal word for word. `config` after a case shows the crew.json it wrote.",
+ "crew": {
+  "name": "demo",
+  "crew": [
+   "dev:claude"
+  ]
+ },
+ "tab": null,
+ "dirs": [
+  "{home}/one",
+  "{home}/My Project! ✓",
+  "{home}/repo",
+  "{home}/repo2",
+  "{home}/three",
+  "{home}/one/below",
+  "{home}/free",
+  "{home}/free2"
+ ],
+ "files": {
+  "{home}/afile": "not a directory\n"
+ },
+ "cases": [
+  {
+   "name": "a home crew for another directory",
+   "args": [
+    "init",
+    "--root",
+    "{home}/one"
+   ],
+   "code": 0,
+   "out": "created {config}/crews/one/crew.json (home crew 'one' for {home}/one, leader claude, 0 crew)\n",
+   "err": ""
+  },
+  {
+   "name": "what it wrote",
+   "args": [
+    "-p",
+    "one",
+    "config"
+   ],
+   "code": 0,
+   "out": "{\n  \"version\": 1,\n  \"project\": \"one\",\n  \"leader\": {\n    \"agent\": \"claude\"\n  },\n  \"layout\": {\n    \"leader_ratio\": 0.5\n  },\n  \"brief\": \"\",\n  \"crew\": [],\n  \"root\": \"{home}/one\"\n}\n",
+   "err": "# home crew, {config}/crews/one/crew.json\n#   leader       claude    effort -, model -\n"
+  },
+  {
+   "name": "the name comes from the directory's",
+   "args": [
+    "init",
+    "--root",
+    "{home}/My Project! ✓",
+    "--crew",
+    "a:claude",
+    "b:codex",
+    "c",
+    "d:shell",
+    "e:",
+    "--leader",
+    "codex",
+    "--effort",
+    "high",
+    "--model",
+    "gpt-5"
+   ],
+   "code": 0,
+   "out": "created {config}/crews/my-project/crew.json (home crew 'my-project' for {home}/My Project! ✓, leader codex, 5 crew)\n  shell has no effort option; its members ignore it\n  default effort high for crew members: a, b, c, d, e\n  default model gpt-5 for codex members: b\n",
+   "err": ""
+  },
+  {
+   "name": "what that wrote",
+   "args": [
+    "-p",
+    "my-project",
+    "config"
+   ],
+   "code": 0,
+   "out": "{\n  \"version\": 1,\n  \"project\": \"my-project\",\n  \"leader\": {\n    \"agent\": \"codex\"\n  },\n  \"layout\": {\n    \"leader_ratio\": 0.5\n  },\n  \"brief\": \"\",\n  \"crew\": [\n    {\n      \"name\": \"a\",\n      \"agent\": \"claude\",\n      \"role\": \"\"\n    },\n    {\n      \"name\": \"b\",\n      \"agent\": \"codex\",\n      \"role\": \"\"\n    },\n    {\n      \"name\": \"c\",\n      \"agent\": \"claude\",\n      \"role\": \"\"\n    },\n    {\n      \"name\": \"d\",\n      \"agent\": \"shell\",\n      \"role\": \"\"\n    },\n    {\n      \"name\": \"e\",\n      \"agent\": \"claude\",\n      \"role\": \"\"\n    }\n  ],\n  \"defaults\": {\n    \"effort\": \"high\",\n    \"model\": {\n      \"codex\": \"gpt-5\"\n    }\n  },\n  \"root\": \"{home}/My Project! ✓\"\n}\n",
+   "err": "# home crew, {config}/crews/my-project/crew.json\n#   leader       codex     effort -, model -\n#   a            claude    effort high (crew default), model -\n#   b            codex     effort high (crew default), model gpt-5 (crew default)\n#   c            claude    effort high (crew default), model -\n#   d            shell     effort -, model -\n#   e            claude    effort high (crew default), model -\n"
+  },
+  {
+   "name": "it is there already",
+   "args": [
+    "init",
+    "--root",
+    "{home}/one"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: {config}/crews/one/crew.json already exists (pass --force to overwrite)\n"
+  },
+  {
+   "name": "there already, from inside it",
+   "args": [
+    "init"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: {config}/crews/demo/crew.json already exists (pass --force to overwrite)\n"
+  },
+  {
+   "name": "--force writes it again",
+   "args": [
+    "init",
+    "--root",
+    "{home}/one",
+    "--force",
+    "--crew",
+    "solo:opencode",
+    "--effort",
+    "low"
+   ],
+   "code": 0,
+   "out": "created {config}/crews/one/crew.json (home crew 'one' for {home}/one, leader claude, 1 crew)\n  opencode has no effort option; its members ignore it\n  default effort low for crew members: solo\n",
+   "err": ""
+  },
+  {
+   "name": "what --force wrote",
+   "args": [
+    "-p",
+    "one",
+    "config"
+   ],
+   "code": 0,
+   "out": "{\n  \"version\": 1,\n  \"project\": \"one\",\n  \"leader\": {\n    \"agent\": \"claude\"\n  },\n  \"layout\": {\n    \"leader_ratio\": 0.5\n  },\n  \"brief\": \"\",\n  \"crew\": [\n    {\n      \"name\": \"solo\",\n      \"agent\": \"opencode\",\n      \"role\": \"\"\n    }\n  ],\n  \"defaults\": {\n    \"effort\": \"low\"\n  },\n  \"root\": \"{home}/one\"\n}\n",
+   "err": "# home crew, {config}/crews/one/crew.json\n#   leader       claude    effort -, model -\n#   solo         opencode  effort low (crew default) (ignored by opencode), model -\n"
+  },
+  {
+   "name": "one directory takes one home crew",
+   "args": [
+    "init",
+    "--root",
+    "{home}/one",
+    "--name",
+    "other"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: the home crew one already works in {home}/one; one directory takes one home crew\n"
+  },
+  {
+   "name": "a directory below is another crew's",
+   "args": [
+    "init",
+    "--root",
+    "{home}/one/below"
+   ],
+   "code": 0,
+   "out": "created {config}/crews/below/crew.json (home crew 'below' for {home}/one/below, leader claude, 0 crew)\n",
+   "err": ""
+  },
+  {
+   "name": "a name whose crew.json is there",
+   "args": [
+    "init",
+    "--root",
+    "{home}/three",
+    "--name",
+    "one"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: {config}/crews/one/crew.json already exists (pass --force to overwrite)\n"
+  },
+  {
+   "name": "a root given through ..",
+   "args": [
+    "init",
+    "--root",
+    "{home}/one/../three",
+    "--name",
+    "t-3_x"
+   ],
+   "code": 0,
+   "out": "created {config}/crews/t-3_x/crew.json (home crew 't-3_x' for {home}/three, leader claude, 0 crew)\n",
+   "err": ""
+  },
+  {
+   "name": "a bad name",
+   "args": [
+    "init",
+    "--root",
+    "{home}/three",
+    "--name",
+    "Bad Name",
+    "--force"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: bad project name 'Bad Name' (use a-z, 0-9, - and _)\n"
+  },
+  {
+   "name": "a name that starts with a dash",
+   "args": [
+    "init",
+    "--root",
+    "{home}/three",
+    "--name=-x"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: bad project name '-x' (use a-z, 0-9, - and _)\n"
+  },
+  {
+   "name": "a name too long",
+   "args": [
+    "init",
+    "--root",
+    "{home}/three",
+    "--name",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: bad project name 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' (use a-z, 0-9, - and _)\n"
+  },
+  {
+   "name": "an empty name: the directory's",
+   "args": [
+    "init",
+    "--root",
+    "{home}/free2",
+    "--name",
+    ""
+   ],
+   "code": 0,
+   "out": "created {config}/crews/free2/crew.json (home crew 'free2' for {home}/free2, leader claude, 0 crew)\n",
+   "err": ""
+  },
+  {
+   "name": "a reserved name: leader",
+   "args": [
+    "init",
+    "--root",
+    "{home}/three",
+    "--name",
+    "leader"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: bad project name 'leader' (use a-z, 0-9, - and _)\n"
+  },
+  {
+   "name": "a reserved name: all",
+   "args": [
+    "init",
+    "--root",
+    "{home}/three",
+    "--name",
+    "all"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: bad project name 'all' (use a-z, 0-9, - and _)\n"
+  },
+  {
+   "name": "a root that isn't there",
+   "args": [
+    "init",
+    "--root",
+    "{home}/missing"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: {home}/missing is not a directory\n"
+  },
+  {
+   "name": "a root that is a file",
+   "args": [
+    "init",
+    "--root",
+    "{home}/afile"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: {home}/afile is not a directory\n"
+  },
+  {
+   "name": "a member with a bad name",
+   "args": [
+    "init",
+    "--root",
+    "{home}/repo2",
+    "--crew",
+    "Bad:claude"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: {config}/crews/repo2/crew.json: bad crew name 'Bad' (use a-z, 0-9, - and _; not all, crew, leader, user)\n"
+  },
+  {
+   "name": "a member with a reserved name",
+   "args": [
+    "init",
+    "--root",
+    "{home}/repo2",
+    "--crew",
+    "all:claude"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: {config}/crews/repo2/crew.json: bad crew name 'all' (use a-z, 0-9, - and _; not all, crew, leader, user)\n"
+  },
+  {
+   "name": "a member without a name",
+   "args": [
+    "init",
+    "--root",
+    "{home}/repo2",
+    "--crew",
+    ":claude"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: {config}/crews/repo2/crew.json: bad crew name '' (use a-z, 0-9, - and _; not all, crew, leader, user)\n"
+  },
+  {
+   "name": "two members with one name",
+   "args": [
+    "init",
+    "--root",
+    "{home}/repo2",
+    "--crew",
+    "a:claude",
+    "a:codex"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: {config}/crews/repo2/crew.json: crew name 'a' appears twice\n"
+  },
+  {
+   "name": "a member on an agent nobody defined",
+   "args": [
+    "init",
+    "--root",
+    "{home}/repo2",
+    "--name",
+    "odd",
+    "--crew",
+    "a:nosuch"
+   ],
+   "code": 0,
+   "out": "created {config}/crews/odd/crew.json (home crew 'odd' for {home}/repo2, leader claude, 1 crew)\n",
+   "err": ""
+  },
+  {
+   "name": "what that wrote: the agent is kept",
+   "args": [
+    "-p",
+    "odd",
+    "config"
+   ],
+   "code": 0,
+   "out": "{\n  \"version\": 1,\n  \"project\": \"odd\",\n  \"leader\": {\n    \"agent\": \"claude\"\n  },\n  \"layout\": {\n    \"leader_ratio\": 0.5\n  },\n  \"brief\": \"\",\n  \"crew\": [\n    {\n      \"name\": \"a\",\n      \"agent\": \"nosuch\",\n      \"role\": \"\"\n    }\n  ],\n  \"root\": \"{home}/repo2\"\n}\n",
+   "err": "# home crew, {config}/crews/odd/crew.json\n#   leader       claude    effort -, model -\n#   a            nosuch    effort -, model -\n"
+  },
+  {
+   "name": "a leader on an agent nobody defined",
+   "args": [
+    "init",
+    "--root",
+    "{home}/repo2",
+    "--name",
+    "odd",
+    "--force",
+    "--leader",
+    "mine"
+   ],
+   "code": 0,
+   "out": "created {config}/crews/odd/crew.json (home crew 'odd' for {home}/repo2, leader mine, 0 crew)\n",
+   "err": "note: 'mine' is not a built-in agent; define it under \"agents\"\n"
+  },
+  {
+   "name": "an effort the leader's agent doesn't take",
+   "args": [
+    "init",
+    "--root",
+    "{home}/repo2",
+    "--name",
+    "odd",
+    "--force",
+    "--effort",
+    "loud"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: no agent of this crew takes effort 'loud' (claude: low, medium, high, xhigh, max)\n"
+  },
+  {
+   "name": "a model for a leader whose agent takes none",
+   "args": [
+    "init",
+    "--root",
+    "{home}/repo2",
+    "--name",
+    "odd",
+    "--force",
+    "--leader",
+    "shell",
+    "--crew",
+    "s:shell",
+    "--effort",
+    "high",
+    "--model",
+    "x"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: shell has no model option\n"
+  },
+  {
+   "name": "a repo crew",
+   "args": [
+    "init",
+    "--in-repo",
+    "--root",
+    "{home}/repo",
+    "--crew",
+    "solo:shell",
+    "rev:codex"
+   ],
+   "code": 0,
+   "out": "created {home}/repo/.rex-crew/crew.json (repo crew 'repo' for {home}/repo, leader claude, 2 crew)\n",
+   "err": ""
+  },
+  {
+   "name": "what the repo crew wrote",
+   "args": [
+    "-p",
+    "{home}/repo",
+    "config"
+   ],
+   "code": 0,
+   "out": "{\n  \"version\": 1,\n  \"project\": \"repo\",\n  \"leader\": {\n    \"agent\": \"claude\"\n  },\n  \"layout\": {\n    \"leader_ratio\": 0.5\n  },\n  \"brief\": \"\",\n  \"crew\": [\n    {\n      \"name\": \"solo\",\n      \"agent\": \"shell\",\n      \"role\": \"\"\n    },\n    {\n      \"name\": \"rev\",\n      \"agent\": \"codex\",\n      \"role\": \"\"\n    }\n  ]\n}\n",
+   "err": "# repo crew, {home}/repo/.rex-crew/crew.json\n#   leader       claude    effort -, model -\n#   solo         shell     effort -, model -\n#   rev          codex     effort -, model -\n"
+  },
+  {
+   "name": "the repo crew is there already",
+   "args": [
+    "init",
+    "--in-repo",
+    "--root",
+    "{home}/repo"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: {home}/repo/.rex-crew/crew.json already exists (pass --force to overwrite)\n"
+  },
+  {
+   "name": "a repo crew wins over a home crew for its directory",
+   "args": [
+    "init",
+    "--root",
+    "{home}/repo",
+    "--name",
+    "repo-home"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: {home}/repo has a repo crew ({home}/repo/.rex-crew/crew.json), which wins over a home crew for the same directory; move it with `rex-crew move --to-home`, or pass --in-repo\n"
+  },
+  {
+   "name": "a home crew already works where a repo crew would go",
+   "args": [
+    "init",
+    "--in-repo",
+    "--root",
+    "{home}/one"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: the home crew one already works in {home}/one; a repo crew there would take over from it. Use `rex-crew -p one move --to-repo` to move it into the repo\n"
+  },
+  {
+   "name": "a repo crew where a home crew works, whatever the name",
+   "args": [
+    "init",
+    "--in-repo",
+    "--root",
+    "{home}/three",
+    "--name",
+    "demo",
+    "--force"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: the home crew t-3_x already works in {home}/three; a repo crew there would take over from it. Use `rex-crew -p t-3_x move --to-repo` to move it into the repo\n"
+  },
+  {
+   "name": "a repo crew with a home crew's name",
+   "args": [
+    "init",
+    "--in-repo",
+    "--root",
+    "{home}/free",
+    "--name",
+    "demo"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: the project name 'demo' is already used by {config}/crews/demo/crew.json; pass --name to pick another\n"
+  },
+  {
+   "name": "a home crew with a repo crew's name",
+   "args": [
+    "init",
+    "--root",
+    "{home}/free",
+    "--name",
+    "repo"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: the project name 'repo' is already used by {home}/repo/.rex-crew/crew.json; pass --name to pick another\n"
+  },
+  {
+   "name": "a repo crew makes the root that isn't there",
+   "args": [
+    "init",
+    "--in-repo",
+    "--root",
+    "{home}/made/deep",
+    "--name",
+    "made"
+   ],
+   "code": 0,
+   "out": "created {home}/made/deep/.rex-crew/crew.json (repo crew 'made' for {home}/made/deep, leader claude, 0 crew)\n",
+   "err": ""
+  },
+  {
+   "name": "a repo crew with --force and defaults",
+   "args": [
+    "init",
+    "--in-repo",
+    "--root",
+    "{home}/repo",
+    "--force",
+    "--model",
+    "opus",
+    "--crew",
+    "a",
+    "b:codex"
+   ],
+   "code": 0,
+   "out": "created {home}/repo/.rex-crew/crew.json (repo crew 'repo' for {home}/repo, leader claude, 2 crew)\n  default model opus for claude members: a\n",
+   "err": ""
+  },
+  {
+   "name": "every crew now",
+   "args": [
+    "projects"
+   ],
+   "code": 0,
+   "out": "below                home {home}/one/below  crew: -\n                          defined in {config}/crews/below/crew.json\ndemo                 home {root}  crew: dev\n                          defined in {config}/crews/demo/crew.json\nfree2                home {home}/free2  crew: -\n                          defined in {config}/crews/free2/crew.json\nmade                 repo {home}/made/deep  crew: -\n                          defined in {home}/made/deep/.rex-crew/crew.json\nmy-project           home {home}/My Project! ✓  crew: a, b, c, d, e\n                          defined in {config}/crews/my-project/crew.json\nodd                  home {home}/repo2  crew: -\n                          defined in {config}/crews/odd/crew.json\none                  home {home}/one  crew: solo\n                          defined in {config}/crews/one/crew.json\nrepo                 repo {home}/repo  crew: a, b\n                          defined in {home}/repo/.rex-crew/crew.json\nt-3_x                home {home}/three  crew: -\n                          defined in {config}/crews/t-3_x/crew.json\n",
+   "err": ""
+  },
+  {
+   "name": "a word too many",
+   "args": [
+    "init",
+    "extra"
+   ],
+   "code": 2,
+   "out": "",
+   "err": "usage: rex-crew [-h] [-p PROJECT] COMMAND ...\nrex-crew: error: unrecognized arguments: extra\n"
+  },
+  {
+   "name": "--name without a name",
+   "args": [
+    "init",
+    "--name"
+   ],
+   "code": 2,
+   "out": "",
+   "err": "usage: rex-crew init [-h] [--in-repo] [--name NAME] [--leader LEADER]\n                     [--crew [NAME:AGENT ...]] [--root ROOT] [--force]\n                     [--effort EFFORT] [--model MODEL]\nrex-crew init: error: argument --name: expected one argument\n"
+  },
+  {
+   "name": "an option it doesn't have",
+   "args": [
+    "init",
+    "--json"
+   ],
+   "code": 2,
+   "out": "",
+   "err": "usage: rex-crew [-h] [-p PROJECT] COMMAND ...\nrex-crew: error: unrecognized arguments: --json\n"
+  }
+ ]
+}

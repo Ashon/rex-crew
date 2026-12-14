@@ -1,0 +1,372 @@
+{
+ "about": "add and remove, in order: a new member, each option, updating one, the notes, each refusal, and the crew.json they leave (`config`).",
+ "crew": {
+  "name": "demo",
+  "crew": [
+   "dev:claude",
+   "rev:codex"
+  ]
+ },
+ "tab": null,
+ "cases": [
+  {
+   "name": "a new member",
+   "args": [
+    "add",
+    "docs"
+   ],
+   "code": 0,
+   "out": "added crew member docs (claude). Run `rex-crew up` to start it.\n",
+   "err": ""
+  },
+  {
+   "name": "a new member with everything",
+   "args": [
+    "add",
+    "qa",
+    "--agent",
+    "codex",
+    "--role",
+    "Tests things ✓ 한글",
+    "--cwd",
+    "pkg/web",
+    "--arg=--verbose",
+    "--arg",
+    "x y",
+    "--effort",
+    "low",
+    "--model",
+    "gpt-5"
+   ],
+   "code": 0,
+   "out": "added crew member qa (codex). Run `rex-crew up` to start it.\n  note: 4 agents in the crew now. Past 3, coordination usually costs more than it adds on coding work: give each extra one its own parallel area (a directory or a worktree with --cwd), or keep the work with fewer members\n",
+   "err": ""
+  },
+  {
+   "name": "a fourth agent gets a note",
+   "args": [
+    "add",
+    "ops",
+    "--agent",
+    "opencode",
+    "--role",
+    ""
+   ],
+   "code": 0,
+   "out": "added crew member ops (opencode). Run `rex-crew up` to start it.\n  note: 5 agents in the crew now. Past 3, coordination usually costs more than it adds on coding work: give each extra one its own parallel area (a directory or a worktree with --cwd), or keep the work with fewer members\n",
+   "err": ""
+  },
+  {
+   "name": "a shell isn't counted, and the note comes again",
+   "args": [
+    "add",
+    "sh",
+    "--agent",
+    "shell"
+   ],
+   "code": 0,
+   "out": "added crew member sh (shell). Run `rex-crew up` to start it.\n  note: 5 agents in the crew now. Past 3, coordination usually costs more than it adds on coding work: give each extra one its own parallel area (a directory or a worktree with --cwd), or keep the work with fewer members\n",
+   "err": ""
+  },
+  {
+   "name": "what they wrote",
+   "args": [
+    "config"
+   ],
+   "code": 0,
+   "out": "{\n  \"version\": 1,\n  \"project\": \"demo\",\n  \"leader\": {\n    \"agent\": \"claude\"\n  },\n  \"layout\": {\n    \"leader_ratio\": 0.5\n  },\n  \"brief\": \"\",\n  \"crew\": [\n    {\n      \"name\": \"dev\",\n      \"agent\": \"claude\",\n      \"role\": \"\"\n    },\n    {\n      \"name\": \"rev\",\n      \"agent\": \"codex\",\n      \"role\": \"\"\n    },\n    {\n      \"name\": \"docs\",\n      \"agent\": \"claude\",\n      \"role\": \"\"\n    },\n    {\n      \"name\": \"qa\",\n      \"agent\": \"codex\",\n      \"role\": \"Tests things ✓ 한글\",\n      \"cwd\": \"pkg/web\",\n      \"args\": [\n        \"--verbose\",\n        \"x y\"\n      ],\n      \"effort\": \"low\",\n      \"model\": \"gpt-5\"\n    },\n    {\n      \"name\": \"ops\",\n      \"agent\": \"opencode\",\n      \"role\": \"\"\n    },\n    {\n      \"name\": \"sh\",\n      \"agent\": \"shell\",\n      \"role\": \"\"\n    }\n  ],\n  \"root\": \"{root}\"\n}\n",
+   "err": "# home crew, {config}/crews/demo/crew.json\n#   leader       claude    effort -, model -\n#   dev          claude    effort -, model -\n#   rev          codex     effort -, model -\n#   docs         claude    effort -, model -\n#   qa           codex     effort low, model gpt-5\n#   ops          opencode  effort -, model -\n#   sh           shell     effort -, model -\n"
+  },
+  {
+   "name": "update a role",
+   "args": [
+    "add",
+    "dev",
+    "--role",
+    "Implements features"
+   ],
+   "code": 0,
+   "out": "updated crew member dev (claude). It takes effect on `rex-crew restart dev`.\n",
+   "err": ""
+  },
+  {
+   "name": "update the agent, the working directory and the args",
+   "args": [
+    "add",
+    "docs",
+    "--agent",
+    "codex",
+    "--cwd",
+    "{home}/elsewhere",
+    "--arg=-c",
+    "--arg=a=b"
+   ],
+   "code": 0,
+   "out": "updated crew member docs (codex). It takes effect on `rex-crew restart docs`.\n",
+   "err": ""
+  },
+  {
+   "name": "no option: nothing changes",
+   "args": [
+    "add",
+    "dev"
+   ],
+   "code": 0,
+   "out": "updated crew member dev (claude). It takes effect on `rex-crew restart dev`.\n",
+   "err": ""
+  },
+  {
+   "name": "clear a setting",
+   "args": [
+    "add",
+    "qa",
+    "--effort",
+    "default",
+    "--model",
+    ""
+   ],
+   "code": 0,
+   "out": "updated crew member qa (codex). It takes effect on `rex-crew restart qa`.\n",
+   "err": ""
+  },
+  {
+   "name": "an effort its agent doesn't take",
+   "args": [
+    "add",
+    "dev",
+    "--effort",
+    "loud"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: claude takes effort low, medium, high, xhigh, max, not 'loud'\n"
+  },
+  {
+   "name": "a setting its agent has no option for",
+   "args": [
+    "add",
+    "sh",
+    "--effort",
+    "high",
+    "--model",
+    "x"
+   ],
+   "code": 0,
+   "out": "updated crew member sh (shell). It takes effect on `rex-crew restart sh`.\n  note: shell has no effort option; it is ignored for this agent\n  note: shell has no model option; it is ignored for this agent\n",
+   "err": ""
+  },
+  {
+   "name": "args that set the effort too",
+   "args": [
+    "add",
+    "dev",
+    "--arg=--effort=low",
+    "--effort",
+    "high"
+   ],
+   "code": 0,
+   "out": "updated crew member dev (claude). It takes effect on `rex-crew restart dev`.\n  note: \"args\" sets the effort too (--effort=low) and wins; remove it with `rex-crew add dev --arg ...` to use this setting\n",
+   "err": ""
+  },
+  {
+   "name": "a new agent that doesn't take the kept effort",
+   "args": [
+    "add",
+    "dev",
+    "--agent",
+    "opencode"
+   ],
+   "code": 0,
+   "out": "updated crew member dev (opencode). It takes effect on `rex-crew restart dev`.\n  note: opencode has no effort option; it is ignored for this agent\n",
+   "err": ""
+  },
+  {
+   "name": "an agent nobody defined",
+   "args": [
+    "add",
+    "new",
+    "--agent",
+    "nosuch"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: unknown agent 'nosuch'; define it under \"agents\" in {config}/crews/demo/crew.json\n"
+  },
+  {
+   "name": "an agent nobody defined, for a member there is",
+   "args": [
+    "add",
+    "rev",
+    "--agent",
+    "nosuch"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: unknown agent 'nosuch'; define it under \"agents\" in {config}/crews/demo/crew.json\n"
+  },
+  {
+   "name": "a bad name",
+   "args": [
+    "add",
+    "Bad Name"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: bad crew name 'Bad Name'\n"
+  },
+  {
+   "name": "a reserved name",
+   "args": [
+    "add",
+    "leader",
+    "--role",
+    "x"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: bad crew name 'leader'\n"
+  },
+  {
+   "name": "a name too long",
+   "args": [
+    "add",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: bad crew name 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'\n"
+  },
+  {
+   "name": "an empty --arg list entry",
+   "args": [
+    "add",
+    "rev",
+    "--arg="
+   ],
+   "code": 0,
+   "out": "updated crew member rev (codex). It takes effect on `rex-crew restart rev`.\n",
+   "err": ""
+  },
+  {
+   "name": "what the updates wrote",
+   "args": [
+    "config"
+   ],
+   "code": 0,
+   "out": "{\n  \"version\": 1,\n  \"project\": \"demo\",\n  \"leader\": {\n    \"agent\": \"claude\"\n  },\n  \"layout\": {\n    \"leader_ratio\": 0.5\n  },\n  \"brief\": \"\",\n  \"crew\": [\n    {\n      \"name\": \"dev\",\n      \"agent\": \"opencode\",\n      \"role\": \"Implements features\",\n      \"args\": [\n        \"--effort=low\"\n      ],\n      \"effort\": \"high\"\n    },\n    {\n      \"name\": \"rev\",\n      \"agent\": \"codex\",\n      \"role\": \"\",\n      \"args\": [\n        \"\"\n      ]\n    },\n    {\n      \"name\": \"docs\",\n      \"agent\": \"codex\",\n      \"role\": \"\",\n      \"cwd\": \"{home}/elsewhere\",\n      \"args\": [\n        \"-c\",\n        \"a=b\"\n      ]\n    },\n    {\n      \"name\": \"qa\",\n      \"agent\": \"codex\",\n      \"role\": \"Tests things ✓ 한글\",\n      \"cwd\": \"pkg/web\",\n      \"args\": [\n        \"--verbose\",\n        \"x y\"\n      ]\n    },\n    {\n      \"name\": \"ops\",\n      \"agent\": \"opencode\",\n      \"role\": \"\"\n    },\n    {\n      \"name\": \"sh\",\n      \"agent\": \"shell\",\n      \"role\": \"\",\n      \"effort\": \"high\",\n      \"model\": \"x\"\n    }\n  ],\n  \"root\": \"{root}\"\n}\n",
+   "err": "# home crew, {config}/crews/demo/crew.json\n#   leader       claude    effort -, model -\n#   dev          opencode  effort high (ignored by opencode), model -\n#   rev          codex     effort -, model -\n#   docs         codex     effort -, model -\n#   qa           codex     effort -, model -\n#   ops          opencode  effort -, model -\n#   sh           shell     effort -, model -\n"
+  },
+  {
+   "name": "remove one",
+   "args": [
+    "remove",
+    "docs"
+   ],
+   "code": 0,
+   "out": "removed docs\n",
+   "err": ""
+  },
+  {
+   "name": "remove it again",
+   "args": [
+    "remove",
+    "docs"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: no crew member named 'docs'\n"
+  },
+  {
+   "name": "nobody",
+   "args": [
+    "remove",
+    "nobody"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: no crew member named 'nobody'\n"
+  },
+  {
+   "name": "the leader can't be removed",
+   "args": [
+    "remove",
+    "leader"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: no crew member named 'leader'\n"
+  },
+  {
+   "name": "--close without a pane",
+   "args": [
+    "remove",
+    "ops",
+    "--close"
+   ],
+   "code": 0,
+   "out": "removed ops\n",
+   "err": ""
+  },
+  {
+   "name": "by name from anywhere",
+   "args": [
+    "-p",
+    "demo",
+    "remove",
+    "sh"
+   ],
+   "code": 0,
+   "out": "removed sh\n",
+   "err": ""
+  },
+  {
+   "name": "what is left",
+   "args": [
+    "config"
+   ],
+   "code": 0,
+   "out": "{\n  \"version\": 1,\n  \"project\": \"demo\",\n  \"leader\": {\n    \"agent\": \"claude\"\n  },\n  \"layout\": {\n    \"leader_ratio\": 0.5\n  },\n  \"brief\": \"\",\n  \"crew\": [\n    {\n      \"name\": \"dev\",\n      \"agent\": \"opencode\",\n      \"role\": \"Implements features\",\n      \"args\": [\n        \"--effort=low\"\n      ],\n      \"effort\": \"high\"\n    },\n    {\n      \"name\": \"rev\",\n      \"agent\": \"codex\",\n      \"role\": \"\",\n      \"args\": [\n        \"\"\n      ]\n    },\n    {\n      \"name\": \"qa\",\n      \"agent\": \"codex\",\n      \"role\": \"Tests things ✓ 한글\",\n      \"cwd\": \"pkg/web\",\n      \"args\": [\n        \"--verbose\",\n        \"x y\"\n      ]\n    }\n  ],\n  \"root\": \"{root}\"\n}\n",
+   "err": "# home crew, {config}/crews/demo/crew.json\n#   leader       claude    effort -, model -\n#   dev          opencode  effort high (ignored by opencode), model -\n#   rev          codex     effort -, model -\n#   qa           codex     effort -, model -\n"
+  },
+  {
+   "name": "add without a name",
+   "args": [
+    "add"
+   ],
+   "code": 2,
+   "out": "",
+   "err": "usage: rex-crew add [-h] [--agent AGENT] [--role ROLE] [--cwd CWD] [--arg ARG]\n                    [--effort EFFORT] [--model MODEL]\n                    name\nrex-crew add: error: the following arguments are required: name\n"
+  },
+  {
+   "name": "remove without a name",
+   "args": [
+    "remove"
+   ],
+   "code": 2,
+   "out": "",
+   "err": "usage: rex-crew remove [-h] [--close] name\nrex-crew remove: error: the following arguments are required: name\n"
+  },
+  {
+   "name": "remove two",
+   "args": [
+    "remove",
+    "dev",
+    "rev"
+   ],
+   "code": 2,
+   "out": "",
+   "err": "usage: rex-crew [-h] [-p PROJECT] COMMAND ...\nrex-crew: error: unrecognized arguments: rev\n"
+  },
+  {
+   "name": "add: an option it doesn't have",
+   "args": [
+    "add",
+    "x",
+    "--json"
+   ],
+   "code": 2,
+   "out": "",
+   "err": "usage: rex-crew [-h] [-p PROJECT] COMMAND ...\nrex-crew: error: unrecognized arguments: --json\n"
+  }
+ ]
+}
