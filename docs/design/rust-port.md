@@ -394,12 +394,16 @@ fan-out uses one thread per host plus a deadline, the same as now.
     `OSError` (`BlockingIOError`), meaning "a relay or refresh already runs".
 - **Atomic writes:**
   - JSON files (`write_json`): `indent=2`, `ensure_ascii=False`, a trailing `"\n"`, written to
-    `PATH.tmp.PID`, then renamed.
+    `PATH.tmp.PID`, then renamed. A failed write removes the temp file and names PATH itself.
   - The log: written whole the same way (`rewrite_log`), always under L.
   - Outbox files: written to `.NAME.tmp` in the box, then renamed to
     `%020d-ID.json` (microseconds since the epoch, then `token_hex(4)`).
 - **The mailbox append:** exactly as described in section 3, subtle area 1 (O_APPEND, fsync,
   newline repair, 1 MiB `src` scan).
+- **Files that can't be read or written:** a command that an OSError ends prints one line,
+  `rex-crew: PATH: STRERROR` (exit 1), on both sides: Python's `main()` catches it, and the
+  native side prints `fsx::strerror`. Two exceptions stay as they were: a closed stdout
+  (BrokenPipeError in Python, SIGPIPE natively) and the relay, whose log keeps a traceback.
 
 ### 4.5 JSON, time and text parity
 

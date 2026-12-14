@@ -435,12 +435,27 @@ def read_json(path, default=None):
 
 
 def write_json(path, data):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    """Write data to path through a temp file beside it. When that fails, the
+    temp file is removed, and an OSError names path itself (not its folder or
+    the temp file, whose name has this process's pid)."""
     tmp = "%s.tmp.%d" % (path, os.getpid())
-    with open(tmp, "w") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-        f.write("\n")
-    os.replace(tmp, path)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            with open(tmp, "w") as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+                f.write("\n")
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    except OSError as e:
+        if e.errno is None:
+            raise
+        raise OSError(e.errno, e.strerror, path) from None
 
 
 def slugify(text):
@@ -8877,6 +8892,15 @@ def run_native(argv):
             sys.exit(126)
 
 
+def os_error_text(e):
+    """"PATH: Permission denied" for an OSError that names a file, else its
+    own text."""
+    if e.filename is not None and e.strerror:
+        return "%s: %s" % (os.fsdecode(e.filename) if isinstance(e.filename, bytes)
+                           else e.filename, e.strerror)
+    return e.strerror or str(e)
+
+
 def main(argv=None):
     if argv is None:
         run_native(sys.argv[1:])
@@ -8892,6 +8916,14 @@ def main(argv=None):
         return e.code
     except KeyboardInterrupt:
         return 130
+    except OSError as e:
+        # A file that can't be read or written (an agent's sandbox, a folder
+        # that isn't one): one line, as any other error. A closed stdout
+        # stays what it was, and the relay's log keeps its traceback.
+        if isinstance(e, BrokenPipeError) or args.command == "relay":
+            raise
+        print("rex-crew: %s" % os_error_text(e), file=sys.stderr)
+        return 1
     return 0
 
 

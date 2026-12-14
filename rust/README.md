@@ -53,6 +53,9 @@ Two people never write the same module at the same time.
 5. **Wording is byte for byte.**
    - OS errors print `fsx::strerror(&e)` ("No such file or directory"), never Rust's Display
      (which adds " (os error 2)").
+   - A file a command can't read or write ends it with `rex-crew: PATH: STRERROR` and exit 1,
+     as the Python's `main()` prints an OSError: PATH is the file the command meant to read or
+     write (for `write_json`, the target, never its temp file or its folder).
    - Usage errors (exit 2) compare only by usage line and first words (`usage_error_key`), so
      argparse's wording past that is free.
    - The JSON decode detail after "is not valid JSON:" is serde's (a known difference, design 4.5).
