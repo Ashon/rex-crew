@@ -753,7 +753,9 @@ harm to live crews today, or what the switch itself needs, is still fixed in Pyt
   with `--uninstall` too (Python: a UnicodeDecodeError traceback, read with the locale's
   encoding); the user's own lines stay byte for byte, `\r\n` and a lone `\r` included, also
   when removed or put back (Python reads in text mode and writes `\n`). Native writes init.lua
-  by a temporary file renamed over its real path, keeping its mode.
+  by a temporary file renamed over its real path, keeping its mode: the file is replaced, not
+  rewritten in place, so a hard link to it no longer follows, and its owner and extended
+  attributes are the new file's (a symbolic link is followed, as before).
 - **Other programs' output that isn't UTF-8** gives a traceback (UnicodeDecodeError from
   `subprocess.run(text=True)`, which also decodes with the locale's encoding). rex's own output
   is fixed (4.3). Left for the chunk that pins each command, to fix the same way (UTF-8,
