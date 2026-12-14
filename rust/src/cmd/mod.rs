@@ -22,6 +22,7 @@ pub mod move_;
 pub mod open;
 mod overview;
 pub mod peek;
+pub mod projects;
 pub mod remove;
 pub mod report;
 pub mod restart;
@@ -63,6 +64,7 @@ pub const TABLE: &[(&str, Run)] = &[
     ("restart", restart::run),
     ("up", up::run),
     ("open", open::run),
+    ("projects", projects::run),
 ];
 
 /// The command's entry point, if this binary runs it.

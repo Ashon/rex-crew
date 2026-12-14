@@ -67,6 +67,10 @@ PYTHON_KNOWN_DIFFERENCES = {
         "overview",
         "a mailbox that can't be read (a folder in its place) is no mail; Python's "
         "OSError traceback leaves out every crew"),
+    "projects-host-not-utf8": (
+        "projects",
+        "a --host that isn't valid UTF-8 is refused in one line, as open's is; Python asks "
+        "rex for it and skips it as unreachable"),
     "status-recrew-pending-shape": (
         "status",
         "a \"recrew_pending\" in the state that isn't an object, or an entry of it that "

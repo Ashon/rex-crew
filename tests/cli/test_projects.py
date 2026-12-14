@@ -238,6 +238,7 @@ class RexAnswersTest(ProjectsCase):
                 + ("not JSON " * 20)[:72] + "…\n"))
 
 
+@both_paths
 class HostProjectsTest(ProjectsCase):
 
     ROWS = [{"name": "api", "root": "/srv/api", "config": True, "crew": ["dev", "rev"],
@@ -372,6 +373,22 @@ class HostProjectsTest(ProjectsCase):
         self.assertEqual(r.err, "rex-crew: skipped alias.ts.net: answered as this machine\n")
         self.assertIn(["-S", "alias.ts.net", "--timeout", "3s", "whoami", "--json"],
                       self.host_calls())
+
+    def test_a_host_that_cant_say_who_it_is(self):
+        # Neither the answer nor `rex -S HOST whoami` names it (that fails, or
+        # answers without a host_id): its projects are listed, and so is this
+        # machine's when `rex whoami` here fails too.
+        for whoami in ({"code": 1, "err": "error: no route"}, {"instance_id": "i"}, {}):
+            with self.subTest(whoami=whoami):
+                self.remote("quiet.ts.net", {"projects": [self.ROWS[0]]}, whoami=whoami)
+                r = self.projects("--host", "quiet.ts.net")
+                self.assertEqual((r.lines(), r.err), ([host_line(
+                    "api", "quiet", "repo", "/srv/api", ["dev", "rev"])], ""))
+        rex = self.fake_rex()
+        rex.answers["whoami"] = {"code": 1, "err": "error: down"}
+        self.remote("quiet.ts.net", {"host_id": "fake-host", "projects": [self.ROWS[0]]})
+        r = self.projects("--host", "quiet.ts.net", "--json")
+        self.assertEqual(([row["label"] for row in r.json()], r.err), (["api \u00b7 quiet"], ""))
 
     def test_a_slow_host_is_skipped(self):
         self.remote("slow.ts.net", {"sleep": 6, "then": {"host_id": "h", "projects": self.ROWS}})

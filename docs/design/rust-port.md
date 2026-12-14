@@ -840,6 +840,13 @@ harm to live crews today, or what the switch itself needs, is still fixed in Pyt
   object nor a string reads as none, and a "started" entry without "name" or "command" shows
   them empty (the Python gives a traceback over each); a cycle-slow-hosts.json that holds no
   object is left as no hosts.
+- **`projects`** (`tests/cli/test_projects.py`, now on both paths for other hosts too, pins
+  this machine's crews, `--tabs`, and each host's rows: skipped, slow, older, this machine
+  under another name, one that can't say who it is, and rows of another shape;
+  `local_project_rows` and `all_host_rows` are what the cycle keys build on). Not met by a
+  test, where the native build decides: a `--host` that isn't UTF-8 is a one-line error, and
+  this machine's projects with an "updated_at" that is a number or another non-text value sort
+  as never updated (the Python gives a traceback comparing it with text).
 - **Other programs' output that isn't UTF-8** gives a traceback (UnicodeDecodeError from
   `subprocess.run(text=True)`, which also decodes with the locale's encoding). rex's own output
   is fixed (4.3). Left for the chunk that pins each command, to fix the same way (UTF-8,

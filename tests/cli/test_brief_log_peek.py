@@ -327,9 +327,13 @@ class ArgumentsThatArentUtf8Test(CliCase):
         self.assertEqual(r.err, "")
 
     def test_a_host(self):
-        r = self.ok("projects", "--host", self.BAD, "--json", cwd=self.root)
-        self.assertEqual((r.out, r.err), (
-            "[]\n", "rex-crew: skipped a\\udcffb: fake rex: a\\udcffb: host unreachable\n"))
+        if self.python_differs("projects-host-not-utf8"):
+            r = self.ok("projects", "--host", self.BAD, "--json", cwd=self.root)
+            self.assertEqual((r.out, r.err), (
+                "[]\n", "rex-crew: skipped a\\udcffb: fake rex: a\\udcffb: host unreachable\n"))
+            return
+        r = self.fails("projects", "--host", self.BAD, "--json", cwd=self.root)
+        self.assertEqual((r.out, r.err), ("", "rex-crew: --host isn't valid UTF-8\n"))
 
     def test_usage(self):
         for args in (["log", "-n", self.BAD], ["mail", self.BAD],
