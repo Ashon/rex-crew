@@ -12,9 +12,9 @@
 //! A Homebrew install takes `brew update` and `brew upgrade rex-crew`
 //! instead of git, then the same steps.
 //!
-//! Not here yet (the last part of phase 6): --host and --all-hosts, and
-//! --restart-idle. They are refused whole, as a command the native build
-//! lacks is; REX_CREW_IMPL=python runs them.
+//! --host and --all-hosts run it on other hosts through their crew_update
+//! action (and wait for the reload it schedules there); --restart-idle
+//! restarts the idle crew members when new skills came in.
 //!
 //! Every program's output is read as UTF-8 with U+FFFD for what isn't
 //! (Python's strict decoding is a traceback: update-git-not-utf8), and a
@@ -37,8 +37,10 @@ use crate::args::{self, Arg, Spec};
 use crate::cli::Invocation;
 use crate::cmd::install_rex::rex_config_path;
 use crate::crew_err;
-use crate::error::{CrewError, Result};
+use crate::error::Result;
 use crate::fsx::{self, strerror, FsError};
+use crate::hosts::{host_action, host_short, is_local_host, rex_hosts};
+use crate::identity::{identify_block, resolve_project};
 use crate::jsonfmt::{self, Shape};
 use crate::out;
 use crate::paths::{
@@ -48,12 +50,15 @@ use crate::paths::{
 use crate::proc::{self, RunError};
 use crate::project::{home_crews, load_project_by_name, load_registry, Project};
 use crate::pyrepr::{self, str_repr, strip, truthy};
+use crate::relay::ensure_relay;
 use crate::relay::{self, RELAY_TERM_WAIT};
-use crate::rex::{check_pinned_server, find_rex, first_line, run_rex};
+use crate::rex::{check_pinned_server, find_rex, first_line, run_rex, Rex, World};
+use crate::rows::{member_rows, row_state, QUIET_STATES};
 use crate::selfstart::{
     environ, own_stub, package_root, self_command, self_env, shlex_quote, update_self,
     BREW_PREFIXES,
 };
+use crate::start::{background_tasks, restart_member};
 use crate::timefmt::{mono, nap, now_iso, wall};
 
 const USAGE: &str = "usage: rex-crew update [-h] [--check] [--restart-idle] [--all-projects]
@@ -118,6 +123,8 @@ const BREW_UPGRADE_MIN: f64 = 10.0;
 const UPDATE_RELOAD_DELAY: f64 = 2.0;
 /// Seconds for each host when asking which server answers.
 const HOST_TIMEOUT: f64 = 3.0;
+/// Seconds for a whole update on another host.
+const UPDATE_HOST_TIMEOUT: f64 = 240.0;
 /// Changed files under these mean new skills for the agents.
 const SKILL_DIRS: [&str; 5] = [
     "skills/",
@@ -1632,7 +1639,12 @@ fn shadow_note(keg: &Keg) -> Option<String> {
 
 /// `rex-crew update` for a Homebrew install: brew update, brew upgrade
 /// rex-crew, then the same steps as after a git update.
-fn update_brew(keg: &Keg, check: bool, reload_later: bool) -> Result<Res> {
+fn update_brew(
+    keg: &Keg,
+    check: bool,
+    reload_later: bool,
+    restart: Option<&Restart>,
+) -> Result<Res> {
     let limits = if reload_later {
         UPDATE_ACTION_LIMITS
     } else {
@@ -1750,6 +1762,7 @@ fn update_brew(keg: &Keg, check: bool, reload_later: bool) -> Result<Res> {
         &since,
         limits,
         reload_later,
+        restart,
     )?;
     Ok(res)
 }
@@ -1921,9 +1934,19 @@ fn strings(v: Option<&Value>) -> Vec<String> {
 }
 
 /// Update this machine's checkout and apply it: the result.
-fn update_here(check: bool, reload_later: bool) -> Result<Res> {
+/// --restart-idle: whose idle members to restart once new skills came in.
+struct Restart {
+    /// Every project on this machine (--all-projects), else -p's or the
+    /// current one.
+    all_projects: bool,
+    /// -p, or why it can't name a project (it isn't UTF-8): an error of
+    /// the restarts, not of the update.
+    project_arg: std::result::Result<Option<String>, String>,
+}
+
+fn update_here(check: bool, reload_later: bool, restart: Option<&Restart>) -> Result<Res> {
     if let Some(keg) = brew_keg(&update_self()) {
-        return update_brew(&keg, check, reload_later);
+        return update_brew(&keg, check, reload_later, restart);
     }
     let root = dirname(&dirname(&update_self()));
     let limits = if reload_later {
@@ -2046,6 +2069,7 @@ fn update_here(check: bool, reload_later: bool) -> Result<Res> {
         &since,
         limits,
         reload_later,
+        restart,
     )?;
     Ok(res)
 }
@@ -2053,6 +2077,7 @@ fn update_here(check: bool, reload_later: bool) -> Result<Res> {
 /// What follows new files: reload Rex, bring the Claude Code plugin record
 /// in step, let relays re-exec, and say which agents need a restart for new
 /// skills.
+#[allow(clippy::too_many_arguments)] // the Python's after_update(), argument for argument
 fn after_update(
     res: &mut Res,
     root: &str,
@@ -2061,6 +2086,7 @@ fn after_update(
     since: &str,
     limits: Limits,
     reload_later: bool,
+    restart: Option<&Restart>,
 ) -> Result<()> {
     let rex_bin = match find_rex() {
         Ok(bin) => Some(bin),
@@ -2075,7 +2101,7 @@ fn after_update(
     let cp = claude_plugin_step(root, false, limits, false)?;
     res.insert("claude_plugin".into(), Value::Object(cp));
     // Relays: they watch bin/rex-crew.
-    let projects = known_projects()?;
+    let mut projects = known_projects()?;
     if new_bin {
         res.insert(
             "relays".into(),
@@ -2084,13 +2110,30 @@ fn after_update(
     }
     // Agents keep what they loaded.
     if new_skills {
+        if let Some(restart) = restart {
+            match restart_idle(restart, &mut projects) {
+                Ok((done, not_done)) => {
+                    res.insert("restarted".into(), done.into());
+                    res.insert("not_restarted".into(), not_done.into());
+                }
+                // The update itself went through.
+                Err(e) => notes_push(res, format!("restarting idle members failed: {}", e)),
+            }
+        }
+        let how = if restart.is_some() {
+            "; busy members and the leader were left alone"
+        } else {
+            "; `rex-crew update --restart-idle` restarts the idle crew members, `rex-crew \
+             restart NAME` one member, and the leader is restarted by hand"
+        };
         if let Some(Value::Array(needs)) = res.get_mut("needs") {
             needs.push(
-                "agents that should use the new skills: a Claude Code, Codex or OpenCode \
-                 session loads them when it starts (or /reload-plugins in Claude Code); \
-                 `rex-crew update --restart-idle` restarts the idle crew members, `rex-crew \
-                 restart NAME` one member, and the leader is restarted by hand"
-                    .into(),
+                format!(
+                    "agents that should use the new skills: a Claude Code, Codex or OpenCode \
+                     session loads them when it starts (or /reload-plugins in Claude Code){}",
+                    how
+                )
+                .into(),
             );
         }
     }
@@ -2101,6 +2144,199 @@ fn after_update(
         res.insert("reload".into(), json!({"scheduled": true}));
     }
     Ok(())
+}
+
+// -- idle members, and other hosts ---------------------------------------------
+
+/// --restart-idle's projects (every one with --all-projects, else -p's or
+/// the current one), and this pane, which is never restarted.
+fn restart_idle(restart: &Restart, known: &mut Vec<Project>) -> Result<(Vec<Value>, Vec<Value>)> {
+    let mut mine = if restart.all_projects {
+        std::mem::take(known)
+    } else {
+        let arg = restart
+            .project_arg
+            .clone()
+            .map_err(|e| crew_err!("{}", e))?;
+        vec![resolve_project(arg.as_deref())?]
+    };
+    let me = identify_block(var("REX_BLOCK").as_deref())?;
+    restart_idle_members(&mut mine, me)
+}
+
+/// One member of restart_idle_members()'s answer: {project, name}, and
+/// why it was left alone.
+fn member_entry(project: &str, name: &str, reason: Option<Value>) -> Value {
+    let mut m = Res::new();
+    m.insert("project".into(), project.into());
+    m.insert("name".into(), name.into());
+    if let Some(r) = reason {
+        m.insert("reason".into(), r);
+    }
+    Value::Object(m)
+}
+
+/// Restart crew members whose agent is idle or done so they load new
+/// skills. Never the leader, a busy member, a plain shell, or the pane
+/// running this (me = (project, name)). (restarted, skipped).
+fn restart_idle_members(
+    projects: &mut [Project],
+    me: Option<(String, String)>,
+) -> Result<(Vec<Value>, Vec<Value>)> {
+    let rex = Rex::new()?;
+    let world = World::new(&rex)?;
+    let (mut restarted, mut skipped) = (Vec::new(), Vec::new());
+    let quiet = |state: Option<&str>| state.is_some_and(|s| QUIET_STATES.contains(&s));
+    for project in projects.iter_mut() {
+        let rows = member_rows(&rex, project, &world, None)?;
+        let pname = project.name.clone();
+        for row in rows.iter().skip(1) {
+            let name = row
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let state = row_state(row);
+            // The state itself as the reason, whatever its type.
+            let why = if me.as_ref() == Some(&(pname.clone(), name.clone())) {
+                Some(json!("this pane"))
+            } else if row.get("shell").is_some_and(truthy) || state.as_str() == Some("shell") {
+                Some(json!("a plain shell"))
+            } else if row.get("pane").and_then(Value::as_str) != Some("open")
+                || !row.get("running").is_some_and(truthy)
+            {
+                Some(json!("not running"))
+            } else if !quiet(state.as_str()) {
+                Some(state.clone())
+            } else {
+                None
+            };
+            if why.is_some() {
+                skipped.push(member_entry(&pname, &name, why));
+                continue;
+            }
+            let agent = row
+                .get("agent")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let attempt = (|| -> Result<Option<String>> {
+                let mut locked = project.lock()?;
+                // The state above can be seconds old: ask again, just before.
+                let slot = locked.slot(&name).cloned().unwrap_or_default();
+                let block = slot.get("block_id").and_then(Value::as_str);
+                let session = slot.get("session").and_then(Value::as_str);
+                let st = match block {
+                    Some(b) => rex.program_state(b, session)?,
+                    None => None,
+                };
+                let now = st.as_ref().and_then(|s| s.get("state")).cloned();
+                if !quiet(now.as_ref().and_then(Value::as_str)) {
+                    return Ok(Some(format!(
+                        "now {}",
+                        now.filter(truthy)
+                            .map_or_else(|| "unknown".to_string(), |n| py_str(&n))
+                    )));
+                }
+                if background_tasks(&rex, block.unwrap_or(""), st.as_ref(), &agent)? > 0 {
+                    return Ok(Some("background tasks".to_string()));
+                }
+                let member = locked
+                    .member(&name)
+                    .cloned()
+                    .ok_or_else(|| crew_err!("no crew member named {}", str_repr(&name)))?;
+                restart_member(&rex, &mut locked, &world, &member, false)?;
+                locked.save_state()?;
+                Ok(None)
+            })();
+            match attempt {
+                Ok(None) => restarted.push(member_entry(&pname, &name, None)),
+                Ok(Some(reason)) => skipped.push(member_entry(&pname, &name, Some(reason.into()))),
+                Err(e) => skipped.push(member_entry(&pname, &name, Some(e.0.into()))),
+            }
+        }
+        let mine = Value::String(pname);
+        if restarted.iter().any(|r| r.get("project") == Some(&mine)) {
+            ensure_relay(project, Some(&rex.bin), true)?;
+        }
+    }
+    Ok((restarted, skipped))
+}
+
+/// What a host's crew_update action answered: its "result", text holding
+/// JSON. None when it isn't that.
+fn action_result(raw: Option<&Value>) -> Option<Value> {
+    let text = raw?.get("result")?.as_str()?;
+    jsonfmt::loads(text).ok()
+}
+
+/// Run `rex-crew update` on another host through its crew_update action.
+/// There is no current project there, so --restart-idle covers them all.
+fn update_on_host(
+    rex_bin: &str,
+    host: &str,
+    check: bool,
+    restart_idle: bool,
+    all_projects: bool,
+    timeout: f64,
+) -> Res {
+    let failed = |reason: String| {
+        let mut m = Res::new();
+        m.insert("host".into(), host.into());
+        m.insert("status".into(), "error".into());
+        m.insert("reason".into(), reason.into());
+        m
+    };
+    let args = json!({"check": check, "restart_idle": restart_idle,
+                      "all_projects": all_projects || restart_idle});
+    let raw = match host_action(rex_bin, host, "crew_update", Some(&args), timeout) {
+        Ok(raw) => raw,
+        Err(e) => return failed(e.0),
+    };
+    let Some(Value::Object(mut res)) = action_result(raw.as_ref()) else {
+        return failed("crew_update's answer isn't JSON".to_string());
+    };
+    res.insert("host".into(), host.into());
+    let scheduled =
+        matches!(res.get("reload"), Some(Value::Object(rl)) if is_true(rl, "scheduled"));
+    if scheduled {
+        // The reload there runs once its action has ended: ask for its report.
+        let deadline = mono() + UPDATE_RELOAD_DELAY + 20.0;
+        let mut report = None;
+        while mono() < deadline {
+            nap(1.0);
+            let asked = host_action(
+                rex_bin,
+                host,
+                "crew_update",
+                Some(&json!({"reload_report": true})),
+                15.0,
+            );
+            let rep = match &asked {
+                // json_loads(raw.get("result") or "{}")
+                Ok(raw) => match raw.as_ref().and_then(|r| r.get("result")) {
+                    Some(r) if truthy(r) => action_result(raw.as_ref()),
+                    _ => Some(Value::Object(Res::new())),
+                },
+                Err(_) => None,
+            };
+            if let Some(Value::Object(mut rep)) = rep {
+                if is_true(&rep, "done") {
+                    rep.shift_remove("done");
+                    report = Some(rep);
+                    break;
+                }
+            }
+        }
+        let rl = report.unwrap_or_else(|| {
+            let mut m = Res::new();
+            m.insert("ok".into(), false.into());
+            m.insert("error".into(), "no reload report within 20s".into());
+            m
+        });
+        res.insert("reload".into(), Value::Object(rl));
+    }
+    res
 }
 
 // -- what it says ---------------------------------------------------------------
@@ -2246,9 +2482,14 @@ fn note_lines(res: &Res, prefix: &str) -> Vec<String> {
 
 fn outcome_lines(res: &Res) -> Vec<String> {
     let status = get_str(res, "status").unwrap_or("");
+    let at = match res.get("host").filter(|h| truthy(h)) {
+        Some(host) => format!("{}: ", host_short(&py_str(host))),
+        None => String::new(),
+    };
     if matches!(status, "refused" | "failed" | "error") {
         let mut lines = vec![format!(
-            "rex-crew not updated: {}",
+            "{}rex-crew not updated: {}",
+            at,
             opt_str(res.get("reason"))
         )];
         lines.extend(note_lines(res, "  note: "));
@@ -2261,7 +2502,7 @@ fn outcome_lines(res: &Res) -> Vec<String> {
             opt_str(res.get("new_version")),
         );
         if status == "up to date" {
-            let mut lines = vec![format!("rex-crew {} (Homebrew) is up to date", old_v)];
+            let mut lines = vec![format!("{}rex-crew {} (Homebrew) is up to date", at, old_v)];
             if let Some(Value::Object(rl)) = res.get("reload").filter(|v| truthy(v)) {
                 lines.push(format!(
                     "  {}, so:",
@@ -2276,22 +2517,23 @@ fn outcome_lines(res: &Res) -> Vec<String> {
         }
         if status == "would update" {
             let mut lines = vec![format!(
-                "rex-crew would update (Homebrew): {} -> {}",
-                old_v, new_v
+                "{}rex-crew would update (Homebrew): {} -> {}",
+                at, old_v, new_v
             )];
             lines.extend(note_lines(res, "  note: "));
             return lines;
         }
         let mut lines = vec![format!(
-            "rex-crew updated by Homebrew: {} -> {}",
-            old_v, new_v
+            "{}rex-crew updated by Homebrew: {} -> {}",
+            at, old_v, new_v
         )];
         lines.extend(detail_lines(res));
         return lines;
     }
     if status == "up to date" {
         let mut lines = vec![format!(
-            "rex-crew is up to date ({}, {})",
+            "{}rex-crew is up to date ({}, {})",
+            at,
             short_sha(res.get("old")),
             opt_str(res.get("old_version"))
         )];
@@ -2318,7 +2560,8 @@ fn outcome_lines(res: &Res) -> Vec<String> {
         format!("{} -> {}", old_v, new_v)
     };
     let mut lines = vec![format!(
-        "rex-crew {}: {} -> {} ({}), {} commit(s), {} file(s)",
+        "{}rex-crew {}: {} -> {} ({}), {} commit(s), {} file(s)",
+        at,
         if status == "would update" {
             "would update"
         } else {
@@ -2376,6 +2619,24 @@ fn detail_lines(res: &Res) -> Vec<String> {
     {
         lines.push("  relays: no new relay code".to_string());
     }
+    if let Some(done) = res.get("restarted").filter(|v| !v.is_null()) {
+        let names: Vec<String> = done
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|r| format!("{}/{}", opt_str(r.get("project")), opt_str(r.get("name"))))
+                    .collect()
+            })
+            .unwrap_or_default();
+        lines.push(format!(
+            "  restarted idle members: {}",
+            if names.is_empty() {
+                "none".to_string()
+            } else {
+                names.join(", ")
+            }
+        ));
+    }
     lines.extend(note_lines(res, "  note: "));
     if let Some(needs) = res.get("needs").and_then(Value::as_array) {
         lines.extend(
@@ -2403,7 +2664,10 @@ fn update_summary(res: &Res) -> Vec<String> {
     lines
 }
 
-fn update(args: &args::Args) -> Result<()> {
+fn update(
+    args: &args::Args,
+    project_arg: std::result::Result<Option<String>, String>,
+) -> Result<()> {
     if args.flag("reload_now") {
         return deferred_reload();
     }
@@ -2417,61 +2681,102 @@ fn update(args: &args::Args) -> Result<()> {
         ));
         return Ok(());
     }
-    for (dest, flag) in [
-        ("host", "--host"),
-        ("all_hosts", "--all-hosts"),
-        ("restart_idle", "--restart-idle"),
-    ] {
-        let given = match args.list(dest) {
-            Some(l) => !l.is_empty(),
-            None => args.flag(dest),
-        };
-        if given {
-            return Err(not_native(&format!("update {}", flag)));
-        }
-    }
     let check = args.flag("check");
-    let mut res = update_here(check, args.flag("reload_later"))?;
-    if !check {
-        // Every run, "up to date" included: a relay stuck on old code
-        // (rust-port.md 6.3).
-        let stuck = match known_projects() {
-            Ok(projects) => restart_stuck_relays(projects),
-            Err(e) => vec![json!({"project": "?", "status": format!("left running: {}", e)})],
-        };
-        if !stuck.is_empty() {
-            res.insert("stuck_relays".into(), stuck.into());
+    let restart_idle = args.flag("restart_idle");
+    let all_projects = args.flag("all_projects");
+    let all_hosts = args.flag("all_hosts");
+    // --host names that aren't UTF-8 can't name a Rex host.
+    let named: Vec<String> = args
+        .list("host")
+        .unwrap_or(&[])
+        .iter()
+        .map(|h| h.to_string_lossy().into_owned())
+        .collect();
+    let mut rex_bin = String::new();
+    let mut hosts: Vec<String> = Vec::new();
+    if all_hosts || !named.is_empty() {
+        rex_bin = find_rex()?;
+        if all_hosts {
+            hosts = rex_hosts(&rex_bin, HOST_TIMEOUT);
         }
+        // Against `rex hosts`' list only: a host named twice runs twice.
+        let listed = hosts.clone();
+        hosts.extend(named.iter().filter(|h| !listed.contains(h)).cloned());
     }
-    let failed = matches!(
-        get_str(&res, "status"),
-        Some("refused" | "failed" | "error")
-    );
+    let local = named.is_empty() || all_hosts || named.iter().any(|h| is_local_host(Some(h)));
+    let mut results: Vec<Res> = Vec::new();
+    if local {
+        let restart = restart_idle.then(|| Restart {
+            all_projects,
+            project_arg: project_arg.clone(),
+        });
+        let mut res = update_here(check, args.flag("reload_later"), restart.as_ref())?;
+        if !check {
+            // Every run, "up to date" included: a relay stuck on old code
+            // (rust-port.md 6.3).
+            let stuck = match known_projects() {
+                Ok(projects) => restart_stuck_relays(projects),
+                Err(e) => vec![json!({"project": "?", "status": format!("left running: {}", e)})],
+            };
+            if !stuck.is_empty() {
+                res.insert("stuck_relays".into(), stuck.into());
+            }
+        }
+        results.push(res);
+    }
+    let timeout = args.num("timeout").unwrap_or(UPDATE_HOST_TIMEOUT);
+    for h in &hosts {
+        if is_local_host(Some(h)) {
+            continue;
+        }
+        results.push(update_on_host(
+            &rex_bin,
+            h,
+            check,
+            restart_idle,
+            all_projects,
+            timeout,
+        ));
+    }
+    let gone = |r: &Res| matches!(get_str(r, "status"), Some("refused" | "failed" | "error"));
+    let failed = results.iter().filter(|r| gone(r)).count();
     if args.flag("json") {
+        let shown = if results.len() == 1 && hosts.is_empty() {
+            Value::Object(results[0].clone())
+        } else {
+            Value::Array(results.iter().cloned().map(Value::Object).collect())
+        };
         out::print(&format!(
             "{}\n",
-            jsonfmt::dumps(&Value::Object(res.clone()), Shape::Pretty, false)
+            jsonfmt::dumps(&shown, Shape::Pretty, false)
         ));
     } else {
-        out::print(&format!("{}\n", update_summary(&res).join("\n")));
+        for r in &results {
+            out::print(&format!("{}\n", update_summary(r).join("\n")));
+        }
     }
-    if failed {
-        return Err(crew_err!("1 of 1 update(s) didn't go through"));
+    if failed > 0 {
+        return Err(crew_err!(
+            "{} of {} update(s) didn't go through",
+            failed,
+            results.len()
+        ));
     }
-    let unbuilt = matches!(res.get("native"), Some(Value::Object(nb)) if is_true(nb, "error"));
-    if unbuilt {
-        return Err(crew_err!("the native build failed"));
+    let unbuilt = results
+        .iter()
+        .filter(|r| matches!(r.get("native"), Some(Value::Object(nb)) if is_true(nb, "error")))
+        .count();
+    if unbuilt > 0 {
+        return Err(crew_err!(
+            "the native build failed{}",
+            if results.len() == 1 {
+                String::new()
+            } else {
+                format!(" on {} of {}", unbuilt, results.len())
+            }
+        ));
     }
     Ok(())
-}
-
-/// A part of update this build doesn't run yet: refused whole, as a
-/// command the native build lacks is.
-fn not_native(what: &str) -> CrewError {
-    crew_err!(
-        "`{}` isn't in the native build yet; REX_CREW_IMPL=python runs it",
-        what
-    )
 }
 
 pub fn run(inv: &Invocation) {
@@ -2481,13 +2786,22 @@ pub fn run(inv: &Invocation) {
         .arg(Arg::flag(&["--all-projects"]))
         .arg(Arg::opt(&["--host"]).append().metavar("HOST"))
         .arg(Arg::flag(&["--all-hosts"]))
-        .arg(Arg::opt(&["--timeout"]).seconds().metavar("TIMEOUT"))
+        .arg(
+            Arg::opt(&["--timeout"])
+                .seconds()
+                .metavar("TIMEOUT")
+                .default(args::Val::Num(UPDATE_HOST_TIMEOUT)),
+        )
         .arg(Arg::flag(&["--json"]))
         .arg(Arg::flag(&["--reload-later"]))
         .arg(Arg::flag(&["--reload-now"]))
         .arg(Arg::flag(&["--reload-report"]));
     let args = args::parse_or_exit(&spec, &inv.rest);
-    super::ended(update(&args));
+    // -p matters only to --restart-idle (its project).
+    let project = super::project_arg(inv)
+        .map(|p| p.map(str::to_string))
+        .map_err(|e| e.0);
+    super::ended(update(&args, project));
 }
 
 #[cfg(test)]

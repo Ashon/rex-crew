@@ -40,8 +40,9 @@ def token(fp, path):
     return "rexcrew-lua:%s@%s" % (fp, where)
 
 
-@both_paths
-class UpdateGitTest(UpdatePluginCase):
+class UpdateGitCase(UpdatePluginCase):
+    """A throwaway clone of a local origin as the checkout update acts on,
+    Rex running the clone's rex_crew.lua (test_update_hosts.py builds on it)."""
 
     def setUp(self):
         super().setUp()
@@ -116,6 +117,11 @@ class UpdateGitTest(UpdatePluginCase):
         self.assertEqual(r.err, NOT_THROUGH)
         self.assertEqual((self.head(), self.reloads()), (before, []))
         return r
+
+
+
+@both_paths
+class UpdateGitTest(UpdateGitCase):
 
     # -- refused -------------------------------------------------------------
 

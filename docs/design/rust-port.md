@@ -904,14 +904,18 @@ harm to live crews today, or what the switch itself needs, is still fixed in Pyt
   Parity: `close_projects`). The relay is asked to stop through `NAME.relay.stop` outside the
   project lock, as in the Python, and the second quiet check runs under it. The fake Rex's
   world takes `"unsupported"`: API methods that fail as an older Rex's do.
-- **Phase 6, `update`** (pinned by `tests/cli/test_update_git.py`, `test_update.py`,
-  `test_update_native.py` and `test_relay_stop.py`): the native side runs a git checkout and a
-  Homebrew install whole (the refusals, "up to date", `--check`, the merge or the upgrade,
-  the reload now or from an action later, whether Rex runs the rex_crew.lua on disk, the
-  native rebuild, the plugin record, the relays' restart and the stuck relays, `--json`,
-  `--reload-now` and `--reload-report`). `--host`, `--all-hosts` and `--restart-idle` are the
-  last part; until it lands they are refused whole ("`update --host` isn't in the native build
-  yet; REX_CREW_IMPL=python runs it") and `update` stays out of `PORTED`. What git, brew and
+- **Phase 6, `update`** (pinned by `tests/cli/test_update_git.py`, `test_update_hosts.py`,
+  `test_update.py`, `test_update_native.py` and `test_relay_stop.py`): the native side runs a
+  git checkout and a Homebrew install whole (the refusals, "up to date", `--check`, the merge
+  or the upgrade, the reload now or from an action later, whether Rex runs the rex_crew.lua on
+  disk, the native rebuild, the plugin record, the relays' restart and the stuck relays,
+  `--json`, `--reload-now` and `--reload-report`), other hosts (`--host`, `--all-hosts`: their
+  `crew_update` action, then its reload's report; a host named twice runs twice, as in the
+  Python) and `--restart-idle` (`--all-projects`). `update` joins `PORTED` with its parity
+  scenario. A host's answer whose `reload` is neither an object nor empty is no reload
+  scheduled (Python: a traceback); any error restarting one member is that member's reason,
+  and any error of the restarts (a `-p` that isn't UTF-8 among them) is the update's note, where
+  the Python lets all but its own errors through as a traceback. What git, brew and
   claude print is read as UTF-8 with U+FFFD (Python: a traceback, known difference
   `update-git-not-utf8`). Rex answers of another shape than Rex gives are read as none where
   the Python would crash: crew_open's `keywords` or `source` that isn't a string; a
