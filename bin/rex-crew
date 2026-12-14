@@ -385,6 +385,30 @@ def detach(argv, **popen_args):
     return None
 
 
+def run_in_group(argv, timeout, **popen_args):
+    """subprocess.run(argv, capture_output=True) in a process group of its
+    own, all of which a timeout ends (SIGTERM, then SIGKILL): a build's
+    cargo and rustc, which outlive the script that started them otherwise.
+    (returncode, stdout, stderr) as bytes; returncode None on a timeout."""
+    p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, start_new_session=True, **popen_args)
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(p.pid, sig)
+            except OSError:
+                pass
+            try:
+                p.communicate(timeout=10)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        return None, b"", b""
+    return p.returncode, out, err
+
+
 def token(nbytes):
     """secrets.token_hex(nbytes)."""
     if not TEST_SEED:
@@ -7550,9 +7574,9 @@ UPDATE_RELAY_WAIT = 25      # seconds to wait for the relays to log their restar
 # upgrade share one "brew" deadline of 90 (brew update at most 30 of it), then
 # the same 120 = 210 < 220.
 UPDATE_ACTION_LIMITS = {"fetch": 60, "plugin": 40, "plugin_list": 30, "relays": 10,
-                        "brew": 90, "brew_update": 30}
+                        "brew": 90, "brew_update": 30, "native": 35}
 UPDATE_LIMITS = {"fetch": 120, "plugin": 120, "plugin_list": 60, "relays": UPDATE_RELAY_WAIT,
-                 "brew": 900, "brew_update": 300}
+                 "brew": 900, "brew_update": 300, "native": 900}
 BREW_UPGRADE_MIN = 10       # seconds left that are worth starting `brew upgrade` with
 UPDATE_HOST_TIMEOUT = 240   # seconds for a whole update on another host
 UPDATE_RELOAD_DELAY = 2     # seconds a deferred reload waits for its action to end
@@ -8106,6 +8130,145 @@ def restart_idle_members(projects, me=None):
     return restarted, skipped
 
 
+def checkout_native(root):
+    """The checkout's native build, libexec/rex-crew-native."""
+    return os.path.join(root, "libexec", "rex-crew-native")
+
+
+# The sources a native build is made from, as tests/cli/native.py's stale() reads them.
+NATIVE_SOURCES = ("bin/rex-crew", "rust/build.rs", "rust/Cargo.toml", "rust/Cargo.lock")
+
+
+def native_stale(root, files, version):
+    """Why the checkout's native build must be built again, or None. Only a
+    checkout that has one, or whose build update removed (it left
+    libexec/rex-crew-native.wanted): one that never had one runs everything
+    in Python and needs no cargo (rust-port.md 6.1)."""
+    path = checkout_native(root)
+    if not os.path.lexists(path):
+        return "it was missing" if os.path.lexists(path + ".wanted") else None
+    if any(f.startswith("rust/") for f in files):
+        return "the update changed rust/"
+    try:
+        built = os.path.getmtime(path)
+    except OSError:
+        built = None
+    sources = [os.path.join(root, rel) for rel in NATIVE_SOURCES]
+    for folder, dirnames, names in os.walk(os.path.join(root, "rust", "src")):
+        dirnames.sort()
+        sources += [os.path.join(folder, n) for n in sorted(names) if n.endswith(".rs")]
+    for src in sources:
+        try:
+            if built is not None and os.path.getmtime(src) > built:
+                return "it was older than %s" % os.path.relpath(src, root)
+        except OSError:
+            pass
+    if version:  # the stub's VERSION; none read, no telling
+        try:
+            p = subprocess.run([path, "version"], capture_output=True, timeout=10,
+                               stdin=subprocess.DEVNULL)
+            have = rex_text(p.stdout).strip() if p.returncode == 0 else ""
+        except (OSError, subprocess.TimeoutExpired):
+            have = ""
+        if have != "rex-crew %s" % version:
+            return "it reported %s, not rex-crew %s" % (have or "nothing", version)
+    return None
+
+
+def native_build_env():
+    """The environment rust/install-native runs in: Rex's action environment
+    has a short PATH, so cargo's own folder is added when PATH has none."""
+    env = dict(os.environ)
+    cargo_home = os.path.expanduser("~/.cargo/bin")
+    if not shutil.which("cargo") and os.path.isdir(cargo_home):
+        env["PATH"] = cargo_home + os.pathsep + env.get("PATH", "")
+    return env
+
+
+def remove_native(root, out):
+    """Take the checkout's stale native build away, so the stub runs every
+    command in Python, which matches the pulled code; libexec/rex-crew-native
+    .wanted beside it says to build it again. Fills out["removed"] (or
+    out["remove_error"])."""
+    path = checkout_native(root)
+    try:
+        with open(path + ".wanted", "a"):
+            pass
+    except OSError:
+        pass
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        out["remove_error"] = "%s: %s" % (path, e.strerror)
+        return out
+    out["removed"] = path
+    return out
+
+
+def build_native(root, why, timeout):
+    """rust/install-native in the checkout (cargo build, the version check,
+    libexec/rex-crew-native replaced by rename), in its own process group,
+    all of which a timeout ends (cargo and rustc too, which would hold the
+    build folder's lock). {"built": True, "why": why}, or {"error": its first
+    error line}: then the stale build is removed (remove_native) until the
+    switch; the next update tries again."""
+    try:
+        code, out, err = run_in_group([os.path.join(root, "rust", "install-native")], timeout,
+                                      cwd=root, env=native_build_env())
+    except OSError as e:
+        return remove_native(root, {"why": why, "error": str(e)})
+    if code is None:
+        return remove_native(root, {"why": why, "error": "no build within %ds" % timeout})
+    if code == 0:
+        try:
+            os.remove(checkout_native(root) + ".wanted")
+        except OSError:
+            pass
+        return {"built": True, "why": why}
+    lines = [ln.strip() for ln in rex_text(err + out).splitlines() if ln.strip()]
+    error = next((ln for ln in lines if ln.startswith("error") or "install-native:" in ln),
+                 lines[-1] if lines else "exit status %d" % code)
+    return remove_native(root, {"why": why, "error": error})
+
+
+def native_build_log():
+    return os.path.join(state_home(), "native-build.log")
+
+
+def build_native_later(root, why):
+    """For a Rex action, which can't wait for cargo: the stale build is
+    removed at once (the stub runs Python meanwhile) and rust/install-native
+    runs detached, its output in native-build.log. It installs by rename when
+    done and then removes the .wanted marker; if it fails, the marker stays
+    and the next update builds it again."""
+    out = remove_native(root, {"why": why, "background": True, "log": native_build_log()})
+    script = '"$1/rust/install-native" && rm -f "$1/libexec/rex-crew-native.wanted"'
+    try:
+        os.makedirs(state_home(), exist_ok=True)
+        with open(out["log"], "wb") as log:
+            detach(["/bin/sh", "-c", script, "sh", root], cwd=root, env=native_build_env(),
+                   stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                   close_fds=True, start_new_session=True)
+    except OSError as e:
+        out.update(background=False, error=str(e))
+    return out
+
+
+def native_step(res, root, files, version, check, limits, reload_later):
+    """Build the checkout's native side again when it is stale."""
+    why = native_stale(root, files, version)
+    if not why:
+        return
+    if check:
+        res["native"] = {"would_build": True, "why": why}
+    elif reload_later:
+        res["native"] = build_native_later(root, why)
+    else:
+        res["native"] = build_native(root, why, limits["native"])
+
+
 def update_here(check=False, restart_idle=False, all_projects=False, project_arg=None,
                 reload_later=False, fetch=True, root=None):
     """Update this machine's checkout and apply it. Returns the result dict."""
@@ -8135,6 +8298,8 @@ def update_here(check=False, restart_idle=False, all_projects=False, project_arg
         if plan["ahead"]:
             res["notes"].append("%s has %d commit(s) not in %s"
                                 % (plan["branch"], plan["ahead"], plan["upstream"]))
+        # A checkout pulled by hand: its native build may lag.
+        native_step(res, root, [], plan.get("old_version"), check, limits, reload_later)
         # Nothing new, but the plugin's record may still lag (a checkout
         # committed in, a plain `brew upgrade`). Before the reload: scheduled,
         # it must come last.
@@ -8149,6 +8314,7 @@ def update_here(check=False, restart_idle=False, all_projects=False, project_arg
         return res
     if check:
         res["status"] = "would update"
+        native_step(res, root, plan["files"], plan.get("new_version"), True, limits, False)
         return res
     since = now_iso()
     code, _, err = git(root, "merge", "--ff-only", "--quiet", plan["new"])
@@ -8157,6 +8323,7 @@ def update_here(check=False, restart_idle=False, all_projects=False, project_arg
         return res
     res["status"] = "updated"
     files = plan["files"]
+    native_step(res, root, files, plan.get("new_version"), False, limits, reload_later)
     after_update(res, root, "bin/rex-crew" in files,
                  bool([f for f in files if f.startswith(SKILL_DIRS)]), since, limits,
                  restart_idle, all_projects, project_arg, reload_later)
@@ -8417,6 +8584,28 @@ def reload_lines(rl):
     return lines
 
 
+def native_lines(res):
+    """The native build's line of an update summary, when it was built (or
+    would be)."""
+    nb = res.get("native")
+    if not isinstance(nb, dict):
+        return []
+    why = " (%s)" % nb["why"] if nb.get("why") else ""
+    if nb.get("would_build"):
+        return ["  native build: would build it again%s" % why]
+    if nb.get("built"):
+        return ["  native build: built again%s" % why]
+    gone = "every command runs in Python until it is built" if nb.get("removed") else \
+        "couldn't remove the old one (%s)" % nb.get("remove_error")
+    if nb.get("background"):
+        return ["  native build: building in the background%s, log in %s; %s"
+                % (why, nb.get("log"), gone)]
+    if nb.get("error"):
+        return ["  native build failed%s: %s; %s (the next update tries again, or run "
+                "rust/install-native)" % (why, nb["error"], gone)]
+    return []
+
+
 def update_summary(res):
     """Short text lines for an update result, whatever its outcome, then a
     line for each relay found stuck on old code (restart_stuck_relays)."""
@@ -8455,7 +8644,7 @@ def update_outcome_lines(res):
         if res.get("reload"):
             lines.append("  %s, so:" % res["reload"].get("why", "Rex's config was stale"))
             lines += reload_lines(res["reload"])
-        lines += plugin_lines(res, quiet=True)
+        lines += plugin_lines(res, quiet=True) + native_lines(res)
         return lines + ["  " + n for n in res.get("notes") or []]
     lines = ["%srex-crew %s: %s -> %s (%s), %d commit(s), %d file(s)" % (
         where, "would update" if status == "would update" else "updated",
@@ -8464,13 +8653,13 @@ def update_outcome_lines(res):
         len(res.get("files") or []))]
     if status == "would update":
         lines += ["  " + c for c in (res.get("commits") or [])[:10]]
-        return lines
+        return lines + native_lines(res)
     return lines + update_detail_lines(res)
 
 
 def update_detail_lines(res):
     """The lines after an update's first: Rex, the plugin, relays, restarts."""
-    lines = reload_lines(res.get("reload") or {}) + plugin_lines(res)
+    lines = reload_lines(res.get("reload") or {}) + plugin_lines(res) + native_lines(res)
     relays = res.get("relays")
     if relays:
         by = {}
@@ -8591,6 +8780,12 @@ def cmd_update(args):
         raise CrewError("%d of %d update(s) didn't go through" % (
             sum(r.get("status") in ("refused", "failed", "error") for r in results),
             len(results)))
+    unbuilt = sum(isinstance(r.get("native"), dict) and bool(r["native"].get("error"))
+                  for r in results)
+    if unbuilt:
+        sys.stdout.flush()
+        raise CrewError("the native build failed%s" % (
+            "" if len(results) == 1 else " on %d of %d" % (unbuilt, len(results))))
 
 
 def cmd_projects(args):

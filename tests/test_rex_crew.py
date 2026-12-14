@@ -2494,6 +2494,37 @@ class OutlivingEnvTest(TempHomeCase):
 
 
 class UpdateSafetyTest(TempHomeCase):
+    def test_a_native_build_that_takes_too_long_is_ended_whole(self):
+        # cargo and rustc are rust/install-native's children: a timeout ends
+        # them too, or they would hold the build folder's lock for minutes.
+        root = tempfile.mkdtemp(prefix="rc-native-", dir=self.home)
+        os.makedirs(os.path.join(root, "rust"))
+        os.makedirs(os.path.join(root, "libexec"))
+        pid_file = os.path.join(root, "child.pid")
+        script = os.path.join(root, "rust", "install-native")
+        with open(script, "w") as f:
+            f.write("#!/bin/sh\nsleep 60 &\necho $! > %s\nsleep 60\n" % shlex.quote(pid_file))
+        os.chmod(script, 0o755)
+        native = os.path.join(root, "libexec", "rex-crew-native")
+        with open(native, "w") as f:
+            f.write("old")
+        out = rc.build_native(root, "the update changed rust/", 1)
+        self.assertEqual(out, {"why": "the update changed rust/", "error": "no build within 1s",
+                               "removed": native})
+        with open(pid_file) as f:
+            child = int(f.read())
+        for _ in range(50):  # reaped by init a moment later
+            try:
+                os.kill(child, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            os.kill(child, signal.SIGKILL)
+            self.fail("the build's child %d outlived the timeout" % child)
+        self.assertFalse(os.path.exists(native))
+        self.assertTrue(os.path.exists(native + ".wanted"))
+
     def test_git_cant_prompt(self):
         seen = []
 
@@ -2525,7 +2556,8 @@ class UpdateSafetyTest(TempHomeCase):
 
     def test_action_budget_fits_the_lua_limit(self):
         a = rc.UPDATE_ACTION_LIMITS
-        self.assertLess(a["fetch"] + a["plugin_list"] + 2 * a["plugin"] + a["relays"], 220)
+        self.assertLess(a["fetch"] + a["plugin_list"] + 2 * a["plugin"] + a["relays"]
+                        + a["native"], 220)
         with open(os.path.join(ROOT, "rex", "rex_crew.lua")) as f:
             self.assertIn("crew(argv, 220, true)", f.read())
         seen = {}

@@ -133,6 +133,20 @@ machine.
   to tracked files, is on a branch without an upstream (merge `main` by
   hand, then run `rex-crew update` to apply it), has a detached HEAD, or has
   history that diverged from its upstream.
+- **Native build.** A checkout that has a native build
+  (`libexec/rex-crew-native`, from `rust/install-native`) gets it built
+  again by `rust/install-native` when it is stale: the update touched
+  `rust/`, it is older than a file it is built from (after a pull by hand),
+  or it reports another version; `--check` says it would. This needs `cargo`
+  (`~/.cargo/bin` is tried too). A build that fails or takes over 900 seconds
+  removes the old one, so every command runs in Python, and `update` exits 1;
+  it leaves `libexec/rex-crew-native.wanted`, so the next update builds it
+  again. From a Rex action (**Crew: Update rex-crew**), which can't wait for
+  cargo, the old build is removed at once and the new one is built in the
+  background (its output in `native-build.log` in rex-crew's state folder).
+  A checkout that never had a native build needs no `cargo`. A command
+  started in the instant the old build is removed can fail once; run it
+  again.
 - **Git.** Hooks in the checkout run as with a normal `git merge`. The update
   never prompts: git gets no terminal, and ssh runs in batch mode (unless you
   set your own ssh command), so a key that needs a passphrase makes it fail

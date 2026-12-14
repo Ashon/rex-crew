@@ -795,7 +795,17 @@ cost.
     a checkout alike. In a checkout, `install.sh` and `update` build with `cargo build --release
     --locked`, run the built binary's `version` and check that it matches the stub's `VERSION`,
     then copy it to `libexec/rex-crew-native.tmp` and rename it into place. A relay never runs
-    cargo's `target/` file, which cargo rewrites in place. `libexec/rex-crew-native` goes in the
+    cargo's `target/` file, which cargo rewrites in place. `update` does it (`rust/install-native`,
+    in its own process group, all of it ended on a timeout) in a checkout that has a native
+    build, when it is stale: the update touched `rust/`, it is older than `bin/rex-crew`,
+    `rust/build.rs`, `rust/Cargo.toml`, `Cargo.lock` or a `rust/src` file (the tests'
+    `stale()` rule), or it reports another version (the leader, 2026-12-15; in the frozen
+    Python too, as the switch needs it). Until phase 8 a build that fails removes the stale
+    binary, so the stub runs everything in Python, leaves `libexec/rex-crew-native.wanted`
+    (a missing binary is built again only with it, so a checkout that never had one needs no
+    cargo), and `update` exits 1; after phase 8 it keeps the old one and fails loudly. A Rex
+    action (`--reload-later`) removes the stale binary at once and builds detached, its output
+    in `native-build.log` in the state folder; the build removes the marker when it installs. `libexec/rex-crew-native` goes in the
     repository's `.gitignore`, so a built binary never shows up as a change in a checkout.
   - Measured with `/usr/bin/true` as the native side:
     - a direct exec: 2.0 ms;
