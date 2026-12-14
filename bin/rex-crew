@@ -430,7 +430,7 @@ def read_json(path, default=None):
             return json.load(f)
     except OSError:
         return default  # missing, or unreadable inside an agent's sandbox
-    except json.JSONDecodeError as e:
+    except ValueError as e:  # not JSON, or not UTF-8 (UnicodeDecodeError)
         raise CrewError("%s is not valid JSON: %s" % (path, e))
 
 
@@ -549,6 +549,8 @@ class Rex:
                                capture_output=True, text=True, timeout=30)
         except subprocess.TimeoutExpired:
             raise CrewError("rex %s timed out" % " ".join(args[:3]))
+        except OSError as e:  # REX_BIN names a file that's gone, or can't run
+            raise CrewError("can't run rex at %s: %s" % (self.bin, e.strerror or e))
         if check and p.returncode != 0:
             msg = (p.stderr or p.stdout).strip() or "exit status %d" % p.returncode
             raise CrewError("rex %s: %s" % (" ".join(args[:3]), msg))
@@ -6566,6 +6568,35 @@ def plain_overview_rows(rows):
     return out
 
 
+def is_number(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def clean_overview_row(r):
+    """A row from another host (its answer, or our cache of it) with the
+    fields overview uses, each of the right type; None for one without a
+    name. Another host's rex-crew may be older, newer, or broken."""
+    if not isinstance(r, dict) or not isinstance(r.get("name"), str) or not r["name"]:
+        return None
+    text = lambda v: v if isinstance(v, str) else None
+    crew, counts, tab = r.get("crew"), r.get("counts"), r.get("tab")
+    row = {"name": r["name"], "root": text(r.get("root")), "kind": text(r.get("kind")),
+           "crew": [c for c in crew if isinstance(c, str)] if isinstance(crew, list) else [],
+           "tab": tab if tab is None or isinstance(tab, bool) else bool(tab),
+           "counts": {k: v for k, v in counts.items() if isinstance(v, int) and
+                      not isinstance(v, bool)} if isinstance(counts, dict) else {},
+           "mail": r["mail"] if isinstance(r.get("mail"), int) and
+           not isinstance(r["mail"], bool) else 0,
+           "leader": text(r.get("leader"))}
+    if r.get("plain") is True:
+        row["plain"] = True
+    return row
+
+
+def clean_overview_rows(rows):
+    return [c for c in (clean_overview_row(r) for r in rows) if c is not None]
+
+
 def host_overview(rex_bin, host, timeout):
     """(host_id, rows) from another host's crew_overview, or from its
     crew_projects when its rex-crew is older (plain rows). Raises CrewError."""
@@ -6577,7 +6608,7 @@ def host_overview(rex_bin, host, timeout):
             raise
         left = max(0.3, timeout - (mono() - started))
         host_id, rows = host_projects(rex_bin, host, left, tabs=True)
-        return host_id, plain_overview_rows(rows)
+        return host_id, clean_overview_rows(plain_overview_rows(rows))
     if not isinstance(result, dict):
         raise CrewError("%s: unexpected answer from crew_overview" % host)
     rows = result.get("overview")
@@ -6589,7 +6620,7 @@ def host_overview(rex_bin, host, timeout):
         rows = []
     if not isinstance(rows, list):
         raise CrewError("%s: unexpected answer from crew_overview" % host)
-    return result.get("host_id"), [r for r in rows if isinstance(r, dict) and r.get("name")]
+    return result.get("host_id"), clean_overview_rows(rows)
 
 
 def overview_rows(rex_bin=None, hosts=None, budget=None, fetch=None, now=None):
@@ -6622,7 +6653,10 @@ def overview_rows(rex_bin=None, hosts=None, budget=None, fetch=None, now=None):
     rows = local_overview_rows()  # meanwhile
     for t in threads:
         t.join(max(0.0, deadline - mono()))
-    cache = read_json(overview_cache_path(), {}) if hosts else {}
+    try:
+        cache = read_json(overview_cache_path(), {}) if hosts else {}
+    except CrewError:  # not JSON: our own cache, best effort; the next answer rewrites it
+        cache = {}
     cache = cache if isinstance(cache, dict) else {}
     changed = False
     for order, h in enumerate(hosts, 1):
@@ -6634,9 +6668,12 @@ def overview_rows(rex_bin=None, hosts=None, budget=None, fetch=None, now=None):
             cache[h] = {"at": now, "rows": value[1]}
             changed = True
         else:
-            old = cache.get(h) or {}
-            if old.get("rows") is not None and 0 <= now - float(old.get("at") or 0) < OVERVIEW_KEEP:
-                got = [label_row(dict(r, stale=True, stale_why=value), h) for r in old["rows"]]
+            old = cache.get(h)
+            old = old if isinstance(old, dict) else {}
+            at, kept = old.get("at"), old.get("rows")
+            if isinstance(kept, list) and is_number(at) and 0 <= now - at < OVERVIEW_KEEP:
+                got = [label_row(dict(r, stale=True, stale_why=value), h)
+                       for r in clean_overview_rows(kept)]
             else:
                 got = [label_row({"name": host_short(h), "error": "host not answering",
                                   "why": value, "crew": []}, h)]

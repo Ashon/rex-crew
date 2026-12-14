@@ -212,11 +212,33 @@ def tree(base):
     return found
 
 
+def concurrent(call):
+    """A rex call made beside others (each host is asked on its own thread,
+    and whoami beside them): its place among the calls isn't fixed."""
+    argv = call.get("argv") or []
+    return "-S" in argv or "whoami" in argv
+
+
 def calls(path):
+    """The rex calls in order, the concurrent ones (sorted) last."""
     if not os.path.exists(path):
         return []
     with open(path) as f:
-        return [json.loads(line) for line in f if line.strip()]
+        found = [json.loads(line) for line in f if line.strip()]
+    rest = sorted((c for c in found if concurrent(c)), key=lambda c: json.dumps(c, sort_keys=True))
+    return [c for c in found if not concurrent(c)] + rest
+
+
+def unordered_world(data):
+    """rex-world.json with remote_do sorted: hosts are asked at once."""
+    try:
+        world = json.loads(data.decode("utf-8"))
+    except ValueError:
+        return data
+    if isinstance(world, dict) and isinstance(world.get("remote_do"), list):
+        world["remote_do"].sort(key=lambda d: json.dumps(d, sort_keys=True))
+        return json.dumps(world, indent=1).encode()
+    return data
 
 
 def run(scenario, sides, folder, stage=None):
@@ -233,7 +255,10 @@ def run(scenario, sides, folder, stage=None):
             scenario(case)
             if case._fake is not None:
                 case._fake.save()
-            got = {"steps": case.steps, "tree": tree(case.base),
+            found = tree(case.base)
+            if "rex-world.json" in found:
+                found["rex-world.json"] = unordered_world(found["rex-world.json"])
+            got = {"steps": case.steps, "tree": found,
                    "rex": calls(case.rex_log), "detached": case.detached_cut(),
                    "error": None}
         except Exception as e:  # a scenario's own assertion, or a crash
@@ -466,6 +491,39 @@ def statusline_claude(t):
     t.run_cli("statusline", "--set-base", "default", "--machine")
     t.run_cli("statusline", "--machine")  # exit 1
     t.run_cli("statusline", "--remove", cwd=root)
+
+
+@scenario
+def overview(t):
+    t.run_cli("overview")  # no projects yet
+    root = t.init_crew()
+    t.init_crew("closed")
+    b = t.crew_tab()
+    rex = t.fake_rex()
+    rex.blocks[b["dev"]]["status"] = [{"state": "working", "updated_at": "1"}]
+    t.run_cli("report", "--from", "dev", "done", cwd=root)
+    t.run_cli("overview")
+    t.run_cli("overview", "--json")
+    statusline_snapshot(t, {"leader": "blocked", "dev": "idle", "rev": "-"},
+                        window_id=rex.blocks[b["leader"]]["window_id"])
+    t.run_cli("overview")
+    rows = [{"name": "api", "root": "/srv/api", "kind": "repo", "crew": ["dev"], "tab": True,
+             "counts": {"working": 1, "error": 1}, "mail": 2, "leader": "idle"}]
+    rex.remotes.update({
+        "new.ts.net": {"answers": {"do crew_overview": {"host_id": "h-new",
+                                                        "overview": json.dumps(rows)}}},
+        "old.ts.net": {"answers": {
+            "do crew_overview": {"code": 1, "err": "error: no action named crew_overview"},
+            "do crew_projects": {"host_id": "h-old", "projects": [
+                {"name": "legacy", "tab": {"window_id": "w"}}, {"name": "plain"}]}}},
+        "self.ts.net": {"answers": {"do crew_overview": {"host_id": "fake-host",
+                                                         "overview": rows}}}})
+    hosts = {"REX_CREW_HOSTS": "new.ts.net old.ts.net self.ts.net gone.ts.net"}
+    t.run_cli("overview", "--all-hosts", env=hosts)
+    t.run_cli("overview", "--all-hosts", "--json", env=hosts)
+    del rex.remotes["new.ts.net"]  # gone: its last answer, stale
+    t.run_cli("overview", "--all-hosts", env=hosts)
+    t.run_cli("overview", "--all-hosts", "--budget", "0.8", "--json", env=hosts)
 
 
 @scenario

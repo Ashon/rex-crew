@@ -69,6 +69,16 @@ class ValidateConfigTest(CliCase):
         self.assertIn("is not valid JSON", self.refused("{nope"))
         self.assertEqual(self.rex_calls(), [])
 
+    def test_not_utf8(self):
+        # A traceback (UnicodeDecodeError) before 1-2b.
+        self.write("")
+        with open(self.path, "wb") as f:
+            f.write(b'{"crew": [], "x": "\xff"}')
+        r = self.fails("-p", self.root, "config")
+        self.assertEqual(r.out, "")
+        self.assertTrue(r.err.startswith("rex-crew: %s is not valid JSON: " % self.path), r)
+        self.assertEqual(r.err.count("\n"), 1, r)
+
 
 if __name__ == "__main__":
     unittest.main()
