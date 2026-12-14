@@ -745,6 +745,30 @@ def peek_and_restart(t):
     t.run_cli("status", cwd=root)
 
 
+@scenario
+def recrew_plans(t):
+    root = t.init_crew(crew=("dev:claude", "rev:codex", "oc:opencode"))
+    b = t.crew_tab()
+    t.fake_rex().blocks[b["rev"]]["status"] = [{"state": "working", "updated_at": "1"}]
+    plan = t.path("plan.json")
+    with open(plan, "w") as f:
+        json.dump({"crew": [{"name": "dev", "model": "opus", "role": "builds"},
+                            {"name": "rev", "effort": "high"},
+                            {"name": "qa", "agent": "codex", "role": "QA"}],
+                   "leader": {"effort": "high"}}, f)
+    t.run_cli("recrew", "--plan", plan, "--dry-run", cwd=root)
+    t.run_cli("recrew", "--plan", plan, "--dry-run", "--json", cwd=root)
+    t.run_cli("recrew", "--plan", plan, "--close", cwd=root, env={"REX_BLOCK": b["leader"]})
+    t.run_cli("recrew", "--apply-pending", cwd=root)
+    t.fake_rex().blocks[b["rev"]]["status"] = [{"state": "idle", "updated_at": "2"}]
+    t.run_cli("recrew", "--apply-pending", "--json", cwd=root)
+    t.run_cli("status", cwd=root)
+    t.run_cli("log", cwd=root)
+    # Last: a known difference, and parity checks nothing after one.
+    t.run_cli("recrew", "--plan", "-", "--dry-run", cwd=root, known="recrew-role-not-str",
+              stdin=json.dumps({"crew": [{"name": "dev", "role": 5}]}))
+
+
 def state_file(t, name, *lines):
     """Write a file under the state's projects folder: each line as it is
     (bytes) or as JSON."""

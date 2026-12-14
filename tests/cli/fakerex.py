@@ -332,7 +332,9 @@ if args[:1] in (["send"], ["send-key"]):
         line, block["line"] = block.get("line", ""), ""
         block.setdefault("ran", []).append(line)
         words = line.split()
-        if words and block.get("on_run", "start") == "start":
+        # A shell builtin (`cd DIR`, as a re-crew types before a restart in
+        # another folder) leaves the shell in front.
+        if words and words[0] not in ("cd", "export") and block.get("on_run", "start") == "start":
             pid = new_pid()
             name = os.path.basename(words[0])
             block["process"] = {"foreground": {"argv0": name, "name": name, "pid": pid}}

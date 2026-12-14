@@ -729,6 +729,16 @@ harm to live crews today, or what the switch itself needs, is still fixed in Pyt
   UTF-8 is read as surrogates that the `.in` write refuses, so no refresh starts (native: no
   input, and the refresh starts); a `transcript_path` that isn't a str is a file descriptor
   or a TypeError that drops the user's lines (native: none).
+- **Phase 7, `recrew`** (pinned by `tests/cli/test_recrew.py` and the golden
+  `tests/fixtures/cli/recrew.json`; the Python is frozen, so these are known differences in
+  `tests/cli/known_differences.py` that native `recrew` must meet): a `--plan FILE` that isn't
+  UTF-8 is "the plan isn't valid UTF-8" (Python: a UnicodeDecodeError traceback; the same
+  bytes on stdin got as far as the name check); a member name that isn't a string is
+  'plan: each member is a JSON object with a "name" (a string)' (Python: a TypeError
+  traceback); a role that isn't a string is refused (Python writes it to crew.json as it
+  came); the note "X runs at effort max, the costliest" isn't given for a member whose agent
+  takes no effort; changed args read as shell words (`args - -> --model haiku`; Python shows
+  `['--model', 'haiku']`), and args in crew.json that aren't strings as JSON.
 - **Other programs' output that isn't UTF-8** gives a traceback (UnicodeDecodeError from
   `subprocess.run(text=True)`, which also decodes with the locale's encoding). rex's own output
   is fixed (4.3). Left for the chunk that pins each command, to fix the same way (UTF-8,

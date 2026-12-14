@@ -29,6 +29,26 @@ PYTHON_KNOWN_DIFFERENCES = {
         "statusline",
         "a transcript_path that isn't a string is none; Python's os.path.getsize() takes "
         "an int as a file descriptor, and a list drops the user's lines"),
+    "recrew-plan-not-utf8": (
+        "recrew",
+        "a plan that isn't UTF-8 (a --plan FILE or stdin) is \"the plan isn't valid UTF-8\"; "
+        "Python reads a file with the locale's encoding (a UnicodeDecodeError traceback) and "
+        "lets stdin's bytes through to the name check"),
+    "recrew-member-name-not-str": (
+        "recrew",
+        "a member whose \"name\" isn't a string (or that isn't an object) is refused in one "
+        "line; Python's NAME_RE.match() is a TypeError traceback"),
+    "recrew-role-not-str": (
+        "recrew",
+        "a role that isn't a string is refused; Python writes it to crew.json as it came"),
+    "recrew-args-shell-words": (
+        "recrew",
+        "changed args are shown as shell words (--model haiku), and args in crew.json that "
+        "aren't strings as JSON; Python prints the Python list repr"),
+    "recrew-effort-note-no-effort-agent": (
+        "recrew",
+        "the \"runs at effort max, the costliest\" note isn't given for a member whose "
+        "agent takes no effort (OpenCode, a plain shell); Python gives it for every member"),
     "overview-mailbox-unreadable": (
         "overview",
         "a mailbox that can't be read (a folder in its place) is no mail; Python's "

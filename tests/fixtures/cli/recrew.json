@@ -1,0 +1,695 @@
+{
+ "about": "recrew --dry-run, text and JSON: what a plan would change and when (restart now, pending while a member works, a new session or the old one resumed, a role told, a plain shell left alone), its notes, and the plans it refuses. Applying it is tests/cli/test_recrew.py. The cases with \"known\" come last: the Python they differ on may apply a plan the native build refuses, and the cases after would see other files.",
+ "crew": {
+  "name": "demo",
+  "crew": [
+   "dev:claude",
+   "rev:codex",
+   "oc:opencode",
+   "sh:shell"
+  ],
+  "config": {
+   "crew": [
+    {
+     "name": "dev",
+     "agent": "claude",
+     "role": "builds"
+    },
+    {
+     "name": "rev",
+     "agent": "codex",
+     "role": "reviews"
+    },
+    {
+     "name": "oc",
+     "agent": "opencode",
+     "role": ""
+    },
+    {
+     "name": "sh",
+     "agent": "shell",
+     "role": ""
+    }
+   ]
+  }
+ },
+ "tab": {
+  "leader": "idle",
+  "dev": "idle",
+  "rev": "working",
+  "oc": "idle"
+ },
+ "dirs": [
+  "{root}/pkg"
+ ],
+ "files": {
+  "{claude}/settings.json": {
+   "effortLevel": "xhigh"
+  },
+  "{root}/plans/models.json": {
+   "crew": [
+    {
+     "name": "dev",
+     "model": "opus"
+    },
+    {
+     "name": "rev"
+    },
+    {
+     "name": "oc"
+    },
+    {
+     "name": "sh"
+    }
+   ]
+  }
+ },
+ "cases": [
+  {
+   "name": "nothing changes",
+   "args": [
+    "recrew",
+    "--plan",
+    "-",
+    "--dry-run"
+   ],
+   "stdin_json": {
+    "crew": [
+     {
+      "name": "dev"
+     },
+     {
+      "name": "rev"
+     },
+     {
+      "name": "oc"
+     },
+     {
+      "name": "sh"
+     }
+    ]
+   },
+   "code": 0,
+   "out": "re-crew demo (dry run; nothing changed):\n  = dev          unchanged\n  = rev          unchanged\n  = oc           unchanged\n  = sh           unchanged\n",
+   "err": ""
+  },
+  {
+   "name": "nothing changes (--json)",
+   "args": [
+    "recrew",
+    "--plan",
+    "-",
+    "--dry-run",
+    "--json"
+   ],
+   "stdin_json": {
+    "crew": [
+     {
+      "name": "dev"
+     },
+     {
+      "name": "rev"
+     },
+     {
+      "name": "oc"
+     },
+     {
+      "name": "sh"
+     }
+    ]
+   },
+   "code": 0,
+   "out": "{\n  \"diff\": {\n    \"added\": [],\n    \"removed\": [],\n    \"changed\": [],\n    \"role\": [],\n    \"same\": [\n      \"dev\",\n      \"rev\",\n      \"oc\",\n      \"sh\"\n    ],\n    \"leader\": {}\n  },\n  \"states\": {},\n  \"notes\": [],\n  \"dry_run\": true\n}\n",
+   "err": ""
+  },
+  {
+   "name": "from a file",
+   "args": [
+    "recrew",
+    "--plan",
+    "{root}/plans/models.json",
+    "--dry-run"
+   ],
+   "code": 0,
+   "out": "re-crew demo (dry run; nothing changed):\n  ~ dev          model - -> opus; restart now, session resumed\n  = rev          unchanged\n  = oc           unchanged\n  = sh           unchanged\n",
+   "err": ""
+  },
+  {
+   "name": "a model and an effort: restart now, or pending while it works",
+   "args": [
+    "recrew",
+    "--plan",
+    "-",
+    "--dry-run"
+   ],
+   "stdin_json": {
+    "crew": [
+     {
+      "name": "dev",
+      "model": "opus"
+     },
+     {
+      "name": "rev",
+      "effort": "high"
+     },
+     {
+      "name": "oc"
+     },
+     {
+      "name": "sh"
+     }
+    ]
+   },
+   "code": 0,
+   "out": "re-crew demo (dry run; nothing changed):\n  ~ dev          model - -> opus; restart now, session resumed\n  ~ rev          effort - -> high; restart pending (now working), session resumed\n  = oc           unchanged\n  = sh           unchanged\n",
+   "err": ""
+  },
+  {
+   "name": "a model and an effort: restart now, or pending while it works (--json)",
+   "args": [
+    "recrew",
+    "--plan",
+    "-",
+    "--dry-run",
+    "--json"
+   ],
+   "stdin_json": {
+    "crew": [
+     {
+      "name": "dev",
+      "model": "opus"
+     },
+     {
+      "name": "rev",
+      "effort": "high"
+     },
+     {
+      "name": "oc"
+     },
+     {
+      "name": "sh"
+     }
+    ]
+   },
+   "code": 0,
+   "out": "{\n  \"diff\": {\n    \"added\": [],\n    \"removed\": [],\n    \"changed\": [\n      {\n        \"name\": \"dev\",\n        \"fields\": {\n          \"model\": [\n            null,\n            \"opus\"\n          ]\n        },\n        \"fresh\": false,\n        \"cd\": null\n      },\n      {\n        \"name\": \"rev\",\n        \"fields\": {\n          \"effort\": [\n            null,\n            \"high\"\n          ]\n        },\n        \"fresh\": false,\n        \"cd\": null\n      }\n    ],\n    \"role\": [],\n    \"same\": [\n      \"oc\",\n      \"sh\"\n    ],\n    \"leader\": {}\n  },\n  \"states\": {\n    \"dev\": \"idle\",\n    \"rev\": \"working\"\n  },\n  \"notes\": [],\n  \"dry_run\": true\n}\n",
+   "err": ""
+  },
+  {
+   "name": "settings an agent ignores restart nothing",
+   "args": [
+    "recrew",
+    "--plan",
+    "-",
+    "--dry-run"
+   ],
+   "stdin_json": {
+    "crew": [
+     {
+      "name": "dev"
+     },
+     {
+      "name": "rev"
+     },
+     {
+      "name": "oc",
+      "effort": "high",
+      "model": "anthropic/claude-x"
+     },
+     {
+      "name": "sh"
+     }
+    ]
+   },
+   "code": 0,
+   "out": "re-crew demo (dry run; nothing changed):\n  = dev          unchanged\n  = rev          unchanged\n  = oc           unchanged\n  = sh           unchanged\n  note: oc: opencode has no effort option; it is ignored for this agent\n  note: oc: opencode has no model option; it is ignored for this agent\n",
+   "err": ""
+  },
+  {
+   "name": "another agent or folder: a new session",
+   "args": [
+    "recrew",
+    "--plan",
+    "-",
+    "--dry-run"
+   ],
+   "stdin_json": {
+    "crew": [
+     {
+      "name": "dev",
+      "agent": "codex"
+     },
+     {
+      "name": "rev",
+      "cwd": "pkg"
+     },
+     {
+      "name": "oc"
+     },
+     {
+      "name": "sh"
+     }
+    ]
+   },
+   "code": 0,
+   "out": "re-crew demo (dry run; nothing changed):\n  ~ dev          agent claude -> codex; restart now, new session\n  ~ rev          cwd {root} -> {root}/pkg; restart pending (now working), new session\n  = oc           unchanged\n  = sh           unchanged\n",
+   "err": ""
+  },
+  {
+   "name": "another agent or folder: a new session (--json)",
+   "args": [
+    "recrew",
+    "--plan",
+    "-",
+    "--dry-run",
+    "--json"
+   ],
+   "stdin_json": {
+    "crew": [
+     {
+      "name": "dev",
+      "agent": "codex"
+     },
+     {
+      "name": "rev",
+      "cwd": "pkg"
+     },
+     {
+      "name": "oc"
+     },
+     {
+      "name": "sh"
+     }
+    ]
+   },
+   "code": 0,
+   "out": "{\n  \"diff\": {\n    \"added\": [],\n    \"removed\": [],\n    \"changed\": [\n      {\n        \"name\": \"dev\",\n        \"fields\": {\n          \"agent\": [\n            \"claude\",\n            \"codex\"\n          ]\n        },\n        \"fresh\": true,\n        \"cd\": null\n      },\n      {\n        \"name\": \"rev\",\n        \"fields\": {\n          \"cwd\": [\n            \"{root}\",\n            \"{root}/pkg\"\n          ]\n        },\n        \"fresh\": true,\n        \"cd\": \"{root}/pkg\"\n      }\n    ],\n    \"role\": [],\n    \"same\": [\n      \"oc\",\n      \"sh\"\n    ],\n    \"leader\": {}\n  },\n  \"states\": {\n    \"dev\": \"idle\",\n    \"rev\": \"working\"\n  },\n  \"notes\": [],\n  \"dry_run\": true\n}\n",
+   "err": ""
+  },
+  {
+   "name": "a role alone: one message, none for a plain shell",
+   "args": [
+    "recrew",
+    "--plan",
+    "-",
+    "--dry-run"
+   ],
+   "stdin_json": {
+    "crew": [
+     {
+      "name": "dev",
+      "role": "leads the port"
+     },
+     {
+      "name": "rev"
+     },
+     {
+      "name": "oc"
+     },
+     {
+      "name": "sh",
+      "role": "runs the server"
+     }
+    ]
+   },
+   "code": 0,
+   "out": "re-crew demo (dry run; nothing changed):\n  r dev          role: builds -> leads the port; told in one message, no restart\n  r sh           role: (none) -> runs the server; a plain shell pane: no message\n  = rev          unchanged\n  = oc           unchanged\n",
+   "err": ""
+  },
+  {
+   "name": "added and removed",
+   "args": [
+    "recrew",
+    "--plan",
+    "-",
+    "--dry-run"
+   ],
+   "stdin_json": {
+    "crew": [
+     {
+      "name": "dev"
+     },
+     {
+      "name": "rev"
+     },
+     {
+      "name": "sh"
+     },
+     {
+      "name": "qa",
+      "agent": "codex",
+      "role": "QA",
+      "effort": "low"
+     }
+    ]
+   },
+   "code": 0,
+   "out": "re-crew demo (dry run; nothing changed):\n  + qa           codex     effort low (member), model - (agent default); opens as `up` would. Role: QA\n  - oc           removed; its pane closes with --close when idle (now idle)\n  = dev          unchanged\n  = rev          unchanged\n  = sh           unchanged\n",
+   "err": ""
+  },
+  {
+   "name": "added and removed (--json)",
+   "args": [
+    "recrew",
+    "--plan",
+    "-",
+    "--dry-run",
+    "--json"
+   ],
+   "stdin_json": {
+    "crew": [
+     {
+      "name": "dev"
+     },
+     {
+      "name": "rev"
+     },
+     {
+      "name": "sh"
+     },
+     {
+      "name": "qa",
+      "agent": "codex",
+      "role": "QA",
+      "effort": "low"
+     }
+    ]
+   },
+   "code": 0,
+   "out": "{\n  \"diff\": {\n    \"added\": [\n      {\n        \"name\": \"qa\",\n        \"agent\": \"codex\",\n        \"role\": \"QA\",\n        \"effort\": [\n          \"low\",\n          \"member\"\n        ],\n        \"model\": [\n          null,\n          \"agent default\"\n        ]\n      }\n    ],\n    \"removed\": [\n      \"oc\"\n    ],\n    \"changed\": [],\n    \"role\": [],\n    \"same\": [\n      \"dev\",\n      \"rev\",\n      \"sh\"\n    ],\n    \"leader\": {}\n  },\n  \"states\": {\n    \"oc\": \"idle\"\n  },\n  \"notes\": [],\n  \"dry_run\": true\n}\n",
+   "err": ""
+  },
+  {
+   "name": "an agent made a plain shell, a plain shell given an agent",
+   "args": [
+    "recrew",
+    "--plan",
+    "-",
+    "--dry-run"
+   ],
+   "stdin_json": {
+    "crew": [
+     {
+      "name": "dev",
+      "agent": "shell"
+     },
+     {
+      "name": "rev"
+     },
+     {
+      "name": "oc"
+     },
+     {
+      "name": "sh",
+      "agent": "claude"
+     }
+    ]
+   },
+   "code": 0,
+   "out": "re-crew demo (dry run; nothing changed):\n  ~ dev          agent claude -> shell; its agent stops now, then it stays a plain shell (nothing typed)\n  ~ sh           agent shell -> claude; restart pending (now working), new session\n  = rev          unchanged\n  = oc           unchanged\n",
+   "err": ""
+  },
+  {
+   "name": "a plain shell in another folder",
+   "args": [
+    "recrew",
+    "--plan",
+    "-",
+    "--dry-run"
+   ],
+   "stdin_json": {
+    "crew": [
+     {
+      "name": "dev"
+     },
+     {
+      "name": "rev"
+     },
+     {
+      "name": "oc"
+     },
+     {
+      "name": "sh",
+      "cwd": "pkg"
+     }
+    ]
+   },
+   "code": 0,
+   "out": "re-crew demo (dry run; nothing changed):\n  ~ sh           cwd {root} -> {root}/pkg; a plain shell pane: opens there next time, nothing typed\n  = dev          unchanged\n  = rev          unchanged\n  = oc           unchanged\n",
+   "err": ""
+  },
+  {
+   "name": "a bad name",
+   "args": [
+    "recrew",
+    "--plan",
+    "-",
+    "--dry-run"
+   ],
+   "stdin_json": {
+    "crew": [
+     {
+      "name": "Dev"
+     }
+    ]
+   },
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: plan: bad member name 'Dev' (a-z, 0-9, - and _; not all, crew, leader, user)\n"
+  },
+  {
+   "name": "an unknown key",
+   "args": [
+    "recrew",
+    "--plan",
+    "-"
+   ],
+   "stdin_json": {
+    "crew": [
+     {
+      "name": "dev",
+      "tab": "x"
+     }
+    ]
+   },
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: plan: dev has unknown key(s) tab (it takes agent, role, effort, model, cwd, args)\n"
+  },
+  {
+   "name": "a bad effort",
+   "args": [
+    "recrew",
+    "--plan",
+    "-"
+   ],
+   "stdin_json": {
+    "crew": [
+     {
+      "name": "rev",
+      "effort": "huge"
+     }
+    ]
+   },
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: codex takes effort none, minimal, low, medium, high, xhigh, max, ultra, not 'huge'\n"
+  },
+  {
+   "name": "a lone surrogate (strict JSON)",
+   "args": [
+    "recrew",
+    "--plan",
+    "-",
+    "--dry-run"
+   ],
+   "stdin": "{\"crew\": [{\"name\": \"dev\", \"role\": \"\\ud800\"}]}",
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: the plan is not valid JSON: a lone surrogate\n"
+  },
+  {
+   "name": "NaN (strict JSON)",
+   "args": [
+    "recrew",
+    "--plan",
+    "-"
+   ],
+   "stdin": "{\"crew\": [{\"name\": \"dev\", \"effort\": NaN}]}",
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: the plan is not valid JSON: NaN is not a number rex-crew reads\n"
+  },
+  {
+   "name": "not a plan",
+   "args": [
+    "recrew",
+    "--plan",
+    "-"
+   ],
+   "stdin": "[]",
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: the plan is a JSON object with \"crew\": a list of members ({\"name\", \"agent\", \"role\", \"effort\", \"model\", \"cwd\"})\n"
+  },
+  {
+   "name": "no plan",
+   "args": [
+    "recrew"
+   ],
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: give the new crew with --plan FILE (- for stdin), or --apply-pending\n"
+  },
+  {
+   "name": "the defaults and the leader",
+   "args": [
+    "recrew",
+    "--plan",
+    "-",
+    "--dry-run"
+   ],
+   "stdin_json": {
+    "crew": [
+     {
+      "name": "dev"
+     },
+     {
+      "name": "rev"
+     },
+     {
+      "name": "oc"
+     },
+     {
+      "name": "sh"
+     }
+    ],
+    "defaults": {
+     "effort": "max"
+    },
+    "leader": {
+     "model": "opus",
+     "effort": "high"
+    }
+   },
+   "code": 0,
+   "out": "re-crew demo (dry run; nothing changed):\n  ~ dev          effort xhigh (from {claude}/settings.json) -> max; restart now, session resumed\n  ~ rev          effort - -> max; restart pending (now working), session resumed\n  = oc           unchanged\n  = sh           unchanged\n  leader effort xhigh (from {claude}/settings.json) -> high: applies when the leader restarts (re-crew doesn't restart it)\n  leader model - -> opus: applies when the leader restarts (re-crew doesn't restart it)\n  note: dev runs at effort max, the costliest; keep it only if asked\n  note: rev runs at effort max, the costliest; keep it only if asked\n",
+   "err": "",
+   "known": "recrew-effort-note-no-effort-agent"
+  },
+  {
+   "name": "the defaults and the leader (--json)",
+   "args": [
+    "recrew",
+    "--plan",
+    "-",
+    "--dry-run",
+    "--json"
+   ],
+   "stdin_json": {
+    "crew": [
+     {
+      "name": "dev"
+     },
+     {
+      "name": "rev"
+     },
+     {
+      "name": "oc"
+     },
+     {
+      "name": "sh"
+     }
+    ],
+    "defaults": {
+     "effort": "max"
+    },
+    "leader": {
+     "model": "opus",
+     "effort": "high"
+    }
+   },
+   "code": 0,
+   "out": "{\n  \"diff\": {\n    \"added\": [],\n    \"removed\": [],\n    \"changed\": [\n      {\n        \"name\": \"dev\",\n        \"fields\": {\n          \"effort\": [\n            \"xhigh (from {claude}/settings.json)\",\n            \"max\"\n          ]\n        },\n        \"fresh\": false,\n        \"cd\": null\n      },\n      {\n        \"name\": \"rev\",\n        \"fields\": {\n          \"effort\": [\n            null,\n            \"max\"\n          ]\n        },\n        \"fresh\": false,\n        \"cd\": null\n      }\n    ],\n    \"role\": [],\n    \"same\": [\n      \"oc\",\n      \"sh\"\n    ],\n    \"leader\": {\n      \"effort\": [\n        \"xhigh (from {claude}/settings.json)\",\n        \"high\"\n      ],\n      \"model\": [\n        null,\n        \"opus\"\n      ]\n    }\n  },\n  \"states\": {\n    \"dev\": \"idle\",\n    \"rev\": \"working\"\n  },\n  \"notes\": [\n    \"dev runs at effort max, the costliest; keep it only if asked\",\n    \"rev runs at effort max, the costliest; keep it only if asked\"\n  ],\n  \"dry_run\": true\n}\n",
+   "err": "",
+   "known": "recrew-effort-note-no-effort-agent"
+  },
+  {
+   "name": "args",
+   "args": [
+    "recrew",
+    "--plan",
+    "-",
+    "--dry-run"
+   ],
+   "stdin_json": {
+    "crew": [
+     {
+      "name": "dev",
+      "args": [
+       "--model",
+       "haiku",
+       "--append-system-prompt",
+       "be brief"
+      ]
+     },
+     {
+      "name": "rev"
+     },
+     {
+      "name": "oc"
+     },
+     {
+      "name": "sh"
+     }
+    ]
+   },
+   "code": 0,
+   "out": "re-crew demo (dry run; nothing changed):\n  ~ dev          args - -> --model haiku --append-system-prompt 'be brief'; restart now, session resumed\n  = rev          unchanged\n  = oc           unchanged\n  = sh           unchanged\n",
+   "err": "",
+   "known": "recrew-args-shell-words"
+  },
+  {
+   "name": "a name that isn't a string",
+   "args": [
+    "recrew",
+    "--plan",
+    "-",
+    "--dry-run"
+   ],
+   "stdin_json": {
+    "crew": [
+     {
+      "name": 5
+     }
+    ]
+   },
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: plan: each member is a JSON object with a \"name\" (a string)\n",
+   "known": "recrew-member-name-not-str"
+  },
+  {
+   "name": "a role that isn't a string",
+   "args": [
+    "recrew",
+    "--plan",
+    "-"
+   ],
+   "stdin_json": {
+    "crew": [
+     {
+      "name": "dev",
+      "role": [
+       "x"
+      ]
+     }
+    ]
+   },
+   "code": 1,
+   "out": "",
+   "err": "rex-crew: plan: dev's role must be a string\n",
+   "known": "recrew-role-not-str"
+  }
+ ]
+}
