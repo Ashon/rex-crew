@@ -1,0 +1,223 @@
+{
+ "function": "parse_iso",
+ "about": "parse_iso(text) as seconds since the epoch, or null: strptime with %Y-%m-%dT%H:%M:%SZ (its regexes: case-insensitive, one- or two-digit fields, a space-padded day), then datetime's checks.",
+ "cases": [
+  {
+   "name": "the usual",
+   "args": [
+    "2026-01-02T03:04:05Z"
+   ],
+   "want": 1767323045
+  },
+  {
+   "name": "lowercase t and z",
+   "args": [
+    "2026-01-02t03:04:05z"
+   ],
+   "want": 1767323045
+  },
+  {
+   "name": "one-digit fields",
+   "args": [
+    "2026-1-2T3:4:5Z"
+   ],
+   "want": 1767323045
+  },
+  {
+   "name": "space-padded day",
+   "args": [
+    "2026-01- 2T03:04:05Z"
+   ],
+   "want": 1767323045
+  },
+  {
+   "name": "month 13",
+   "args": [
+    "2026-13-02T03:04:05Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "month 00",
+   "args": [
+    "2026-00-02T03:04:05Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "feb 29, leap year",
+   "args": [
+    "2024-02-29T00:00:00Z"
+   ],
+   "want": 1709164800
+  },
+  {
+   "name": "feb 29, not",
+   "args": [
+    "2026-02-29T00:00:00Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "feb 29, 1900",
+   "args": [
+    "1900-02-29T00:00:00Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "feb 29, 2000",
+   "args": [
+    "2000-02-29T00:00:00Z"
+   ],
+   "want": 951782400
+  },
+  {
+   "name": "day 31 in april",
+   "args": [
+    "2026-04-31T00:00:00Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "hour 24",
+   "args": [
+    "2026-01-02T24:00:00Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "second 60",
+   "args": [
+    "2026-01-02T03:04:60Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "second 61",
+   "args": [
+    "2026-01-02T03:04:61Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "second 62",
+   "args": [
+    "2026-01-02T03:04:62Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "minute 60",
+   "args": [
+    "2026-01-02T03:60:00Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "no Z",
+   "args": [
+    "2026-01-02T03:04:05"
+   ],
+   "want": null
+  },
+  {
+   "name": "an offset",
+   "args": [
+    "2026-01-02T03:04:05+00:00"
+   ],
+   "want": null
+  },
+  {
+   "name": "fractional seconds",
+   "args": [
+    "2026-01-02T03:04:05.5Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "trailing space",
+   "args": [
+    "2026-01-02T03:04:05Z "
+   ],
+   "want": null
+  },
+  {
+   "name": "leading space",
+   "args": [
+    " 2026-01-02T03:04:05Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "a space for T",
+   "args": [
+    "2026-01-02 03:04:05Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "three-digit day",
+   "args": [
+    "2026-01-002T03:04:05Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "year 0",
+   "args": [
+    "0000-01-01T00:00:00Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "year 1",
+   "args": [
+    "0001-01-01T00:00:00Z"
+   ],
+   "want": -62135596800
+  },
+  {
+   "name": "five-digit year",
+   "args": [
+    "20260-01-02T03:04:05Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "empty",
+   "args": [
+    ""
+   ],
+   "want": null
+  },
+  {
+   "name": "garbage",
+   "args": [
+    "yesterday"
+   ],
+   "want": null
+  },
+  {
+   "name": "day 0",
+   "args": [
+    "2026-01-00T00:00:00Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "hour 9 one digit",
+   "args": [
+    "2026-01-02T9:04:05Z"
+   ],
+   "want": 1767344645
+  },
+  {
+   "name": "day 3 then 1",
+   "args": [
+    "2026-01-3T03:04:05Z"
+   ],
+   "want": 1767409445
+  }
+ ]
+}

@@ -1,0 +1,90 @@
+{
+ "function": "now_iso",
+ "about": "now_iso() at a time.time() value: datetime.fromtimestamp(t, utc) (microseconds rounded half to even, which can carry a second), then %Y-%m-%dT%H:%M:%SZ.",
+ "cases": [
+  {
+   "name": "epoch",
+   "args": [
+    0.0
+   ],
+   "want": "1970-01-01T00:00:00Z"
+  },
+  {
+   "name": "the test clock",
+   "args": [
+    1767323045.0
+   ],
+   "want": "2026-01-02T03:04:05Z"
+  },
+  {
+   "name": "a fraction",
+   "args": [
+    1767323045.75
+   ],
+   "want": "2026-01-02T03:04:05Z"
+  },
+  {
+   "name": "just before a second",
+   "args": [
+    1767323045.9999993
+   ],
+   "want": "2026-01-02T03:04:05Z"
+  },
+  {
+   "name": "rounds up into the next second",
+   "args": [
+    1767323045.9999995
+   ],
+   "want": "2026-01-02T03:04:06Z"
+  },
+  {
+   "name": "half a microsecond, to even",
+   "args": [
+    1767323045.0000005
+   ],
+   "want": "2026-01-02T03:04:05Z"
+  },
+  {
+   "name": "leap day",
+   "args": [
+    1709164800.5
+   ],
+   "want": "2024-02-29T00:00:00Z"
+  },
+  {
+   "name": "end of a century leap",
+   "args": [
+    951782400.0
+   ],
+   "want": "2000-02-29T00:00:00Z"
+  },
+  {
+   "name": "year 2100",
+   "args": [
+    4102444799.0
+   ],
+   "want": "2099-12-31T23:59:59Z"
+  },
+  {
+   "name": "before the epoch",
+   "args": [
+    -1.5
+   ],
+   "want": "1969-12-31T23:59:58Z"
+  },
+  {
+   "name": "an int",
+   "args": [
+    1767323045
+   ],
+   "want": "2026-01-02T03:04:05Z"
+  },
+  {
+   "name": "far future",
+   "args": [
+    253402300799.0
+   ],
+   "want": "9999-12-31T23:59:59Z"
+  }
+ ]
+}

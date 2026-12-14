@@ -351,7 +351,7 @@ Keep them few and boring:
 
 | Crate | Why |
 |---|---|
-| `serde_json` with `preserve_order` | JSON. Insertion order matters for byte parity, since Python dicts keep it. Data stays `serde_json::Value` maps wherever files are read and rewritten, so unknown keys survive. Typed structs only for read-only views. |
+| `serde_json` with `preserve_order` and `float_roundtrip` | JSON. Insertion order matters for byte parity, since Python dicts keep it (a repeated key keeps its first place and its last value in both). `float_roundtrip` parses floats correctly rounded, as Python does. Data stays `serde_json::Value` maps wherever files are read and rewritten, so unknown keys survive. Typed structs only for read-only views. |
 | `libc` | `setsid` in `pre_exec`, `kill`, `getentropy` (for `token_hex`). Terminal checks use std's `IsTerminal`. |
 | `sha1_smol` (or ~80 lines vendored) | Two sha1 keys: the status line cache key (so Python and Rust panes share one cache entry), and the `src` of log entries migrated to the mailbox (`"log:" + sha1(...)` for entries without an id), which the dedup compares. |
 
@@ -428,6 +428,13 @@ fan-out uses one thread per host plus a deadline, the same as now.
   13 and 16.
 - **Random ids:** `token_hex(n)` with n = 4 (message and outbox ids), 12 and 16, from
   `getentropy`.
+- **Pinned by pure fixtures** (`tests/fixtures/pure`, read by `tests/test_fixtures.py` and by
+  `cargo test`): `json_dumps` (the four shapes, floats, escapes, key order), `now_iso` and
+  `parse_iso` (strptime's own reading of the format: one-digit fields, a space-padded day,
+  lowercase `t`/`z`), `text_width` and `cut_to_width`.
+- **A known difference:** "PATH is not valid JSON: DETAIL" gives Python's json wording as
+  DETAIL ("Expecting value: line 1 column 1 (char 0)") and serde's on the native side. Tests
+  compare up to the colon.
 
 ### 4.6 The relay's binary swap
 
@@ -590,9 +597,12 @@ implementation**. Today 137 test lines go through `cli()` or `main()`; the rest 
      built from this stub (`version`, `--ported`), runs every command its stub's PORTED names
      (`--native`), knows the same subcommands, links only system libraries (libSystem, and
      the libiconv the libc crate adds), refuses an unported command whole, reads argv as
-     bytes (non-UTF-8 arguments are shown as Python shows them, `\udcXX`), and dies by
-     SIGPIPE (141 in a shell, nothing printed) when its reader goes away: one output helper,
-     `rust/src/out.rs`, never a panic.
+     bytes (non-UTF-8 arguments are shown as Python shows them, `\udcXX`), reads `-h`
+     combinations as Python 3.9's argparse does, and dies by SIGPIPE (141 in a shell,
+     nothing printed) when its stdout's reader goes away: one output helper,
+     `rust/src/out.rs`, never a panic. SIGPIPE stays ignored otherwise, so a child that
+     exits without reading its stdin (a user's status line command) is an EPIPE to drop,
+     as in Python (`rust/src/proc.rs`).
 
 CI runs the CLI suite against both implementations and the parity runner on macOS (section 7).
 `tests/run.py` runs the suite in parallel (one process per test class).
@@ -620,6 +630,16 @@ Effort is in crew-days (one dev member, with reviewer time counted in).
 | 6 | `update` / `install-rex` | git and brew paths, limits and deadlines, Lua staleness + reload now or later, plugin sync, relay restart wait, `--host`/`--all-hosts`; init.lua managed lines | Update E2E (git and brew fakes); init.lua byte-preservation fixtures; a real Pro update | 7–9 |
 | 7 | `recrew` | Plan validation, diff (ignored settings), restarts and pending, `--close`, notes and wording | The re-crew E2E; the dry-run JSON matches | 5–7 |
 | 8 | The switch | `PORTED` = everything; the Python stays in `libexec/` behind `REX_CREW_IMPL=python` for one release (decision 8), then goes; `install-rex` stops writing `python =`; tests run against Rust only; README and skills say nothing about Python | One release with no Python run on the Pro and this Mac | 3–5 |
+
+Known Python crashes waiting for a phase. Each is fixed in Python (a one-line error and a test)
+by the chunk that pins that command before it is ported:
+
+- **Phase 3, `send` / `report`**: a message argument with bytes that aren't UTF-8
+  (`send dev $'hi\xff'`, `report --from dev $'done\xff'`) gives a traceback (UnicodeEncodeError
+  "surrogates not allowed", from the surrogateescape argv). `send` also leaves a partial
+  `….json.tmp` in the outbox. The fix: either refuse it in one line ("the message isn't valid
+  UTF-8") or decode with errors="replace". Remove the tmp file on any failed write. The native
+  side then matches.
 
 The total is roughly **65–85 crew-days**. Phases 0a–1 (≈ 20–30 days) remove the status line
 cost.

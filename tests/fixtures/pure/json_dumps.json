@@ -1,0 +1,1510 @@
+{
+ "function": "json_dumps",
+ "about": "json.dumps(value) in the four shapes bin/rex-crew writes (rust-port.md 4.5): pretty (indent=2, ensure_ascii=False; JSON files and --json), compact ((', ', ': '), ensure_ascii=False; jsonl lines, outbox files), compact-ascii (the default: rex payloads, sha1 inputs) and tight-ascii ((',', ':'): Claude --settings). Floats as Python's repr; ensure_ascii escapes DEL and everything past ASCII, astral characters as surrogate pairs; sort_keys sorts by code point.",
+ "cases": [
+  {
+   "name": "scalars, pretty",
+   "args": [
+    [
+     null,
+     true,
+     false,
+     0,
+     -1,
+     9223372036854775807,
+     -9223372036854775808,
+     18446744073709551615,
+     "",
+     "a"
+    ],
+    "pretty",
+    false
+   ],
+   "want": "[\n  null,\n  true,\n  false,\n  0,\n  -1,\n  9223372036854775807,\n  -9223372036854775808,\n  18446744073709551615,\n  \"\",\n  \"a\"\n]"
+  },
+  {
+   "name": "scalars, pretty, sort_keys",
+   "args": [
+    [
+     null,
+     true,
+     false,
+     0,
+     -1,
+     9223372036854775807,
+     -9223372036854775808,
+     18446744073709551615,
+     "",
+     "a"
+    ],
+    "pretty",
+    true
+   ],
+   "want": "[\n  null,\n  true,\n  false,\n  0,\n  -1,\n  9223372036854775807,\n  -9223372036854775808,\n  18446744073709551615,\n  \"\",\n  \"a\"\n]"
+  },
+  {
+   "name": "scalars, compact",
+   "args": [
+    [
+     null,
+     true,
+     false,
+     0,
+     -1,
+     9223372036854775807,
+     -9223372036854775808,
+     18446744073709551615,
+     "",
+     "a"
+    ],
+    "compact",
+    false
+   ],
+   "want": "[null, true, false, 0, -1, 9223372036854775807, -9223372036854775808, 18446744073709551615, \"\", \"a\"]"
+  },
+  {
+   "name": "scalars, compact, sort_keys",
+   "args": [
+    [
+     null,
+     true,
+     false,
+     0,
+     -1,
+     9223372036854775807,
+     -9223372036854775808,
+     18446744073709551615,
+     "",
+     "a"
+    ],
+    "compact",
+    true
+   ],
+   "want": "[null, true, false, 0, -1, 9223372036854775807, -9223372036854775808, 18446744073709551615, \"\", \"a\"]"
+  },
+  {
+   "name": "scalars, compact-ascii",
+   "args": [
+    [
+     null,
+     true,
+     false,
+     0,
+     -1,
+     9223372036854775807,
+     -9223372036854775808,
+     18446744073709551615,
+     "",
+     "a"
+    ],
+    "compact-ascii",
+    false
+   ],
+   "want": "[null, true, false, 0, -1, 9223372036854775807, -9223372036854775808, 18446744073709551615, \"\", \"a\"]"
+  },
+  {
+   "name": "scalars, compact-ascii, sort_keys",
+   "args": [
+    [
+     null,
+     true,
+     false,
+     0,
+     -1,
+     9223372036854775807,
+     -9223372036854775808,
+     18446744073709551615,
+     "",
+     "a"
+    ],
+    "compact-ascii",
+    true
+   ],
+   "want": "[null, true, false, 0, -1, 9223372036854775807, -9223372036854775808, 18446744073709551615, \"\", \"a\"]"
+  },
+  {
+   "name": "scalars, tight-ascii",
+   "args": [
+    [
+     null,
+     true,
+     false,
+     0,
+     -1,
+     9223372036854775807,
+     -9223372036854775808,
+     18446744073709551615,
+     "",
+     "a"
+    ],
+    "tight-ascii",
+    false
+   ],
+   "want": "[null,true,false,0,-1,9223372036854775807,-9223372036854775808,18446744073709551615,\"\",\"a\"]"
+  },
+  {
+   "name": "scalars, tight-ascii, sort_keys",
+   "args": [
+    [
+     null,
+     true,
+     false,
+     0,
+     -1,
+     9223372036854775807,
+     -9223372036854775808,
+     18446744073709551615,
+     "",
+     "a"
+    ],
+    "tight-ascii",
+    true
+   ],
+   "want": "[null,true,false,0,-1,9223372036854775807,-9223372036854775808,18446744073709551615,\"\",\"a\"]"
+  },
+  {
+   "name": "floats, pretty",
+   "args": [
+    [
+     0.0,
+     -0.0,
+     1.0,
+     12.5,
+     0.1,
+     1e+16,
+     1000000000000000.0,
+     1.5e+16,
+     1e-05,
+     0.0001,
+     1.25e-07,
+     1767323045.0,
+     1767323045.25,
+     0.3333333333333333,
+     1e+300,
+     -2.5e-300,
+     1.2345678901234568e+17,
+     3.0,
+     64.5,
+     99.99999999999999
+    ],
+    "pretty",
+    false
+   ],
+   "want": "[\n  0.0,\n  -0.0,\n  1.0,\n  12.5,\n  0.1,\n  1e+16,\n  1000000000000000.0,\n  1.5e+16,\n  1e-05,\n  0.0001,\n  1.25e-07,\n  1767323045.0,\n  1767323045.25,\n  0.3333333333333333,\n  1e+300,\n  -2.5e-300,\n  1.2345678901234568e+17,\n  3.0,\n  64.5,\n  99.99999999999999\n]"
+  },
+  {
+   "name": "floats, pretty, sort_keys",
+   "args": [
+    [
+     0.0,
+     -0.0,
+     1.0,
+     12.5,
+     0.1,
+     1e+16,
+     1000000000000000.0,
+     1.5e+16,
+     1e-05,
+     0.0001,
+     1.25e-07,
+     1767323045.0,
+     1767323045.25,
+     0.3333333333333333,
+     1e+300,
+     -2.5e-300,
+     1.2345678901234568e+17,
+     3.0,
+     64.5,
+     99.99999999999999
+    ],
+    "pretty",
+    true
+   ],
+   "want": "[\n  0.0,\n  -0.0,\n  1.0,\n  12.5,\n  0.1,\n  1e+16,\n  1000000000000000.0,\n  1.5e+16,\n  1e-05,\n  0.0001,\n  1.25e-07,\n  1767323045.0,\n  1767323045.25,\n  0.3333333333333333,\n  1e+300,\n  -2.5e-300,\n  1.2345678901234568e+17,\n  3.0,\n  64.5,\n  99.99999999999999\n]"
+  },
+  {
+   "name": "floats, compact",
+   "args": [
+    [
+     0.0,
+     -0.0,
+     1.0,
+     12.5,
+     0.1,
+     1e+16,
+     1000000000000000.0,
+     1.5e+16,
+     1e-05,
+     0.0001,
+     1.25e-07,
+     1767323045.0,
+     1767323045.25,
+     0.3333333333333333,
+     1e+300,
+     -2.5e-300,
+     1.2345678901234568e+17,
+     3.0,
+     64.5,
+     99.99999999999999
+    ],
+    "compact",
+    false
+   ],
+   "want": "[0.0, -0.0, 1.0, 12.5, 0.1, 1e+16, 1000000000000000.0, 1.5e+16, 1e-05, 0.0001, 1.25e-07, 1767323045.0, 1767323045.25, 0.3333333333333333, 1e+300, -2.5e-300, 1.2345678901234568e+17, 3.0, 64.5, 99.99999999999999]"
+  },
+  {
+   "name": "floats, compact, sort_keys",
+   "args": [
+    [
+     0.0,
+     -0.0,
+     1.0,
+     12.5,
+     0.1,
+     1e+16,
+     1000000000000000.0,
+     1.5e+16,
+     1e-05,
+     0.0001,
+     1.25e-07,
+     1767323045.0,
+     1767323045.25,
+     0.3333333333333333,
+     1e+300,
+     -2.5e-300,
+     1.2345678901234568e+17,
+     3.0,
+     64.5,
+     99.99999999999999
+    ],
+    "compact",
+    true
+   ],
+   "want": "[0.0, -0.0, 1.0, 12.5, 0.1, 1e+16, 1000000000000000.0, 1.5e+16, 1e-05, 0.0001, 1.25e-07, 1767323045.0, 1767323045.25, 0.3333333333333333, 1e+300, -2.5e-300, 1.2345678901234568e+17, 3.0, 64.5, 99.99999999999999]"
+  },
+  {
+   "name": "floats, compact-ascii",
+   "args": [
+    [
+     0.0,
+     -0.0,
+     1.0,
+     12.5,
+     0.1,
+     1e+16,
+     1000000000000000.0,
+     1.5e+16,
+     1e-05,
+     0.0001,
+     1.25e-07,
+     1767323045.0,
+     1767323045.25,
+     0.3333333333333333,
+     1e+300,
+     -2.5e-300,
+     1.2345678901234568e+17,
+     3.0,
+     64.5,
+     99.99999999999999
+    ],
+    "compact-ascii",
+    false
+   ],
+   "want": "[0.0, -0.0, 1.0, 12.5, 0.1, 1e+16, 1000000000000000.0, 1.5e+16, 1e-05, 0.0001, 1.25e-07, 1767323045.0, 1767323045.25, 0.3333333333333333, 1e+300, -2.5e-300, 1.2345678901234568e+17, 3.0, 64.5, 99.99999999999999]"
+  },
+  {
+   "name": "floats, compact-ascii, sort_keys",
+   "args": [
+    [
+     0.0,
+     -0.0,
+     1.0,
+     12.5,
+     0.1,
+     1e+16,
+     1000000000000000.0,
+     1.5e+16,
+     1e-05,
+     0.0001,
+     1.25e-07,
+     1767323045.0,
+     1767323045.25,
+     0.3333333333333333,
+     1e+300,
+     -2.5e-300,
+     1.2345678901234568e+17,
+     3.0,
+     64.5,
+     99.99999999999999
+    ],
+    "compact-ascii",
+    true
+   ],
+   "want": "[0.0, -0.0, 1.0, 12.5, 0.1, 1e+16, 1000000000000000.0, 1.5e+16, 1e-05, 0.0001, 1.25e-07, 1767323045.0, 1767323045.25, 0.3333333333333333, 1e+300, -2.5e-300, 1.2345678901234568e+17, 3.0, 64.5, 99.99999999999999]"
+  },
+  {
+   "name": "floats, tight-ascii",
+   "args": [
+    [
+     0.0,
+     -0.0,
+     1.0,
+     12.5,
+     0.1,
+     1e+16,
+     1000000000000000.0,
+     1.5e+16,
+     1e-05,
+     0.0001,
+     1.25e-07,
+     1767323045.0,
+     1767323045.25,
+     0.3333333333333333,
+     1e+300,
+     -2.5e-300,
+     1.2345678901234568e+17,
+     3.0,
+     64.5,
+     99.99999999999999
+    ],
+    "tight-ascii",
+    false
+   ],
+   "want": "[0.0,-0.0,1.0,12.5,0.1,1e+16,1000000000000000.0,1.5e+16,1e-05,0.0001,1.25e-07,1767323045.0,1767323045.25,0.3333333333333333,1e+300,-2.5e-300,1.2345678901234568e+17,3.0,64.5,99.99999999999999]"
+  },
+  {
+   "name": "floats, tight-ascii, sort_keys",
+   "args": [
+    [
+     0.0,
+     -0.0,
+     1.0,
+     12.5,
+     0.1,
+     1e+16,
+     1000000000000000.0,
+     1.5e+16,
+     1e-05,
+     0.0001,
+     1.25e-07,
+     1767323045.0,
+     1767323045.25,
+     0.3333333333333333,
+     1e+300,
+     -2.5e-300,
+     1.2345678901234568e+17,
+     3.0,
+     64.5,
+     99.99999999999999
+    ],
+    "tight-ascii",
+    true
+   ],
+   "want": "[0.0,-0.0,1.0,12.5,0.1,1e+16,1000000000000000.0,1.5e+16,1e-05,0.0001,1.25e-07,1767323045.0,1767323045.25,0.3333333333333333,1e+300,-2.5e-300,1.2345678901234568e+17,3.0,64.5,99.99999999999999]"
+  },
+  {
+   "name": "escapes, pretty",
+   "args": [
+    "q\" b\\ n\n r\r t\t b\b f\f nul\u0000 us\u001f del nbsp  sl/",
+    "pretty",
+    false
+   ],
+   "want": "\"q\\\" b\\\\ n\\n r\\r t\\t b\\b f\\f nul\\u0000 us\\u001f del nbsp  sl/\""
+  },
+  {
+   "name": "escapes, compact",
+   "args": [
+    "q\" b\\ n\n r\r t\t b\b f\f nul\u0000 us\u001f del nbsp  sl/",
+    "compact",
+    false
+   ],
+   "want": "\"q\\\" b\\\\ n\\n r\\r t\\t b\\b f\\f nul\\u0000 us\\u001f del nbsp  sl/\""
+  },
+  {
+   "name": "escapes, compact-ascii",
+   "args": [
+    "q\" b\\ n\n r\r t\t b\b f\f nul\u0000 us\u001f del nbsp  sl/",
+    "compact-ascii",
+    false
+   ],
+   "want": "\"q\\\" b\\\\ n\\n r\\r t\\t b\\b f\\f nul\\u0000 us\\u001f del\\u007f nbsp\\u00a0 sl/\""
+  },
+  {
+   "name": "escapes, tight-ascii",
+   "args": [
+    "q\" b\\ n\n r\r t\t b\b f\f nul\u0000 us\u001f del nbsp  sl/",
+    "tight-ascii",
+    false
+   ],
+   "want": "\"q\\\" b\\\\ n\\n r\\r t\\t b\\b f\\f nul\\u0000 us\\u001f del\\u007f nbsp\\u00a0 sl/\""
+  },
+  {
+   "name": "non-ascii, pretty",
+   "args": [
+    "한글 é ü ñ ß ★ ✉ … — ‍ ️ 🙂 👨‍👩‍👧 𝄞",
+    "pretty",
+    false
+   ],
+   "want": "\"한글 é ü ñ ß ★ ✉ … — ‍ ️ 🙂 👨‍👩‍👧 𝄞\""
+  },
+  {
+   "name": "non-ascii, compact",
+   "args": [
+    "한글 é ü ñ ß ★ ✉ … — ‍ ️ 🙂 👨‍👩‍👧 𝄞",
+    "compact",
+    false
+   ],
+   "want": "\"한글 é ü ñ ß ★ ✉ … — ‍ ️ 🙂 👨‍👩‍👧 𝄞\""
+  },
+  {
+   "name": "non-ascii, compact-ascii",
+   "args": [
+    "한글 é ü ñ ß ★ ✉ … — ‍ ️ 🙂 👨‍👩‍👧 𝄞",
+    "compact-ascii",
+    false
+   ],
+   "want": "\"\\ud55c\\uae00 \\u00e9 \\u00fc \\u00f1 \\u00df \\u2605 \\u2709 \\u2026 \\u2014 \\u200d \\ufe0f \\ud83d\\ude42 \\ud83d\\udc68\\u200d\\ud83d\\udc69\\u200d\\ud83d\\udc67 \\ud834\\udd1e\""
+  },
+  {
+   "name": "non-ascii, tight-ascii",
+   "args": [
+    "한글 é ü ñ ß ★ ✉ … — ‍ ️ 🙂 👨‍👩‍👧 𝄞",
+    "tight-ascii",
+    false
+   ],
+   "want": "\"\\ud55c\\uae00 \\u00e9 \\u00fc \\u00f1 \\u00df \\u2605 \\u2709 \\u2026 \\u2014 \\u200d \\ufe0f \\ud83d\\ude42 \\ud83d\\udc68\\u200d\\ud83d\\udc69\\u200d\\ud83d\\udc67 \\ud834\\udd1e\""
+  },
+  {
+   "name": "nested, pretty",
+   "args": [
+    {
+     "b": [
+      1,
+      {
+       "x": [],
+       "y": {}
+      },
+      [
+       []
+      ]
+     ],
+     "a": {
+      "é": 1.0,
+      "z": null,
+      "ü": [
+       true
+      ]
+     },
+     "": "",
+     "한": {
+      "k": "v"
+     }
+    },
+    "pretty",
+    false
+   ],
+   "want": "{\n  \"b\": [\n    1,\n    {\n      \"x\": [],\n      \"y\": {}\n    },\n    [\n      []\n    ]\n  ],\n  \"a\": {\n    \"é\": 1.0,\n    \"z\": null,\n    \"ü\": [\n      true\n    ]\n  },\n  \"\": \"\",\n  \"한\": {\n    \"k\": \"v\"\n  }\n}"
+  },
+  {
+   "name": "nested, pretty, sort_keys",
+   "args": [
+    {
+     "b": [
+      1,
+      {
+       "x": [],
+       "y": {}
+      },
+      [
+       []
+      ]
+     ],
+     "a": {
+      "é": 1.0,
+      "z": null,
+      "ü": [
+       true
+      ]
+     },
+     "": "",
+     "한": {
+      "k": "v"
+     }
+    },
+    "pretty",
+    true
+   ],
+   "want": "{\n  \"\": \"\",\n  \"a\": {\n    \"z\": null,\n    \"é\": 1.0,\n    \"ü\": [\n      true\n    ]\n  },\n  \"b\": [\n    1,\n    {\n      \"x\": [],\n      \"y\": {}\n    },\n    [\n      []\n    ]\n  ],\n  \"한\": {\n    \"k\": \"v\"\n  }\n}"
+  },
+  {
+   "name": "nested, compact",
+   "args": [
+    {
+     "b": [
+      1,
+      {
+       "x": [],
+       "y": {}
+      },
+      [
+       []
+      ]
+     ],
+     "a": {
+      "é": 1.0,
+      "z": null,
+      "ü": [
+       true
+      ]
+     },
+     "": "",
+     "한": {
+      "k": "v"
+     }
+    },
+    "compact",
+    false
+   ],
+   "want": "{\"b\": [1, {\"x\": [], \"y\": {}}, [[]]], \"a\": {\"é\": 1.0, \"z\": null, \"ü\": [true]}, \"\": \"\", \"한\": {\"k\": \"v\"}}"
+  },
+  {
+   "name": "nested, compact, sort_keys",
+   "args": [
+    {
+     "b": [
+      1,
+      {
+       "x": [],
+       "y": {}
+      },
+      [
+       []
+      ]
+     ],
+     "a": {
+      "é": 1.0,
+      "z": null,
+      "ü": [
+       true
+      ]
+     },
+     "": "",
+     "한": {
+      "k": "v"
+     }
+    },
+    "compact",
+    true
+   ],
+   "want": "{\"\": \"\", \"a\": {\"z\": null, \"é\": 1.0, \"ü\": [true]}, \"b\": [1, {\"x\": [], \"y\": {}}, [[]]], \"한\": {\"k\": \"v\"}}"
+  },
+  {
+   "name": "nested, compact-ascii",
+   "args": [
+    {
+     "b": [
+      1,
+      {
+       "x": [],
+       "y": {}
+      },
+      [
+       []
+      ]
+     ],
+     "a": {
+      "é": 1.0,
+      "z": null,
+      "ü": [
+       true
+      ]
+     },
+     "": "",
+     "한": {
+      "k": "v"
+     }
+    },
+    "compact-ascii",
+    false
+   ],
+   "want": "{\"b\": [1, {\"x\": [], \"y\": {}}, [[]]], \"a\": {\"\\u00e9\": 1.0, \"z\": null, \"\\u00fc\": [true]}, \"\": \"\", \"\\ud55c\": {\"k\": \"v\"}}"
+  },
+  {
+   "name": "nested, compact-ascii, sort_keys",
+   "args": [
+    {
+     "b": [
+      1,
+      {
+       "x": [],
+       "y": {}
+      },
+      [
+       []
+      ]
+     ],
+     "a": {
+      "é": 1.0,
+      "z": null,
+      "ü": [
+       true
+      ]
+     },
+     "": "",
+     "한": {
+      "k": "v"
+     }
+    },
+    "compact-ascii",
+    true
+   ],
+   "want": "{\"\": \"\", \"a\": {\"z\": null, \"\\u00e9\": 1.0, \"\\u00fc\": [true]}, \"b\": [1, {\"x\": [], \"y\": {}}, [[]]], \"\\ud55c\": {\"k\": \"v\"}}"
+  },
+  {
+   "name": "nested, tight-ascii",
+   "args": [
+    {
+     "b": [
+      1,
+      {
+       "x": [],
+       "y": {}
+      },
+      [
+       []
+      ]
+     ],
+     "a": {
+      "é": 1.0,
+      "z": null,
+      "ü": [
+       true
+      ]
+     },
+     "": "",
+     "한": {
+      "k": "v"
+     }
+    },
+    "tight-ascii",
+    false
+   ],
+   "want": "{\"b\":[1,{\"x\":[],\"y\":{}},[[]]],\"a\":{\"\\u00e9\":1.0,\"z\":null,\"\\u00fc\":[true]},\"\":\"\",\"\\ud55c\":{\"k\":\"v\"}}"
+  },
+  {
+   "name": "nested, tight-ascii, sort_keys",
+   "args": [
+    {
+     "b": [
+      1,
+      {
+       "x": [],
+       "y": {}
+      },
+      [
+       []
+      ]
+     ],
+     "a": {
+      "é": 1.0,
+      "z": null,
+      "ü": [
+       true
+      ]
+     },
+     "": "",
+     "한": {
+      "k": "v"
+     }
+    },
+    "tight-ascii",
+    true
+   ],
+   "want": "{\"\":\"\",\"a\":{\"z\":null,\"\\u00e9\":1.0,\"\\u00fc\":[true]},\"b\":[1,{\"x\":[],\"y\":{}},[[]]],\"\\ud55c\":{\"k\":\"v\"}}"
+  },
+  {
+   "name": "empty object, pretty",
+   "args": [
+    {},
+    "pretty",
+    false
+   ],
+   "want": "{}"
+  },
+  {
+   "name": "empty object, pretty, sort_keys",
+   "args": [
+    {},
+    "pretty",
+    true
+   ],
+   "want": "{}"
+  },
+  {
+   "name": "empty object, compact",
+   "args": [
+    {},
+    "compact",
+    false
+   ],
+   "want": "{}"
+  },
+  {
+   "name": "empty object, compact, sort_keys",
+   "args": [
+    {},
+    "compact",
+    true
+   ],
+   "want": "{}"
+  },
+  {
+   "name": "empty object, compact-ascii",
+   "args": [
+    {},
+    "compact-ascii",
+    false
+   ],
+   "want": "{}"
+  },
+  {
+   "name": "empty object, compact-ascii, sort_keys",
+   "args": [
+    {},
+    "compact-ascii",
+    true
+   ],
+   "want": "{}"
+  },
+  {
+   "name": "empty object, tight-ascii",
+   "args": [
+    {},
+    "tight-ascii",
+    false
+   ],
+   "want": "{}"
+  },
+  {
+   "name": "empty object, tight-ascii, sort_keys",
+   "args": [
+    {},
+    "tight-ascii",
+    true
+   ],
+   "want": "{}"
+  },
+  {
+   "name": "empty array, pretty",
+   "args": [
+    [],
+    "pretty",
+    false
+   ],
+   "want": "[]"
+  },
+  {
+   "name": "empty array, pretty, sort_keys",
+   "args": [
+    [],
+    "pretty",
+    true
+   ],
+   "want": "[]"
+  },
+  {
+   "name": "empty array, compact",
+   "args": [
+    [],
+    "compact",
+    false
+   ],
+   "want": "[]"
+  },
+  {
+   "name": "empty array, compact, sort_keys",
+   "args": [
+    [],
+    "compact",
+    true
+   ],
+   "want": "[]"
+  },
+  {
+   "name": "empty array, compact-ascii",
+   "args": [
+    [],
+    "compact-ascii",
+    false
+   ],
+   "want": "[]"
+  },
+  {
+   "name": "empty array, compact-ascii, sort_keys",
+   "args": [
+    [],
+    "compact-ascii",
+    true
+   ],
+   "want": "[]"
+  },
+  {
+   "name": "empty array, tight-ascii",
+   "args": [
+    [],
+    "tight-ascii",
+    false
+   ],
+   "want": "[]"
+  },
+  {
+   "name": "empty array, tight-ascii, sort_keys",
+   "args": [
+    [],
+    "tight-ascii",
+    true
+   ],
+   "want": "[]"
+  },
+  {
+   "name": "keys in insertion order, pretty",
+   "args": [
+    {
+     "z": 1,
+     "a": 2,
+     "m": {
+      "y": 1,
+      "b": 2
+     }
+    },
+    "pretty",
+    false
+   ],
+   "want": "{\n  \"z\": 1,\n  \"a\": 2,\n  \"m\": {\n    \"y\": 1,\n    \"b\": 2\n  }\n}"
+  },
+  {
+   "name": "keys in insertion order, pretty, sort_keys",
+   "args": [
+    {
+     "z": 1,
+     "a": 2,
+     "m": {
+      "y": 1,
+      "b": 2
+     }
+    },
+    "pretty",
+    true
+   ],
+   "want": "{\n  \"a\": 2,\n  \"m\": {\n    \"b\": 2,\n    \"y\": 1\n  },\n  \"z\": 1\n}"
+  },
+  {
+   "name": "keys in insertion order, compact",
+   "args": [
+    {
+     "z": 1,
+     "a": 2,
+     "m": {
+      "y": 1,
+      "b": 2
+     }
+    },
+    "compact",
+    false
+   ],
+   "want": "{\"z\": 1, \"a\": 2, \"m\": {\"y\": 1, \"b\": 2}}"
+  },
+  {
+   "name": "keys in insertion order, compact, sort_keys",
+   "args": [
+    {
+     "z": 1,
+     "a": 2,
+     "m": {
+      "y": 1,
+      "b": 2
+     }
+    },
+    "compact",
+    true
+   ],
+   "want": "{\"a\": 2, \"m\": {\"b\": 2, \"y\": 1}, \"z\": 1}"
+  },
+  {
+   "name": "keys in insertion order, compact-ascii",
+   "args": [
+    {
+     "z": 1,
+     "a": 2,
+     "m": {
+      "y": 1,
+      "b": 2
+     }
+    },
+    "compact-ascii",
+    false
+   ],
+   "want": "{\"z\": 1, \"a\": 2, \"m\": {\"y\": 1, \"b\": 2}}"
+  },
+  {
+   "name": "keys in insertion order, compact-ascii, sort_keys",
+   "args": [
+    {
+     "z": 1,
+     "a": 2,
+     "m": {
+      "y": 1,
+      "b": 2
+     }
+    },
+    "compact-ascii",
+    true
+   ],
+   "want": "{\"a\": 2, \"m\": {\"b\": 2, \"y\": 1}, \"z\": 1}"
+  },
+  {
+   "name": "keys in insertion order, tight-ascii",
+   "args": [
+    {
+     "z": 1,
+     "a": 2,
+     "m": {
+      "y": 1,
+      "b": 2
+     }
+    },
+    "tight-ascii",
+    false
+   ],
+   "want": "{\"z\":1,\"a\":2,\"m\":{\"y\":1,\"b\":2}}"
+  },
+  {
+   "name": "keys in insertion order, tight-ascii, sort_keys",
+   "args": [
+    {
+     "z": 1,
+     "a": 2,
+     "m": {
+      "y": 1,
+      "b": 2
+     }
+    },
+    "tight-ascii",
+    true
+   ],
+   "want": "{\"a\":2,\"m\":{\"b\":2,\"y\":1},\"z\":1}"
+  },
+  {
+   "name": "sort order by code point, pretty",
+   "args": [
+    {
+     "b": 1,
+     "B": 2,
+     "é": 3,
+     "e": 4,
+     "_": 5,
+     "1": 6,
+     "🙂": 7,
+     "ﬀ": 8
+    },
+    "pretty",
+    false
+   ],
+   "want": "{\n  \"b\": 1,\n  \"B\": 2,\n  \"é\": 3,\n  \"e\": 4,\n  \"_\": 5,\n  \"1\": 6,\n  \"🙂\": 7,\n  \"ﬀ\": 8\n}"
+  },
+  {
+   "name": "sort order by code point, pretty, sort_keys",
+   "args": [
+    {
+     "b": 1,
+     "B": 2,
+     "é": 3,
+     "e": 4,
+     "_": 5,
+     "1": 6,
+     "🙂": 7,
+     "ﬀ": 8
+    },
+    "pretty",
+    true
+   ],
+   "want": "{\n  \"1\": 6,\n  \"B\": 2,\n  \"_\": 5,\n  \"b\": 1,\n  \"e\": 4,\n  \"é\": 3,\n  \"ﬀ\": 8,\n  \"🙂\": 7\n}"
+  },
+  {
+   "name": "sort order by code point, compact",
+   "args": [
+    {
+     "b": 1,
+     "B": 2,
+     "é": 3,
+     "e": 4,
+     "_": 5,
+     "1": 6,
+     "🙂": 7,
+     "ﬀ": 8
+    },
+    "compact",
+    false
+   ],
+   "want": "{\"b\": 1, \"B\": 2, \"é\": 3, \"e\": 4, \"_\": 5, \"1\": 6, \"🙂\": 7, \"ﬀ\": 8}"
+  },
+  {
+   "name": "sort order by code point, compact, sort_keys",
+   "args": [
+    {
+     "b": 1,
+     "B": 2,
+     "é": 3,
+     "e": 4,
+     "_": 5,
+     "1": 6,
+     "🙂": 7,
+     "ﬀ": 8
+    },
+    "compact",
+    true
+   ],
+   "want": "{\"1\": 6, \"B\": 2, \"_\": 5, \"b\": 1, \"e\": 4, \"é\": 3, \"ﬀ\": 8, \"🙂\": 7}"
+  },
+  {
+   "name": "sort order by code point, compact-ascii",
+   "args": [
+    {
+     "b": 1,
+     "B": 2,
+     "é": 3,
+     "e": 4,
+     "_": 5,
+     "1": 6,
+     "🙂": 7,
+     "ﬀ": 8
+    },
+    "compact-ascii",
+    false
+   ],
+   "want": "{\"b\": 1, \"B\": 2, \"\\u00e9\": 3, \"e\": 4, \"_\": 5, \"1\": 6, \"\\ud83d\\ude42\": 7, \"\\ufb00\": 8}"
+  },
+  {
+   "name": "sort order by code point, compact-ascii, sort_keys",
+   "args": [
+    {
+     "b": 1,
+     "B": 2,
+     "é": 3,
+     "e": 4,
+     "_": 5,
+     "1": 6,
+     "🙂": 7,
+     "ﬀ": 8
+    },
+    "compact-ascii",
+    true
+   ],
+   "want": "{\"1\": 6, \"B\": 2, \"_\": 5, \"b\": 1, \"e\": 4, \"\\u00e9\": 3, \"\\ufb00\": 8, \"\\ud83d\\ude42\": 7}"
+  },
+  {
+   "name": "sort order by code point, tight-ascii",
+   "args": [
+    {
+     "b": 1,
+     "B": 2,
+     "é": 3,
+     "e": 4,
+     "_": 5,
+     "1": 6,
+     "🙂": 7,
+     "ﬀ": 8
+    },
+    "tight-ascii",
+    false
+   ],
+   "want": "{\"b\":1,\"B\":2,\"\\u00e9\":3,\"e\":4,\"_\":5,\"1\":6,\"\\ud83d\\ude42\":7,\"\\ufb00\":8}"
+  },
+  {
+   "name": "sort order by code point, tight-ascii, sort_keys",
+   "args": [
+    {
+     "b": 1,
+     "B": 2,
+     "é": 3,
+     "e": 4,
+     "_": 5,
+     "1": 6,
+     "🙂": 7,
+     "ﬀ": 8
+    },
+    "tight-ascii",
+    true
+   ],
+   "want": "{\"1\":6,\"B\":2,\"_\":5,\"b\":1,\"e\":4,\"\\u00e9\":3,\"\\ufb00\":8,\"\\ud83d\\ude42\":7}"
+  },
+  {
+   "name": "statusline key, pretty",
+   "args": [
+    [
+     "printf '한글 🙂\\n'",
+     "/Users/김/t.jsonl",
+     0,
+     "100",
+     {
+      "é": 1.0,
+      "z": 2,
+      "a": {
+       "ü": 0.5,
+       "u": null
+      }
+     },
+     "modèle-🙂"
+    ],
+    "pretty",
+    false
+   ],
+   "want": "[\n  \"printf '한글 🙂\\\\n'\",\n  \"/Users/김/t.jsonl\",\n  0,\n  \"100\",\n  {\n    \"é\": 1.0,\n    \"z\": 2,\n    \"a\": {\n      \"ü\": 0.5,\n      \"u\": null\n    }\n  },\n  \"modèle-🙂\"\n]"
+  },
+  {
+   "name": "statusline key, pretty, sort_keys",
+   "args": [
+    [
+     "printf '한글 🙂\\n'",
+     "/Users/김/t.jsonl",
+     0,
+     "100",
+     {
+      "é": 1.0,
+      "z": 2,
+      "a": {
+       "ü": 0.5,
+       "u": null
+      }
+     },
+     "modèle-🙂"
+    ],
+    "pretty",
+    true
+   ],
+   "want": "[\n  \"printf '한글 🙂\\\\n'\",\n  \"/Users/김/t.jsonl\",\n  0,\n  \"100\",\n  {\n    \"a\": {\n      \"u\": null,\n      \"ü\": 0.5\n    },\n    \"z\": 2,\n    \"é\": 1.0\n  },\n  \"modèle-🙂\"\n]"
+  },
+  {
+   "name": "statusline key, compact",
+   "args": [
+    [
+     "printf '한글 🙂\\n'",
+     "/Users/김/t.jsonl",
+     0,
+     "100",
+     {
+      "é": 1.0,
+      "z": 2,
+      "a": {
+       "ü": 0.5,
+       "u": null
+      }
+     },
+     "modèle-🙂"
+    ],
+    "compact",
+    false
+   ],
+   "want": "[\"printf '한글 🙂\\\\n'\", \"/Users/김/t.jsonl\", 0, \"100\", {\"é\": 1.0, \"z\": 2, \"a\": {\"ü\": 0.5, \"u\": null}}, \"modèle-🙂\"]"
+  },
+  {
+   "name": "statusline key, compact, sort_keys",
+   "args": [
+    [
+     "printf '한글 🙂\\n'",
+     "/Users/김/t.jsonl",
+     0,
+     "100",
+     {
+      "é": 1.0,
+      "z": 2,
+      "a": {
+       "ü": 0.5,
+       "u": null
+      }
+     },
+     "modèle-🙂"
+    ],
+    "compact",
+    true
+   ],
+   "want": "[\"printf '한글 🙂\\\\n'\", \"/Users/김/t.jsonl\", 0, \"100\", {\"a\": {\"u\": null, \"ü\": 0.5}, \"z\": 2, \"é\": 1.0}, \"modèle-🙂\"]"
+  },
+  {
+   "name": "statusline key, compact-ascii",
+   "args": [
+    [
+     "printf '한글 🙂\\n'",
+     "/Users/김/t.jsonl",
+     0,
+     "100",
+     {
+      "é": 1.0,
+      "z": 2,
+      "a": {
+       "ü": 0.5,
+       "u": null
+      }
+     },
+     "modèle-🙂"
+    ],
+    "compact-ascii",
+    false
+   ],
+   "want": "[\"printf '\\ud55c\\uae00 \\ud83d\\ude42\\\\n'\", \"/Users/\\uae40/t.jsonl\", 0, \"100\", {\"\\u00e9\": 1.0, \"z\": 2, \"a\": {\"\\u00fc\": 0.5, \"u\": null}}, \"mod\\u00e8le-\\ud83d\\ude42\"]"
+  },
+  {
+   "name": "statusline key, compact-ascii, sort_keys",
+   "args": [
+    [
+     "printf '한글 🙂\\n'",
+     "/Users/김/t.jsonl",
+     0,
+     "100",
+     {
+      "é": 1.0,
+      "z": 2,
+      "a": {
+       "ü": 0.5,
+       "u": null
+      }
+     },
+     "modèle-🙂"
+    ],
+    "compact-ascii",
+    true
+   ],
+   "want": "[\"printf '\\ud55c\\uae00 \\ud83d\\ude42\\\\n'\", \"/Users/\\uae40/t.jsonl\", 0, \"100\", {\"a\": {\"u\": null, \"\\u00fc\": 0.5}, \"z\": 2, \"\\u00e9\": 1.0}, \"mod\\u00e8le-\\ud83d\\ude42\"]"
+  },
+  {
+   "name": "statusline key, tight-ascii",
+   "args": [
+    [
+     "printf '한글 🙂\\n'",
+     "/Users/김/t.jsonl",
+     0,
+     "100",
+     {
+      "é": 1.0,
+      "z": 2,
+      "a": {
+       "ü": 0.5,
+       "u": null
+      }
+     },
+     "modèle-🙂"
+    ],
+    "tight-ascii",
+    false
+   ],
+   "want": "[\"printf '\\ud55c\\uae00 \\ud83d\\ude42\\\\n'\",\"/Users/\\uae40/t.jsonl\",0,\"100\",{\"\\u00e9\":1.0,\"z\":2,\"a\":{\"\\u00fc\":0.5,\"u\":null}},\"mod\\u00e8le-\\ud83d\\ude42\"]"
+  },
+  {
+   "name": "statusline key, tight-ascii, sort_keys",
+   "args": [
+    [
+     "printf '한글 🙂\\n'",
+     "/Users/김/t.jsonl",
+     0,
+     "100",
+     {
+      "é": 1.0,
+      "z": 2,
+      "a": {
+       "ü": 0.5,
+       "u": null
+      }
+     },
+     "modèle-🙂"
+    ],
+    "tight-ascii",
+    true
+   ],
+   "want": "[\"printf '\\ud55c\\uae00 \\ud83d\\ude42\\\\n'\",\"/Users/\\uae40/t.jsonl\",0,\"100\",{\"a\":{\"u\":null,\"\\u00fc\":0.5},\"z\":2,\"\\u00e9\":1.0},\"mod\\u00e8le-\\ud83d\\ude42\"]"
+  },
+  {
+   "name": "snapshot, pretty",
+   "args": [
+    {
+     "at": "2026-01-02T03:04:05Z",
+     "time": 1767323045.0,
+     "window_id": "window:x",
+     "outbox": 0,
+     "mail": 0,
+     "members": [
+      {
+       "name": "dev",
+       "state": "idle",
+       "msg": null,
+       "pending": 0
+      }
+     ]
+    },
+    "pretty",
+    false
+   ],
+   "want": "{\n  \"at\": \"2026-01-02T03:04:05Z\",\n  \"time\": 1767323045.0,\n  \"window_id\": \"window:x\",\n  \"outbox\": 0,\n  \"mail\": 0,\n  \"members\": [\n    {\n      \"name\": \"dev\",\n      \"state\": \"idle\",\n      \"msg\": null,\n      \"pending\": 0\n    }\n  ]\n}"
+  },
+  {
+   "name": "snapshot, pretty, sort_keys",
+   "args": [
+    {
+     "at": "2026-01-02T03:04:05Z",
+     "time": 1767323045.0,
+     "window_id": "window:x",
+     "outbox": 0,
+     "mail": 0,
+     "members": [
+      {
+       "name": "dev",
+       "state": "idle",
+       "msg": null,
+       "pending": 0
+      }
+     ]
+    },
+    "pretty",
+    true
+   ],
+   "want": "{\n  \"at\": \"2026-01-02T03:04:05Z\",\n  \"mail\": 0,\n  \"members\": [\n    {\n      \"msg\": null,\n      \"name\": \"dev\",\n      \"pending\": 0,\n      \"state\": \"idle\"\n    }\n  ],\n  \"outbox\": 0,\n  \"time\": 1767323045.0,\n  \"window_id\": \"window:x\"\n}"
+  },
+  {
+   "name": "snapshot, compact",
+   "args": [
+    {
+     "at": "2026-01-02T03:04:05Z",
+     "time": 1767323045.0,
+     "window_id": "window:x",
+     "outbox": 0,
+     "mail": 0,
+     "members": [
+      {
+       "name": "dev",
+       "state": "idle",
+       "msg": null,
+       "pending": 0
+      }
+     ]
+    },
+    "compact",
+    false
+   ],
+   "want": "{\"at\": \"2026-01-02T03:04:05Z\", \"time\": 1767323045.0, \"window_id\": \"window:x\", \"outbox\": 0, \"mail\": 0, \"members\": [{\"name\": \"dev\", \"state\": \"idle\", \"msg\": null, \"pending\": 0}]}"
+  },
+  {
+   "name": "snapshot, compact, sort_keys",
+   "args": [
+    {
+     "at": "2026-01-02T03:04:05Z",
+     "time": 1767323045.0,
+     "window_id": "window:x",
+     "outbox": 0,
+     "mail": 0,
+     "members": [
+      {
+       "name": "dev",
+       "state": "idle",
+       "msg": null,
+       "pending": 0
+      }
+     ]
+    },
+    "compact",
+    true
+   ],
+   "want": "{\"at\": \"2026-01-02T03:04:05Z\", \"mail\": 0, \"members\": [{\"msg\": null, \"name\": \"dev\", \"pending\": 0, \"state\": \"idle\"}], \"outbox\": 0, \"time\": 1767323045.0, \"window_id\": \"window:x\"}"
+  },
+  {
+   "name": "snapshot, compact-ascii",
+   "args": [
+    {
+     "at": "2026-01-02T03:04:05Z",
+     "time": 1767323045.0,
+     "window_id": "window:x",
+     "outbox": 0,
+     "mail": 0,
+     "members": [
+      {
+       "name": "dev",
+       "state": "idle",
+       "msg": null,
+       "pending": 0
+      }
+     ]
+    },
+    "compact-ascii",
+    false
+   ],
+   "want": "{\"at\": \"2026-01-02T03:04:05Z\", \"time\": 1767323045.0, \"window_id\": \"window:x\", \"outbox\": 0, \"mail\": 0, \"members\": [{\"name\": \"dev\", \"state\": \"idle\", \"msg\": null, \"pending\": 0}]}"
+  },
+  {
+   "name": "snapshot, compact-ascii, sort_keys",
+   "args": [
+    {
+     "at": "2026-01-02T03:04:05Z",
+     "time": 1767323045.0,
+     "window_id": "window:x",
+     "outbox": 0,
+     "mail": 0,
+     "members": [
+      {
+       "name": "dev",
+       "state": "idle",
+       "msg": null,
+       "pending": 0
+      }
+     ]
+    },
+    "compact-ascii",
+    true
+   ],
+   "want": "{\"at\": \"2026-01-02T03:04:05Z\", \"mail\": 0, \"members\": [{\"msg\": null, \"name\": \"dev\", \"pending\": 0, \"state\": \"idle\"}], \"outbox\": 0, \"time\": 1767323045.0, \"window_id\": \"window:x\"}"
+  },
+  {
+   "name": "snapshot, tight-ascii",
+   "args": [
+    {
+     "at": "2026-01-02T03:04:05Z",
+     "time": 1767323045.0,
+     "window_id": "window:x",
+     "outbox": 0,
+     "mail": 0,
+     "members": [
+      {
+       "name": "dev",
+       "state": "idle",
+       "msg": null,
+       "pending": 0
+      }
+     ]
+    },
+    "tight-ascii",
+    false
+   ],
+   "want": "{\"at\":\"2026-01-02T03:04:05Z\",\"time\":1767323045.0,\"window_id\":\"window:x\",\"outbox\":0,\"mail\":0,\"members\":[{\"name\":\"dev\",\"state\":\"idle\",\"msg\":null,\"pending\":0}]}"
+  },
+  {
+   "name": "snapshot, tight-ascii, sort_keys",
+   "args": [
+    {
+     "at": "2026-01-02T03:04:05Z",
+     "time": 1767323045.0,
+     "window_id": "window:x",
+     "outbox": 0,
+     "mail": 0,
+     "members": [
+      {
+       "name": "dev",
+       "state": "idle",
+       "msg": null,
+       "pending": 0
+      }
+     ]
+    },
+    "tight-ascii",
+    true
+   ],
+   "want": "{\"at\":\"2026-01-02T03:04:05Z\",\"mail\":0,\"members\":[{\"msg\":null,\"name\":\"dev\",\"pending\":0,\"state\":\"idle\"}],\"outbox\":0,\"time\":1767323045.0,\"window_id\":\"window:x\"}"
+  }
+ ]
+}

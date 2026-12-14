@@ -199,6 +199,18 @@ class BaseRefreshTest(CliCase):
         self.assertFalse(os.path.exists(old))
         self.assertTrue(os.path.exists(recent))
 
+    def test_a_command_that_never_reads_its_input(self):
+        # Claude's JSON is the command's stdin; one that exits without
+        # reading it (more than a pipe holds) must still be cached, not end
+        # the refresh (a native SIGPIPE would, rust-port.md 5.3 item 8).
+        os.makedirs(os.path.dirname(self.cache))
+        with open(self.cache + ".in", "w") as f:
+            json.dump(dict(self.INFO, pad="x" * (1 << 20)), f)
+        r = self.ok("statusline", "--claude-refresh", self.cache, "--key", "k",
+                    "--base-command", "echo base-statusline")
+        self.assertEqual((r.out, r.err), ("", ""))
+        self.assertEqual(self.read_json(self.cache)["lines"], ["base-statusline"])
+
     def test_a_failing_or_silent_command_caches_no_lines(self):
         os.makedirs(os.path.dirname(self.cache))  # the status line makes it first
         for command in ("exit 3", "true", "printf '\\n\\n'", "printf 'a\\n\\nb\\n\\n'"):

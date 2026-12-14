@@ -94,9 +94,13 @@ pub fn parse(args: &[OsString]) -> Parsed {
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_bytes();
-        if arg == b"-h" || arg == b"--help" || (arg.starts_with(b"-h") && !arg.starts_with(b"--")) {
-            // -hX is -h then X: the help wins.
+        if arg == b"-h" || arg == b"--help" {
             return Parsed::Help;
+        } else if arg.starts_with(b"-h") {
+            // -hX: -h, then X as more short options (Python 3.9's argparse).
+            return help_chain(&arg[2..], args.get(i + 1));
+        } else if let Some(v) = arg.strip_prefix(b"--help=") {
+            return Parsed::Usage(TOP_USAGE.to_string(), ignored_help(v));
         } else if arg == b"-p" || arg == b"--project" {
             match args.get(i + 1) {
                 Some(v) if !looks_like_option(v.as_bytes()) => {
@@ -140,22 +144,75 @@ pub fn parse(args: &[OsString]) -> Parsed {
     Parsed::Usage(TOP_USAGE.to_string(), String::new())
 }
 
-/// -h or --help among a subcommand's arguments, before any "--": argparse
-/// prints that subcommand's help, whatever else is there.
-pub fn wants_help(rest: &[OsString]) -> bool {
+fn ignored_help(explicit: &[u8]) -> String {
+    format!(
+        "argument -h/--help: ignored explicit argument '{}'",
+        shown(OsStr::from_bytes(explicit))
+    )
+}
+
+/// What argparse 3.9 makes of "-h" followed by more letters: each is
+/// another short option, run only once all of them are read. -h and -p
+/// are the only short options at the top: -hh is help, -hpX is help (X the
+/// project), -hp takes the next argument (and wants one); anything else
+/// (-hz, -h=x, -h-p) is "ignored explicit argument". (3.12 shows the help
+/// for -hz; decision 1ca026d7 picks one Python, and the rest compare by
+/// usage key.)
+fn help_chain(mut rest: &[u8], next: Option<&OsString>) -> Parsed {
+    loop {
+        match rest.first() {
+            None => return Parsed::Help,
+            Some(b'h') => rest = &rest[1..],
+            Some(b'p') if rest.len() > 1 => return Parsed::Help,
+            Some(b'p') => {
+                return match next {
+                    Some(v) if !looks_like_option(v.as_bytes()) => Parsed::Help,
+                    _ => Parsed::Usage(
+                        TOP_USAGE.to_string(),
+                        "argument -p/--project: expected one argument".to_string(),
+                    ),
+                }
+            }
+            Some(_) => {
+                let explicit = rest.strip_prefix(b"=").unwrap_or(rest);
+                return Parsed::Usage(TOP_USAGE.to_string(), ignored_help(explicit));
+            }
+        }
+    }
+}
+
+/// What a subcommand that has only -h makes of its arguments' help flags,
+/// before any "--", taken in order as argparse acts on them: None when
+/// there are none; Ok(()) to print its help (-h, --help, -hh...);
+/// Err(message) for -hX, -h=X or --help=X, a usage error with that
+/// subcommand's usage line. Whichever comes first wins.
+pub fn help_flag(rest: &[OsString]) -> Option<Result<(), String>> {
     for arg in rest {
         let a = arg.as_bytes();
         if a == b"--" {
-            return false;
+            break;
         }
-        if a == b"-h" || a == b"--help" {
-            return true;
-        }
+        let error = if let Some(v) = a.strip_prefix(b"--help=") {
+            Some(ignored_help(v))
+        } else if a.starts_with(b"-h") && !a.starts_with(b"--") {
+            let more = a[2..]
+                .iter()
+                .position(|&c| c != b'h')
+                .map(|at| &a[2 + at..]);
+            more.map(|m| ignored_help(m.strip_prefix(b"=").unwrap_or(m)))
+        } else if a == b"--help" {
+            None
+        } else {
+            continue;
+        };
+        return Some(error.map_or(Ok(()), Err));
     }
-    false
+    None
 }
 
-/// Print a usage error the way argparse does and exit 2.
+/// Print a usage error the way argparse does and exit 2. The "PROG: error:"
+/// line names the parser: "rex-crew", or "rex-crew COMMAND" for a
+/// subcommand's own usage line.
 pub fn usage_exit(usage: &str, message: &str) -> ! {
     if message.is_empty() {
         out::print(&format!(
@@ -163,7 +220,9 @@ pub fn usage_exit(usage: &str, message: &str) -> ! {
             usage
         ));
     } else {
-        out::eprint(&format!("{}\nrex-crew: error: {}\n", usage, message));
+        let prog = usage.strip_prefix("usage: ").unwrap_or(usage);
+        let prog = prog.split(" [").next().unwrap_or(prog);
+        out::eprint(&format!("{}\n{}: error: {}\n", usage, prog, message));
     }
     out::exit(2)
 }
@@ -242,7 +301,6 @@ mod tests {
         assert!(matches!(parse(&argv("-- version")), Parsed::Usage(_, m) if m.contains("'--'")));
         assert!(matches!(parse(&argv("")), Parsed::Usage(_, m) if m.is_empty()));
         assert_eq!(parse(&argv("-h")), Parsed::Help);
-        assert_eq!(parse(&argv("-hp version")), Parsed::Help);
     }
 
     #[test]
@@ -257,10 +315,62 @@ mod tests {
 
     #[test]
     fn help_anywhere_before_dashdash() {
-        assert!(wants_help(&argv("extra -h")));
-        assert!(wants_help(&argv("--help extra")));
-        assert!(!wants_help(&argv("-- -h")));
-        assert!(!wants_help(&argv("extra")));
+        assert_eq!(help_flag(&argv("extra -h")), Some(Ok(())));
+        assert_eq!(help_flag(&argv("--help extra")), Some(Ok(())));
+        assert_eq!(help_flag(&argv("-hhh")), Some(Ok(())));
+        assert_eq!(help_flag(&argv("-- -h")), None);
+        assert_eq!(help_flag(&argv("extra")), None);
+        let ignored = |x: &str| {
+            Some(Err(format!(
+                "argument -h/--help: ignored explicit argument '{}'",
+                x
+            )))
+        };
+        assert_eq!(help_flag(&argv("-hz")), ignored("z"));
+        assert_eq!(help_flag(&argv("-h=x")), ignored("x"));
+        assert_eq!(help_flag(&argv("-hhx")), ignored("x"));
+        assert_eq!(help_flag(&argv("--help=1")), ignored("1"));
+        assert_eq!(help_flag(&argv("-h -hz")), Some(Ok(())));
+        assert_eq!(help_flag(&argv("-hz -h")), ignored("z"));
+    }
+
+    #[test]
+    fn top_level_help_chains() {
+        let ignored = |x: &str| format!("argument -h/--help: ignored explicit argument '{}'", x);
+        for help in [
+            "-hp version",
+            "-hpx version",
+            "-hh version",
+            "-hpx",
+            "-hp=x version",
+            "-hp -1",
+        ] {
+            assert_eq!(parse(&argv(help)), Parsed::Help, "{}", help);
+        }
+        for (args, message) in [
+            ("-hz version", ignored("z")),
+            ("-hzp version", ignored("zp")),
+            ("-h=x", ignored("x")),
+            ("-h-p", ignored("-p")),
+            ("--help=x", ignored("x")),
+            ("--help=", ignored("")),
+            ("-p x --help=1", ignored("1")),
+            (
+                "-hp",
+                "argument -p/--project: expected one argument".to_string(),
+            ),
+            (
+                "-hp -x",
+                "argument -p/--project: expected one argument".to_string(),
+            ),
+        ] {
+            assert_eq!(
+                parse(&argv(args)),
+                Parsed::Usage(TOP_USAGE.to_string(), message),
+                "{}",
+                args
+            );
+        }
     }
 
     #[test]

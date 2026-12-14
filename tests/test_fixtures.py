@@ -94,7 +94,35 @@ def user_setup_options_case(text):
     return {"found": rc.user_setup_options(text, warn=warned.append), "warned": warned}
 
 
+JSON_SHAPES = {"pretty": {"indent": 2, "ensure_ascii": False}, "compact": {"ensure_ascii": False},
+               "compact-ascii": {}, "tight-ascii": {"separators": (",", ":")}}
+
+
+def json_dumps(value, shape, sort_keys):
+    """json.dumps in one of the four shapes bin/rex-crew writes."""
+    return json.dumps(value, sort_keys=sort_keys, **JSON_SHAPES[shape])
+
+
+def now_iso(ts):
+    """now_iso() with the clock at ts."""
+    saved = rc.wall
+    rc.wall = lambda: ts
+    try:
+        return rc.now_iso()
+    finally:
+        rc.wall = saved
+
+
+def parse_iso(text):
+    """parse_iso(), as seconds since the epoch."""
+    d = rc.parse_iso(text)
+    return None if d is None else int(d.timestamp())
+
+
 ADAPTERS = {
+    "json_dumps": json_dumps,
+    "now_iso": now_iso,
+    "parse_iso": parse_iso,
     "program_state": program_state,
     "user_setup_options": user_setup_options_case,
     "prompt_input": None,  # its cases name a screen file: see test_prompt_input

@@ -42,6 +42,31 @@ class NativeBinaryTest(unittest.TestCase):
         native = set(self.run_native("--native").stdout.split())
         self.assertLessEqual(ported, native)
 
+    def test_help_flags_as_argparse_reads_them(self):
+        # -h then more letters, --help=X, and -h among a subcommand's
+        # arguments: what Python 3.9's argparse does, by exit code and usage
+        # key (3.12 shows the help for -hz, -hzp and a subcommand's -hz: the
+        # native side follows 3.9, so those are compared only there).
+        same = ["-hp version", "-hpx version", "-hh version", "-hpx", "-hp=x version", "-hp",
+                "-hp -x", "-h=x", "-h-p", "--help=x", "--help=", "-p x --help=1", "-p x -h",
+                "version -h=x", "version --help=1", "version -h -hz", "version -hh",
+                "version extra -h", "version -- -h"]
+        only_39 = ["-hz version", "-hzp version", "version -hz", "version extra -hz",
+                   "version -hz -h"]
+        for args in same + (only_39 if sys.version_info[:2] == (3, 9) else []):
+            with self.subTest(args=args):
+                python = subprocess.run([sys.executable, DEFAULT_BIN] + args.split(),
+                                        capture_output=True, text=True,
+                                        env={"PATH": "/usr/bin:/bin", "REX_CREW_IMPL": "python",
+                                             "REX_CREW_HOME": "/nonexistent-state",
+                                             "REX_CREW_CONFIG_HOME": "/nonexistent-config"})
+                got = self.run_native(*args.split())
+                self.assertEqual(got.returncode, python.returncode)
+                if got.returncode == 2:
+                    self.assertEqual(usage_error_key(got.stderr), usage_error_key(python.stderr))
+                else:
+                    self.assertEqual(got.stdout.split("\n")[0], python.stdout.split("\n")[0])
+
     def test_bytes_that_arent_utf8(self):
         # Python decodes argv with surrogateescape and prints \udcXX.
         for args in ([b"version", b"\xff"], [b"send", b"dev", b"hi\xff"], [b"n\xffpe"]):
