@@ -1944,7 +1944,8 @@ class World:
         self._proc = {}
 
     def alive(self, block):
-        return bool(block) and block in self.blocks
+        # A pane id that isn't text (a state file changed by hand) is no pane.
+        return isinstance(block, str) and bool(block) and block in self.blocks
 
     def proc(self, block):
         if block not in self._proc:
@@ -2175,6 +2176,17 @@ def format_message(project, sender, target, text):
     return body + "\n(" + hint + ")"
 
 
+def submit_delay(preset):
+    """Seconds between pasting a message and pressing Enter. A "submit_delay"
+    that isn't a number of seconds, 0 or more, counts as the default (it was
+    a traceback after the paste, with Enter never pressed)."""
+    try:
+        delay = float(preset.get("submit_delay", 0.5))
+    except (TypeError, ValueError, OverflowError):
+        return 0.5
+    return delay if 0 <= delay < float("inf") else 0.5
+
+
 def try_deliver(rex, project, world, target, text, force=False, allow_shell=True):
     """Deliver one message. Returns (delivered, reason)."""
     agent = target_agent(project, target)
@@ -2200,7 +2212,7 @@ def try_deliver(rex, project, world, target, text, force=False, allow_shell=True
         if not st and project.preset(agent).get("status_required"):
             return False, "agent isn't ready yet (it may be asking you something in its pane)"
     rex.paste(block, text)
-    nap(float(project.preset(agent).get("submit_delay", 0.5)))
+    nap(submit_delay(project.preset(agent)))
     rex.key(block, "enter")
     return True, None
 
@@ -2240,6 +2252,8 @@ def flush_pending(rex, project, world):
     delivered = 0
     stuck = set()
     for e in pending:
+        if not isinstance(e.get("to"), str) or not isinstance(e.get("text"), str):
+            continue  # not an entry rex-crew wrote: left as it is (it was a traceback)
         if e["to"] in stuck:
             continue
         if e.get("control"):
@@ -2714,12 +2728,16 @@ def migrate_pending_to_mail(project, entries):
     moved = False
     for e in entries:
         if e.get("status") == "pending" and e.get("to") == "leader" and not e.get("control"):
-            src = "log:" + (e.get("id") or hashlib.sha1(json.dumps(
-                [e.get("at"), e.get("from"), e.get("text")]).encode("utf-8")).hexdigest()[:12])
-            msg = mail_message(project, e.get("from") or "?", strip_from(e.get("from"),
-                               e.get("text") or ""), sent_at=e.get("at"), via="migrated",
-                               src=src)
-            e.update({"status": "mailed", "mail": msg["seq"], "mailed_at": msg["at"]})
+            # An id or a text that isn't text (a log changed by hand) counts
+            # as none: these were tracebacks.
+            ident, text = e.get("id"), e.get("text")
+            if not isinstance(ident, str) or not ident:
+                ident = hashlib.sha1(json.dumps(
+                    [e.get("at"), e.get("from"), e.get("text")]).encode("utf-8")).hexdigest()[:12]
+            msg = mail_message(project, e.get("from") or "?", strip_from(
+                e.get("from"), text if isinstance(text, str) else ""), sent_at=e.get("at"),
+                via="migrated", src="log:" + ident)
+            e.update({"status": "mailed", "mail": msg["seq"], "mailed_at": msg.get("at")})
             e.pop("reason", None)
             moved = True
     return moved
@@ -2749,7 +2767,10 @@ def iso_time(text):
                  str(text or ""))
     if not m:
         return None
-    base = datetime.datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S")
+    try:
+        base = datetime.datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S")
+    except ValueError:  # the 13th month, the 61st second
+        return None
     zone = m.group(3) or "Z"
     offset = 0
     if zone != "Z":
@@ -2760,6 +2781,24 @@ def iso_time(text):
     return secs + (float(m.group(2)) if m.group(2) else 0.0)
 
 
+def notice_count(notice, key):
+    """A count the last notice recorded; one of another type (a mail state
+    changed by hand) reads as 0, as mail_state() reads its own counts."""
+    value = notice.get(key)
+    return value if is_whole(value) and value > 0 else 0
+
+
+def notice_time(notice):
+    """When the last notice was typed, as wall(); 0 for another type."""
+    value = notice.get("time")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.0
+    try:
+        return float(value)
+    except OverflowError:
+        return 0.0
+
+
 def leader_saw_notice(notice, st):
     """Whether the leader's turn started after the notice: it is busy now,
     or its state changed since the notice was typed."""
@@ -2768,7 +2807,7 @@ def leader_saw_notice(notice, st):
     if (st or {}).get("state") not in ("idle", "done", None):
         return True
     at = iso_time((st or {}).get("at"))
-    return at is not None and at > float(notice.get("time") or 0)
+    return at is not None and at > notice_time(notice)
 
 
 MAIL_NOTICE_BACKOFF = (120, 300, 600)  # seconds before a notice is repeated: the
@@ -2873,7 +2912,7 @@ def prompt_input(vt, marker):
 def leader_typing(rex, project, block, agent):
     """True when the leader's input line has text the user hasn't sent."""
     marker = (known_preset(project, agent) or {}).get("input_marker")
-    if not marker:
+    if not marker or not isinstance(marker, str):
         return False  # no way to tell for this agent
     try:
         return prompt_input(rex.screen_vt(block), marker) == "text"
@@ -2899,6 +2938,8 @@ def notify_leader(rex, project, world):
     with mail_lock(project):
         ms = mail_state(project)
         notice = ms.get("notice")
+        if not isinstance(notice, dict):
+            notice = None  # not a record rex-crew wrote: as if none was typed
         if notice and not notice.get("seen") and leader_saw_notice(notice, st):
             notice["seen"] = True
             write_json(mail_state_path(project), ms)
@@ -2916,15 +2957,15 @@ def notify_leader(rex, project, world):
             return False
         repeats = 0
         if notice:
-            read_since = int(ms.get("reads") or 0) > int(notice.get("reads") or 0)
-            new_since = int(unread[-1]["seq"]) > int(notice.get("seq") or 0)
+            read_since = int(ms.get("reads") or 0) > notice_count(notice, "reads")
+            new_since = int(unread[-1]["seq"]) > notice_count(notice, "seq")
             if read_since or (new_since and notice.get("seen")):
                 pass
-            elif wall() - float(notice.get("time") or 0) >= notice_backoff(
-                    int(notice.get("repeats") or 0)):
+            elif wall() - notice_time(notice) >= notice_backoff(
+                    notice_count(notice, "repeats")):
                 # Seen but not acted on, or swallowed (no turn followed it), and
                 # nothing read since: say it again, less and less often.
-                repeats = int(notice.get("repeats") or 0) + 1
+                repeats = notice_count(notice, "repeats") + 1
             else:
                 return False
         reads = int(ms.get("reads") or 0)
@@ -2934,7 +2975,7 @@ def notify_leader(rex, project, world):
         return False
     started = wall()
     rex.paste(block, mail_notice(project, unread))
-    nap(float(project.preset(agent).get("submit_delay", 0.5)))
+    nap(submit_delay(project.preset(agent)))
     rex.key(block, "enter")
     with mail_lock(project):
         ms = mail_state(project)
@@ -5328,6 +5369,8 @@ def message_text(words):
     if words:
         refuse_non_utf8(("the message", words))
         return " ".join(words)
+    if sys.stdin is None:  # closed: an empty message (this was a traceback)
+        return ""
     stdin = getattr(sys.stdin, "buffer", None)
     if stdin is None:  # a stdin that is text already
         return sys.stdin.read()

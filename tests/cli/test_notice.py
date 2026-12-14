@@ -239,5 +239,79 @@ class OlderPendingReportsTest(NoticeCase):
         self.assertEqual([m["text"] for m in self.mailbox()], ["old", "new"])
 
 
+@both_paths
+class NotAsRexCrewWritesThemTest(NoticeCase):
+    """A notice record, an agent's time or an input marker of another shape
+    than rex-crew and Rex write: each of these was a traceback."""
+
+    def fresh_mailbox(self):
+        for name in ("demo.mail.jsonl", "demo.mail.json"):
+            path = os.path.join(self.state_home, "projects", name)
+            if os.path.exists(path):
+                os.remove(path)
+        self.pane("leader")["pastes"], self.pane("leader")["keys"] = [], []
+
+    def test_a_notice_record_that_isnt_one(self):
+        """As if no notice had been typed: the leader is told, and the record
+        is written anew."""
+        for notice in ("typed", 5, ["x"], True):
+            with self.subTest(notice=notice):
+                self.fresh_mailbox()
+                self.write_json(os.path.join(self.state_home, "projects", "demo.mail.json"),
+                                {"upto": 0, "notice": notice})
+                r = self.report("one")
+                self.assertEqual((r.code, r.err), (0, ""), r)
+                self.assertEqual(self.told(), [self.notice_text % (1, "dev")])
+                notice = self.mail_state()["notice"]
+                self.assertEqual(list(notice),
+                                 ["at", "time", "seq", "count", "reads", "seen", "repeats"])
+                self.assertEqual([notice[k] for k in ("seq", "count", "reads", "seen", "repeats")],
+                                 [1, 1, 0, False, 0])
+                # Typed 0.6 s (Claude Code's submit delay) before now.
+                self.assertAlmostEqual(notice["time"], self.clock()["wall"] - 0.6, places=6)
+
+    def test_counts_and_a_time_of_another_type_read_as_none(self):
+        """"reads", "seq" and "repeats" that aren't whole numbers (0 or more)
+        and a "time" that isn't a number are 0: the notice is long ago, so it
+        is said again, as the first repeat."""
+        for notice in ({"time": "x", "reads": "y", "repeats": -9, "seq": [1]},
+                       {"time": True, "reads": 1.5, "repeats": "2", "seq": None, "seen": 0},
+                       {"time": None, "reads": -1, "repeats": 2.0, "seq": "1"}):
+            with self.subTest(notice=notice):
+                self.fresh_mailbox()
+                self.pane("leader")["status"] = [{"state": "idle"}]   # no time: not seen
+                self.write_json(os.path.join(self.state_home, "projects", "demo.mail.json"),
+                                {"notice": notice})
+                r = self.report("one")
+                self.assertEqual((r.code, r.err), (0, ""), r)
+                self.assertEqual(len(self.told()), 1)
+                self.assertEqual((self.mail_state()["notice"]["repeats"],
+                                  self.mail_state()["notice"]["seen"]), (1, False))
+
+    def test_a_time_from_the_agent_that_is_no_time(self):
+        self.report("one")
+        for at in ("2026-13-45T25:61:61Z", "2026-02-30T00:00:00Z", "0000-01-01T00:00:00Z",
+                   "2026-01-02T03:04:60Z", 5, ["x"]):
+            with self.subTest(at=at):
+                self.pane("leader")["status"] = [{"state": "idle", "updated_at": at}]
+                r = self.report("more")
+                self.assertEqual((r.code, r.err), (0, ""), r)
+                # Nothing says the leader had a turn since: no second notice.
+                self.assertEqual(len(self.told()), 1)
+                self.assertFalse(self.mail_state()["notice"]["seen"])
+
+    def test_an_input_marker_that_isnt_text(self):
+        """No way to tell whether the user is typing: the notice goes in."""
+        for marker in (5, ["\u276f"], True, {}):
+            with self.subTest(marker=marker):
+                self.fresh_mailbox()
+                self.edit_crew("demo", lambda c: c.update(
+                    agents={"claude": {"input_marker": marker}}))
+                self.pane("leader")["vt"] = read_vt("02-text.vt")
+                r = self.report("one")
+                self.assertEqual((r.code, r.err), (0, ""), r)
+                self.assertEqual(len(self.told()), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

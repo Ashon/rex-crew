@@ -19,6 +19,8 @@ pub mod mail;
 pub mod move_;
 pub mod peek;
 pub mod remove;
+pub mod report;
+pub mod send;
 pub mod set;
 pub mod statusline;
 pub mod version;
@@ -45,6 +47,8 @@ pub const TABLE: &[(&str, Run)] = &[
     ("remove", remove::run),
     ("init", init::run),
     ("move", move_::run),
+    ("send", send::run),
+    ("report", report::run),
 ];
 
 /// The command's entry point, if this binary runs it.

@@ -1,0 +1,328 @@
+{
+ "function": "iso_time",
+ "about": "iso_time(text): seconds since the epoch for an ISO time with any fraction and zone (what an agent's status record carries as \"updated_at\"), or null: for text of another form, and for one of this form that is no time.",
+ "cases": [
+  {
+   "name": "the epoch",
+   "args": [
+    "1970-01-01T00:00:00Z"
+   ],
+   "want": 0.0
+  },
+  {
+   "name": "the usual",
+   "args": [
+    "2026-01-02T03:04:05Z"
+   ],
+   "want": 1767323045.0
+  },
+  {
+   "name": "no zone is UTC",
+   "args": [
+    "2026-01-02T03:04:05"
+   ],
+   "want": 1767323045.0
+  },
+  {
+   "name": "a fraction",
+   "args": [
+    "2026-01-02T03:04:05.25Z"
+   ],
+   "want": 1767323045.25
+  },
+  {
+   "name": "a long fraction",
+   "args": [
+    "2026-01-02T03:04:05.123456789Z"
+   ],
+   "want": 1767323045.1234567
+  },
+  {
+   "name": "a fraction and no zone",
+   "args": [
+    "2026-01-02T03:04:05.5"
+   ],
+   "want": 1767323045.5
+  },
+  {
+   "name": "east of UTC",
+   "args": [
+    "2026-01-02T12:04:05+09:00"
+   ],
+   "want": 1767323045.0
+  },
+  {
+   "name": "west, no colon",
+   "args": [
+    "2026-01-01T22:04:05-0500"
+   ],
+   "want": 1767323045.0
+  },
+  {
+   "name": "a fraction and a zone",
+   "args": [
+    "2026-01-02T12:04:05.75+09:00"
+   ],
+   "want": 1767323045.75
+  },
+  {
+   "name": "zone +00:00",
+   "args": [
+    "2026-01-02T03:04:05+00:00"
+   ],
+   "want": 1767323045.0
+  },
+  {
+   "name": "zone -00:00",
+   "args": [
+    "2026-01-02T03:04:05-00:00"
+   ],
+   "want": 1767323045.0
+  },
+  {
+   "name": "a zone of 99:99",
+   "args": [
+    "2026-01-02T03:04:05+99:99"
+   ],
+   "want": 1766960705.0
+  },
+  {
+   "name": "a leap day",
+   "args": [
+    "2024-02-29T00:00:00Z"
+   ],
+   "want": 1709164800.0
+  },
+  {
+   "name": "1900 had none",
+   "args": [
+    "1900-02-29T00:00:00Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "2000 had one",
+   "args": [
+    "2000-02-29T12:00:00Z"
+   ],
+   "want": 951825600.0
+  },
+  {
+   "name": "before the epoch",
+   "args": [
+    "1969-12-31T23:59:59Z"
+   ],
+   "want": -1.0
+  },
+  {
+   "name": "year 1",
+   "args": [
+    "0001-01-01T00:00:00Z"
+   ],
+   "want": -62135596800.0
+  },
+  {
+   "name": "year 9999",
+   "args": [
+    "9999-12-31T23:59:59Z"
+   ],
+   "want": 253402300799.0
+  },
+  {
+   "name": "a newline at the end",
+   "args": [
+    "2026-01-02T03:04:05Z\n"
+   ],
+   "want": 1767323045.0
+  },
+  {
+   "name": "two newlines",
+   "args": [
+    "2026-01-02T03:04:05Z\n\n"
+   ],
+   "want": null
+  },
+  {
+   "name": "29 February in a plain year",
+   "args": [
+    "2023-02-29T00:00:00Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "30 February",
+   "args": [
+    "2026-02-30T00:00:00Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "31 April",
+   "args": [
+    "2026-04-31T00:00:00Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "month 13",
+   "args": [
+    "2026-13-02T03:04:05Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "month 00",
+   "args": [
+    "2026-00-02T03:04:05Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "day 00",
+   "args": [
+    "2026-01-00T03:04:05Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "hour 24",
+   "args": [
+    "2026-01-02T24:04:05Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "minute 60",
+   "args": [
+    "2026-01-02T03:60:05Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "second 60",
+   "args": [
+    "2026-01-02T03:04:60Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "second 61",
+   "args": [
+    "2026-01-02T03:04:61Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "second 62",
+   "args": [
+    "2026-01-02T03:04:62Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "year 0000",
+   "args": [
+    "0000-01-01T00:00:00Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "a space for T",
+   "args": [
+    "2026-01-02 03:04:05Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "lowercase t",
+   "args": [
+    "2026-01-02t03:04:05Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "lowercase z",
+   "args": [
+    "2026-01-02T03:04:05z"
+   ],
+   "want": null
+  },
+  {
+   "name": "a point and no digits",
+   "args": [
+    "2026-01-02T03:04:05.Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "half a zone",
+   "args": [
+    "2026-01-02T03:04:05+9"
+   ],
+   "want": null
+  },
+  {
+   "name": "a zone of three digits",
+   "args": [
+    "2026-01-02T03:04:05+090"
+   ],
+   "want": null
+  },
+  {
+   "name": "text after it",
+   "args": [
+    "2026-01-02T03:04:05Zx"
+   ],
+   "want": null
+  },
+  {
+   "name": "text before it",
+   "args": [
+    " 2026-01-02T03:04:05Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "one-digit fields",
+   "args": [
+    "2026-1-2T3:4:5Z"
+   ],
+   "want": null
+  },
+  {
+   "name": "a date alone",
+   "args": [
+    "2026-01-02"
+   ],
+   "want": null
+  },
+  {
+   "name": "empty",
+   "args": [
+    ""
+   ],
+   "want": null
+  },
+  {
+   "name": "a number as text",
+   "args": [
+    "1767323045"
+   ],
+   "want": null
+  },
+  {
+   "name": "a word",
+   "args": [
+    "now"
+   ],
+   "want": null
+  },
+  {
+   "name": "Z and a zone",
+   "args": [
+    "2026-01-02T03:04:05Z+09:00"
+   ],
+   "want": null
+  }
+ ]
+}

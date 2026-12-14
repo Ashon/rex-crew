@@ -472,6 +472,12 @@ byte, and `tests/cli/test_rex_text.py` that the commands use it.
   shape than `write_snapshot()` writes reads them as absent on both sides: "members" keeps its
   objects with a string "name", a "state" that isn't a string is none, and "pending", "outbox"
   and "mail" that aren't whole numbers are 0. (The Python crashed on most of these before.)
+- **A known difference: Rex's answers of another shape** (phase 3). Rex answers `process`,
+  `program_status`, `session.list` and `session.list_blocks` with JSON objects holding lists of
+  objects, and never anything else. Given another shape (a list where an object belongs, a
+  record that is a number), the Python's `Rex` class is a traceback in many places; the native
+  side reads such a part as no answer (no process, no records, no such pane). Left as it is:
+  the Python isn't fixed for answers Rex doesn't give.
 
 ### 4.6 The relay's binary swap
 
@@ -695,6 +701,16 @@ by the chunk that pins that command before it is ported:
   isn't valid UTF-8", "--from isn't valid UTF-8"), as `set`, `add` and `init` refuse such
   values. Stdin is read as UTF-8 whatever the locale says, with `\r\n` and a lone `\r` as
   `\n`. A failed outbox write removes its temporary file. The native side matches.
+  Found while porting them, and fixed on both sides with `NotAsRexCrewWritesThemTest`
+  (`tests/cli/test_send.py`, `test_notice.py`): a closed stdin (now an empty message); a
+  pending log entry whose "to" or "text" isn't text (left as it is); an old report to the
+  leader whose "id" or "text" isn't text (filed like one with no id; such a text is empty);
+  a notice record in the mail state that isn't an object (as if none was typed), or whose
+  counts or time are of another type (read as 0); a preset's "submit_delay" that isn't a
+  number of seconds, 0 or more (the default, 0.5: it was a traceback after the paste, with
+  Enter never pressed); an "input_marker" that isn't text (no way to tell whether the user
+  is typing); an agent's "updated_at" that matches the pattern but is no time (the 13th
+  month); a pane id in the state that isn't text (no pane).
 - **Other programs' output that isn't UTF-8** gives a traceback (UnicodeDecodeError from
   `subprocess.run(text=True)`, which also decodes with the locale's encoding). rex's own output
   is fixed (4.3). Left for the chunk that pins each command, to fix the same way (UTF-8,

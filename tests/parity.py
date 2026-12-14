@@ -606,6 +606,82 @@ def messages_that_wait(t):
 
 
 @scenario
+def messages_over_files_changed_by_hand(t):
+    """send and report over a log, a mailbox, a mail state and settings that
+    aren't as rex-crew writes them, and when a paste or a key press fails."""
+    root = t.init_crew("demo", ("dev:claude", "rev:codex", "sh:shell"))
+    b = t.crew_tab()
+    rex = t.fake_rex()
+    lead = {"REX_BLOCK": b["leader"]}
+    state_file(
+        t, "demo.log.jsonl",
+        {"status": "pending"}, {"to": "dev", "status": "pending"},
+        {"to": 5, "text": "five", "status": "pending"},
+        {"to": ["dev"], "text": "a list", "status": "pending"},
+        {"to": "dev", "text": {"not": "text"}, "status": "pending"},
+        {"to": "dev", "text": None, "status": "pending", "control": True},
+        {"to": "ghost", "text": "to nobody", "status": "pending"},
+        {"to": "sh", "text": "echo from the outbox", "status": "pending", "via": "outbox"},
+        {"to": "dev", "text": "/compact", "status": "pending", "control": 1, "from": "rex-crew"},
+        b"not json\n", b"[1, 2]\n", b"\xff\xfe\n", b"\n",
+        {"id": 7, "at": "2025-12-31T10:00:00Z", "from": "dev", "to": "leader",
+         "text": "by number", "status": "pending"},
+        {"id": ["x"], "at": "2025-12-31T10:01:00Z", "from": None, "to": "leader",
+         "text": {"not": "text"}, "status": "pending", "reason": "x"},
+        {"id": "", "from": ["a"], "to": "leader", "text": "[from ['a']] a list of senders",
+         "status": "pending"},
+        {"to": "leader", "status": "pending"},
+        {"id": "eeee5555", "at": 5, "from": "rev", "to": "leader",
+         "text": "  [from rev] spaces around \u00e9t\u00e9 ", "status": "pending"})
+    # A mailbox whose last line was cut short, after one that isn't a message.
+    state_file(t, "demo.mail.jsonl",
+               {"seq": 4, "id": "aaaa0004", "at": "2025-12-30T00:00:00Z", "from": "dev",
+                "text": "four"},
+               {"seq": "5", "text": "not numbered"},
+               b'{"seq": 6, "id": "aaaa0006", "from": "dev", "text": "cut sh')
+    t.run_cli("send", "rev", "one", cwd=root, env=lead)
+    t.run_cli("log", cwd=root)
+    t.run_cli("mail", "all", cwd=root)
+    mail_state = os.path.join(t.state_home, "projects", "demo.mail.json")
+    for n, notice in enumerate((
+            "typed", ["x"], {"time": "x", "reads": "y", "repeats": -9, "seq": [1]},
+            {"time": True, "reads": 1.5, "repeats": "2", "seq": None, "seen": 0},
+            {"time": 1e9, "reads": 0, "repeats": 7, "seq": 99, "seen": True},
+            {"time": 1767323045.0, "reads": 0, "repeats": 1, "seq": 1, "seen": False})):
+        t.write_json(mail_state, {"upto": 2, "extra": [4, "x"], "reads": 1, "notice": notice})
+        rex.blocks[b["leader"]]["status"] = [{"state": "idle", "updated_at": (
+            "2026-13-45T25:61:61Z", 5, "2026-01-02T03:04:60Z", "2026-01-02T12:04:06.5+09:00",
+            "2026-01-01T22:04:06-0500", "2026-01-02T03:04:06")[n]}]
+        t.run_cli("report", "--from", "dev", "about notice %d" % n, cwd=root)
+    t.run_cli("mail", "all", cwd=root)
+    # Settings of another type: the pause before Enter, the input marker.
+    for delay in ("soon", None, -1, [0.1], True, "0.25", " 1_0 ", 2, 0):
+        t.edit_crew("demo", lambda c: c.update(agents={
+            "claude": {"submit_delay": delay, "input_marker": 5}}))
+        t.run_cli("send", "dev,leader", "--from", "rev", "delay %r" % (delay,), cwd=root)
+    t.edit_crew("demo", lambda c: c.update(agents={}))
+    # A paste, a key press and typing that fail.
+    rex.blocks[b["dev"]]["status"] = [{"state": "blocked", "msg": "Allow?"}]
+    t.run_cli("send", "dev", "waits", cwd=root, env=lead)
+    rex.blocks[b["dev"]]["status"] = [{"state": "idle"}]
+    rex.blocks[b["dev"]]["fails"] = ["paste"]
+    t.run_cli("send", "rev", "an older one can't be retried", cwd=root, env=lead)
+    t.run_cli("report", "--from", "rev", "filed all the same", cwd=root)
+    rex.blocks[b["dev"]]["fails"] = ["send-key"]
+    t.run_cli("send", "rev,leader", "--from", "dev", "enter fails for dev", cwd=root)
+    rex.blocks[b["dev"]]["fails"] = []
+    rex.blocks[b["leader"]]["fails"] = ["paste"]
+    t.run_cli("mail", "next", cwd=root)
+    t.run_cli("report", "--from", "rev", "the leader can't be told", cwd=root)
+    rex.blocks[b["sh"]]["fails"] = ["send"]
+    t.run_cli("send", "sh", "echo typing fails", cwd=root, env=lead)
+    rex.blocks[b["rev"]]["fails"] = ["process", "program_status"]
+    t.run_cli("send", "rev", "no answer about the pane", cwd=root, env=lead)
+    t.run_cli("log", "-n", "40", cwd=root)
+    t.run_cli("mail", "all", cwd=root)
+
+
+@scenario
 def status_and_statusline(t):
     root = t.init_crew()
     b = t.crew_tab()

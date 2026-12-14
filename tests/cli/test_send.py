@@ -3,6 +3,7 @@ what the message log, the leader's mailbox and the outbox hold afterwards,
 and what a message that can't be delivered yet says. One virtual clock and
 seeded ids, so every file is compared whole."""
 
+import hashlib
 import json
 import os
 import shlex
@@ -345,6 +346,51 @@ class ReportTest(SendCase):
         self.assertEqual(notice, {"at": AT, "time": 1767323045.0, "seq": 1, "count": 1,
                                   "reads": 0, "seen": False, "repeats": 0})
 
+    def test_once_filed_a_failure_is_only_a_warning(self):
+        """A report that is in the mailbox doesn't fail: sent again, it would
+        be filed twice. What didn't work is left to the relay."""
+        self.tab()
+        self.pane("dev")["status"] = [{"state": "blocked", "msg": "Allow?"}]
+        self.send("dev", "waits")                       # one pending for dev
+        self.pane("dev")["status"] = [{"state": "idle"}]
+        self.pane("dev")["fails"] = ["paste"]           # retrying it fails
+        r = self.report("one", sender="rev")
+        self.assertEqual((r.code, r.out), (0, "delivered to leader (mailbox #1; the leader "
+                                           "reads it when its turn is over)\n"), r)
+        self.assertEqual(r.err, "rex-crew: warning: older pending messages weren't retried "
+                         "(rex api call -s: error: fake rex: paste fails here); the relay "
+                         "tries again\n")
+        self.assertEqual(self.log()[0]["status"], "pending")
+        self.assertEqual(len(self.pane("leader")["pastes"]), 1)   # told all the same
+        self.pane("leader")["fails"] = ["send-key"]     # now telling the leader fails
+        self.pane("dev")["fails"] = []
+        self.take_mail()
+        r = self.report("two", sender="rev")
+        self.assertEqual((r.code, r.out), (0, "delivered to leader (mailbox #2; the leader "
+                                           "reads it when its turn is over)\n"), r)
+        self.assertEqual(r.err, "rex-crew: warning: the leader wasn't told about its mail yet "
+                         "(rex send-key -s block:demo-leader: error: fake rex: send-key fails "
+                         "here); the relay tries again\n")
+        self.assertEqual([m["text"] for m in self.mailbox()], ["one", "two"])
+        self.assertEqual(self.log()[0]["status"], "delivered")
+
+    def test_a_send_to_a_member_fails_when_older_ones_cant_be_retried(self):
+        """Nothing was filed for the leader, so the error is the outcome."""
+        self.tab()
+        self.pane("dev")["status"] = [{"state": "blocked", "msg": "Allow?"}]
+        self.send("dev", "waits")
+        self.pane("dev")["status"] = [{"state": "idle"}]
+        self.pane("dev")["fails"] = ["paste"]
+        r = self.send("rev", "hi")
+        self.assertEqual((r.code, r.out), (1, ""), r)
+        self.assertEqual(r.err, "rex-crew: rex api call -s: error: fake rex: paste fails "
+                         "here\n")
+        self.assertEqual(self.pane("rev")["pastes"], [])
+        self.assertEqual(len(self.log()), 1)
+
+    def take_mail(self):
+        return self.run_cli("-p", "demo", "mail", "next")
+
     def test_no_rex_still_files_it(self):
         r = self.report("done")   # no fake rex: REX_BIN leads nowhere
         self.assertEqual((r.code, r.err), (0, ""), r)
@@ -461,6 +507,100 @@ class NotUtf8Test(SendCase):
         p = subprocess.run(argv, input=data, capture_output=True, cwd=self.work,
                            env=dict(self.base_env(), **self.env), timeout=60)
         return Result(argv, p.returncode, p.stdout.decode(), p.stderr.decode())
+
+
+@both_paths
+class NotAsRexCrewWritesThemTest(SendCase):
+    """A closed stdin, and files and settings changed by hand into what
+    rex-crew never writes: each of these was a traceback."""
+
+    def write_log(self, *entries):
+        path = os.path.join(self.state_home, "projects", "demo.log.jsonl")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            for e in entries:
+                f.write(json.dumps(e, ensure_ascii=False) + "\n")
+
+    def test_a_closed_stdin_is_an_empty_message(self):
+        env = {k: v for k, v in self.env.items() if v is not None}
+        for words in (("report", "--from", "dev"), ("send", "--from", "leader", "dev")):
+            with self.subTest(command=words[0]):
+                p = subprocess.run(self.argv(("-p", "demo") + words), capture_output=True,
+                                   text=True, cwd=self.work, env=env,
+                                   preexec_fn=lambda: os.close(0))
+                self.assertEqual((p.returncode, p.stdout, p.stderr),
+                                 (1, "", "rex-crew: empty message\n"))
+        self.assertIsNone(self.mailbox())
+        self.assertIsNone(self.log())
+
+    def test_a_submit_delay_that_isnt_a_number_of_seconds(self):
+        """The default, half a second, when the preset's own can't be used;
+        Enter is pressed either way."""
+        self.tab()
+        for delay, slept in (("soon", 0.5), (None, 0.5), (-1, 0.5), ([0.1], 0.5), ({}, 0.5),
+                             ("", 0.5), ("nan", 0.5), ("inf", 0.5), (True, 1.0), (False, 0.0),
+                             ("0.25", 0.25), (" 1_0 ", 10.0), (2, 2.0), (0, 0.0)):
+            with self.subTest(delay=delay):
+                self.edit_crew("demo", lambda c: c.update(
+                    agents={"claude": {"submit_delay": delay}}))
+                self.pane("dev")["pastes"], self.pane("dev")["keys"] = [], []
+                before = self.clock()["wall"]
+                r = self.send("dev", "hi")
+                self.assertEqual((r.code, r.out, r.err), (0, "delivered to dev\n", ""))
+                self.assertEqual(self.pane("dev")["keys"], ["enter"])
+                self.assertAlmostEqual(self.clock()["wall"] - before, slept, places=6)
+
+    def test_a_pending_entry_rex_crew_didnt_write_is_left_as_it_is(self):
+        self.tab()
+        odd = [{"status": "pending"},
+               {"to": "dev", "status": "pending"},
+               {"to": 5, "text": "five", "status": "pending"},
+               {"to": ["dev"], "text": "a list", "status": "pending"},
+               {"to": "dev", "text": {"not": "text"}, "status": "pending"},
+               {"to": "dev", "text": None, "status": "pending", "control": True}]
+        mine = {"id": "aaaa1111", "at": "2025-12-31T10:00:00Z", "from": "leader", "to": "dev",
+                "text": "[from leader] earlier", "status": "pending", "reason": "no pane"}
+        self.write_log(*(odd + [mine]))
+        r = self.send("rev", "hi")
+        self.assertEqual((r.code, r.out, r.err), (0, "delivered to rev\n", ""))
+        log = self.log()
+        self.assertEqual(log[:len(odd)], odd)
+        self.assertEqual(log[len(odd)], dict(mine, status="delivered", delivered_at=AT))
+        self.assertEqual(self.pane("dev")["pastes"], ["[from leader] earlier"])
+        self.assertEqual(self.pane("dev")["typed"], [])
+
+    def test_an_old_report_whose_id_or_text_isnt_text(self):
+        """Filed like one with no id (its source is a digest of the entry);
+        a text of another type is an empty one."""
+        self.tab()
+        old = [{"id": 7, "at": "2025-12-31T10:00:00Z", "from": "dev", "to": "leader",
+                "text": "by number", "status": "pending"},
+               {"id": ["x"], "at": "2025-12-31T10:01:00Z", "from": "rev", "to": "leader",
+                "text": {"not": "text"}, "status": "pending"}]
+        self.write_log(*old)
+        r = self.report("new")
+        self.assertEqual((r.code, r.err), (0, ""), r)
+        self.assertIn("(mailbox #3;", r.out)
+
+        def digest(e):
+            return hashlib.sha1(json.dumps([e["at"], e["from"], e["text"]]).encode()
+                                ).hexdigest()[:12]
+        self.assertEqual([(m["seq"], m["from"], m["text"], m["src"]) for m in self.mailbox()[:2]],
+                         [(1, "dev", "by number", "log:" + digest(old[0])),
+                          (2, "rev", "", "log:" + digest(old[1]))])
+        self.assertEqual([(e["status"], e["mail"]) for e in self.log()[:2]],
+                         [("mailed", 1), ("mailed", 2)])
+        # Once only: the same entries again are the same sources.
+        self.write_log(*old)
+        self.report("again")
+        self.assertEqual([m["seq"] for m in self.mailbox()], [1, 2, 3, 4])
+
+    def test_a_pane_id_that_isnt_text(self):
+        self.tab()
+        self.edit_state("demo", lambda st: st["crew"]["dev"].update(block_id=["block:demo-dev"]))
+        r = self.send("dev", "hi")
+        self.assertEqual((r.code, r.err), (3, ""), r)
+        self.assertIn("not delivered to dev yet: pane is not open (run `rex-crew open`)\n", r.out)
 
 
 if __name__ == "__main__":

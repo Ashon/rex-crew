@@ -21,7 +21,11 @@
 //! positional's one word (`set -- effort --`), is the text "--" (3.9 stores
 //! an empty list).
 //!
-//! Not here yet: the intermixed parser `send` and `report` use (phase 3).
+//! A spec that is `intermixed()` (`send`, `report`) takes its options
+//! after the positionals too, as the Python's CrewParser does with
+//! parse_known_intermixed_args: the options are read first, wherever they
+//! are, then the positionals from the words left over. With a "--" among
+//! the words it is read the plain way.
 //!
 //! Arguments stay OS strings (rust/README.md rule 13). A value read as an
 //! int or as seconds must be text; a choice must equal one of the choices;
@@ -206,6 +210,8 @@ pub struct Spec {
     args: Vec<Arg>,
     /// Required mutually exclusive groups: indexes into args.
     exclusive: Vec<Vec<usize>>,
+    /// Options may come after the positionals too.
+    intermixed: bool,
 }
 
 impl Spec {
@@ -219,6 +225,7 @@ impl Spec {
             help: help.to_string(),
             args: vec![h],
             exclusive: Vec::new(),
+            intermixed: false,
         }
     }
 
@@ -240,6 +247,12 @@ impl Spec {
             })
             .collect();
         self.exclusive.push(group);
+        self
+    }
+
+    /// The Python's `sp.intermixed = True`.
+    pub fn intermixed(mut self) -> Spec {
+        self.intermixed = true;
         self
     }
 
@@ -449,6 +462,7 @@ type Optional<'a> = (Option<usize>, &'a [u8], Option<&'a [u8]>);
 struct Run<'a> {
     spec: &'a Spec,
     words: &'a [OsString],
+    pass: Pass,
     /// One letter per word: O for an option, A for anything else, - for
     /// the first "--".
     pattern: Vec<u8>,
@@ -760,13 +774,18 @@ impl<'a> Run<'a> {
             .filter(|(i, a)| a.positional() && !self.seen[*i] && required(a))
             .map(|(_, a)| a.name())
             .collect();
-        if !missing.is_empty() {
+        if !missing.is_empty() && self.pass != Pass::Options {
             return Err(Stop::Error(format!(
                 "the following arguments are required: {}",
                 missing.join(", ")
             )));
         }
-        for group in &spec.exclusive {
+        // The second pass asks for no option (argparse turns "required" off).
+        let groups = spec
+            .exclusive
+            .iter()
+            .filter(|_| self.pass != Pass::Positionals);
+        for group in groups {
             if !group.iter().any(|&i| self.seen_given[i]) {
                 let names: Vec<String> = group.iter().map(|&i| spec.args[i].name()).collect();
                 return Err(Stop::Error(format!(
@@ -852,19 +871,52 @@ fn match_from(nargs: &[Nargs], pattern: &[u8], at: usize, counts: &mut Vec<usize
     false
 }
 
-/// Read a command's arguments (what follows its name).
-pub fn parse(spec: &Spec, words: &[OsString]) -> Outcome {
-    let mut run = Run {
-        spec,
-        words,
-        pattern: Vec::with_capacity(words.len()),
-        seen: vec![false; spec.args.len()],
+/// What one pass over the words reads.
+#[derive(Clone, Copy, PartialEq)]
+enum Pass {
+    /// Everything, in argparse's own order.
+    Whole,
+    /// parse_known_intermixed_args' first pass: the options, wherever they
+    /// are; every other word is left over.
+    Options,
+    /// Its second: the positionals, from what the first left over.
+    Positionals,
+}
+
+/// What a pass came to.
+struct Read {
+    seen_given: Vec<bool>,
+    vals: Vec<Val>,
+    extras: Vec<OsString>,
+}
+
+fn pass(
+    spec: &Spec,
+    words: &[OsString],
+    pass: Pass,
+    before: Option<Read>,
+) -> Result<Read, Outcome> {
+    let before = before.unwrap_or_else(|| Read {
         seen_given: vec![false; spec.args.len()],
         vals: spec.args.iter().map(|a| a.default.clone()).collect(),
         extras: Vec::new(),
+    });
+    let mut run = Run {
+        spec,
+        words,
+        pass,
+        pattern: Vec::with_capacity(words.len()),
+        seen: vec![false; spec.args.len()],
+        seen_given: before.seen_given,
+        vals: before.vals,
+        extras: Vec::new(),
         positionals: (0..spec.args.len())
-            .filter(|&i| spec.args[i].positional())
+            .filter(|&i| pass != Pass::Options && spec.args[i].positional())
             .collect(),
+    };
+    let stopped = |stop| match stop {
+        Stop::Help => Outcome::Help,
+        Stop::Error(message) => Outcome::Usage(spec.usage.clone(), message),
     };
     let mut options: Vec<Option<Optional>> = Vec::with_capacity(words.len());
     let mut dashes = false;
@@ -877,25 +929,39 @@ pub fn parse(spec: &Spec, words: &[OsString]) -> Outcome {
             run.pattern.push(b'-');
             options.push(None);
         } else {
-            match run.optional(word) {
-                Ok(option) => {
-                    run.pattern.push(if option.is_some() { b'O' } else { b'A' });
-                    options.push(option);
-                }
-                Err(Stop::Error(message)) => return Outcome::Usage(spec.usage.clone(), message),
-                Err(Stop::Help) => return Outcome::Help,
-            }
+            let option = run.optional(word).map_err(stopped)?;
+            run.pattern.push(if option.is_some() { b'O' } else { b'A' });
+            options.push(option);
         }
     }
-    match run.run(&options) {
-        Err(Stop::Help) => return Outcome::Help,
-        Err(Stop::Error(message)) => return Outcome::Usage(spec.usage.clone(), message),
-        Ok(()) => {}
-    }
-    if !run.extras.is_empty() {
+    run.run(&options).map_err(stopped)?;
+    Ok(Read {
+        seen_given: run.seen_given,
+        vals: run.vals,
+        extras: run.extras,
+    })
+}
+
+/// Read a command's arguments (what follows its name).
+pub fn parse(spec: &Spec, words: &[OsString]) -> Outcome {
+    // A "--" (before a message word that starts with "-") gets the plain
+    // parser: Python 3.9's intermixed one drops it.
+    let read = if spec.intermixed && !words.iter().any(|w| w == "--") {
+        pass(spec, words, Pass::Options, None).and_then(|mut first| {
+            let rest = std::mem::take(&mut first.extras);
+            pass(spec, &rest, Pass::Positionals, Some(first))
+        })
+    } else {
+        pass(spec, words, Pass::Whole, None)
+    };
+    let read = match read {
+        Ok(read) => read,
+        Err(outcome) => return outcome,
+    };
+    if !read.extras.is_empty() {
         // The front parser's error, as parse_args reports what a
         // subcommand left over.
-        let words: Vec<String> = run.extras.iter().map(|w| cli::shown(w)).collect();
+        let words: Vec<String> = read.extras.iter().map(|w| cli::shown(w)).collect();
         return Outcome::Usage(
             cli::TOP_USAGE.to_string(),
             format!("unrecognized arguments: {}", words.join(" ")),
@@ -904,7 +970,7 @@ pub fn parse(spec: &Spec, words: &[OsString]) -> Outcome {
     let vals = spec
         .args
         .iter()
-        .zip(run.vals)
+        .zip(read.vals)
         .filter(|(a, _)| !a.help)
         .map(|(a, v)| (a.dest.clone(), v))
         .collect();
@@ -995,6 +1061,9 @@ mod tests {
                 .filter_map(Value::as_str)
                 .collect();
             s = s.exclusive(&flags);
+        }
+        if spec.get("intermixed").and_then(Value::as_bool) == Some(true) {
+            s = s.intermixed();
         }
         s
     }

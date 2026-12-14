@@ -19,7 +19,8 @@ The world (REX_CREW_TEST_REX_WORLD) is plain JSON, shaped like what Rex holds:
                           "pastes": [...], "stubborn": ctrl+c doesn't stop it,
                           "on_run": "start" (default) or "ignore",
                           "reports": false: a started program reports no state,
-                          "fails": [block call methods that fail for this pane]}}
+                          "fails": [what fails for this pane: block call methods,
+                                    "paste", "send", "send-key"]}}
     ps        {pid: command line}       answered by the fake `ps`
     answers   {"whoami" | "hosts" | "client ls" | "actions" | "config check" |
                "config reload" | "do ACTION": a JSON value, or {"code", "out", "err"},
@@ -278,6 +279,8 @@ if args[:2] == ["api", "call"]:
         event = payload.get("event") or {}
         if event.get("type") != "paste":
             unsupported()
+        if "paste" in (block.get("fails") or []):
+            done(code=1, err="error: fake rex: paste fails here")
         block.setdefault("pastes", []).append((event.get("payload") or {}).get("text"))
         done({})
     dirty = False
@@ -312,6 +315,8 @@ if args[:1] in (["send"], ["send-key"]):
     block = block_or_fail(opts.get("-b"), opts)
     if len(pos) != 1:
         unsupported()
+    if args[0] in (block.get("fails") or []):
+        done(code=1, err="error: fake rex: %s fails here" % args[0])
     dirty = True
     if args[0] == "send":
         if is_shell(block):

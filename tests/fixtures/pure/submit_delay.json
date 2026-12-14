@@ -1,0 +1,327 @@
+{
+ "function": "submit_delay",
+ "about": "submit_delay(preset): seconds between pasting a message and pressing Enter: the preset's \"submit_delay\" as float() reads it, or the default 0.5 when it is missing or isn't a number of seconds, 0 or more.",
+ "cases": [
+  {
+   "name": "0.6",
+   "args": [
+    {
+     "submit_delay": 0.6
+    }
+   ],
+   "want": 0.6
+  },
+  {
+   "name": "0",
+   "args": [
+    {
+     "submit_delay": 0
+    }
+   ],
+   "want": 0.0
+  },
+  {
+   "name": "2",
+   "args": [
+    {
+     "submit_delay": 2
+    }
+   ],
+   "want": 2.0
+  },
+  {
+   "name": "0.0",
+   "args": [
+    {
+     "submit_delay": 0.0
+    }
+   ],
+   "want": 0.0
+  },
+  {
+   "name": "0.001",
+   "args": [
+    {
+     "submit_delay": 0.001
+    }
+   ],
+   "want": 0.001
+  },
+  {
+   "name": "3600",
+   "args": [
+    {
+     "submit_delay": 3600
+    }
+   ],
+   "want": 3600.0
+  },
+  {
+   "name": "True",
+   "args": [
+    {
+     "submit_delay": true
+    }
+   ],
+   "want": 1.0
+  },
+  {
+   "name": "False",
+   "args": [
+    {
+     "submit_delay": false
+    }
+   ],
+   "want": 0.0
+  },
+  {
+   "name": "'0.25'",
+   "args": [
+    {
+     "submit_delay": "0.25"
+    }
+   ],
+   "want": 0.25
+  },
+  {
+   "name": "' 1_0 '",
+   "args": [
+    {
+     "submit_delay": " 1_0 "
+    }
+   ],
+   "want": 10.0
+  },
+  {
+   "name": "'1e1'",
+   "args": [
+    {
+     "submit_delay": "1e1"
+    }
+   ],
+   "want": 10.0
+  },
+  {
+   "name": "'+3'",
+   "args": [
+    {
+     "submit_delay": "+3"
+    }
+   ],
+   "want": 3.0
+  },
+  {
+   "name": "'.5'",
+   "args": [
+    {
+     "submit_delay": ".5"
+    }
+   ],
+   "want": 0.5
+  },
+  {
+   "name": "'5.'",
+   "args": [
+    {
+     "submit_delay": "5."
+    }
+   ],
+   "want": 5.0
+  },
+  {
+   "name": "'soon'",
+   "args": [
+    {
+     "submit_delay": "soon"
+    }
+   ],
+   "want": 0.5
+  },
+  {
+   "name": "''",
+   "args": [
+    {
+     "submit_delay": ""
+    }
+   ],
+   "want": 0.5
+  },
+  {
+   "name": "' '",
+   "args": [
+    {
+     "submit_delay": " "
+    }
+   ],
+   "want": 0.5
+  },
+  {
+   "name": "'1__0'",
+   "args": [
+    {
+     "submit_delay": "1__0"
+    }
+   ],
+   "want": 0.5
+  },
+  {
+   "name": "'_1'",
+   "args": [
+    {
+     "submit_delay": "_1"
+    }
+   ],
+   "want": 0.5
+  },
+  {
+   "name": "'0x10'",
+   "args": [
+    {
+     "submit_delay": "0x10"
+    }
+   ],
+   "want": 0.5
+  },
+  {
+   "name": "'inf'",
+   "args": [
+    {
+     "submit_delay": "inf"
+    }
+   ],
+   "want": 0.5
+  },
+  {
+   "name": "'-inf'",
+   "args": [
+    {
+     "submit_delay": "-inf"
+    }
+   ],
+   "want": 0.5
+  },
+  {
+   "name": "'nan'",
+   "args": [
+    {
+     "submit_delay": "nan"
+    }
+   ],
+   "want": 0.5
+  },
+  {
+   "name": "'infinity'",
+   "args": [
+    {
+     "submit_delay": "infinity"
+    }
+   ],
+   "want": 0.5
+  },
+  {
+   "name": "'-1'",
+   "args": [
+    {
+     "submit_delay": "-1"
+    }
+   ],
+   "want": 0.5
+  },
+  {
+   "name": "'-0.0'",
+   "args": [
+    {
+     "submit_delay": "-0.0"
+    }
+   ],
+   "want": -0.0
+  },
+  {
+   "name": "None",
+   "args": [
+    {
+     "submit_delay": null
+    }
+   ],
+   "want": 0.5
+  },
+  {
+   "name": "-1",
+   "args": [
+    {
+     "submit_delay": -1
+    }
+   ],
+   "want": 0.5
+  },
+  {
+   "name": "-0.5",
+   "args": [
+    {
+     "submit_delay": -0.5
+    }
+   ],
+   "want": 0.5
+  },
+  {
+   "name": "[0.1]",
+   "args": [
+    {
+     "submit_delay": [
+      0.1
+     ]
+    }
+   ],
+   "want": 0.5
+  },
+  {
+   "name": "[]",
+   "args": [
+    {
+     "submit_delay": []
+    }
+   ],
+   "want": 0.5
+  },
+  {
+   "name": "{}",
+   "args": [
+    {
+     "submit_delay": {}
+    }
+   ],
+   "want": 0.5
+  },
+  {
+   "name": "{'s': 1}",
+   "args": [
+    {
+     "submit_delay": {
+      "s": 1
+     }
+    }
+   ],
+   "want": 0.5
+  },
+  {
+   "name": "missing",
+   "args": [
+    {}
+   ],
+   "want": 0.5
+  },
+  {
+   "name": "the whole preset",
+   "args": [
+    {
+     "start": [
+      "x"
+     ],
+     "submit_delay": 0.1,
+     "session": "none"
+    }
+   ],
+   "want": 0.1
+  }
+ ]
+}

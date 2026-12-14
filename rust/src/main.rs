@@ -17,9 +17,12 @@ mod error;
 #[allow(dead_code)]
 mod fsx;
 mod identity;
+mod ids;
 #[allow(dead_code)]
 mod jsonfmt;
 mod mail;
+mod mailbox;
+mod msglog;
 mod paths;
 #[allow(dead_code)]
 mod proc;
@@ -29,6 +32,7 @@ mod project;
 mod pyrepr;
 mod relay;
 mod rex;
+mod screen;
 mod selfstart;
 #[allow(dead_code)]
 mod timefmt;

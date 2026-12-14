@@ -38,11 +38,11 @@ options:
   --json
 ";
 
-type Message = Map<String, Value>;
+pub type Message = Map<String, Value>;
 
 /// mail_lock(project): the mailbox's own lock, held until the File goes.
 /// Taken alone or inside the project's lock, never the other way around.
-fn mail_lock(project: &Project) -> std::result::Result<File, FsError> {
+pub fn mail_lock(project: &Project) -> std::result::Result<File, FsError> {
     let path = project_file(&project.name, ".mail.lock");
     let failed = |err| FsError {
         path: path.clone(),
@@ -60,18 +60,18 @@ fn mail_lock(project: &Project) -> std::result::Result<File, FsError> {
 }
 
 /// A message's number. parse_mail_line() kept only whole ones.
-fn seq(msg: &Message) -> i128 {
+pub fn seq(msg: &Message) -> i128 {
     whole(&msg["seq"]).unwrap_or(0)
 }
 
-fn whole(v: &Value) -> Option<i128> {
+pub fn whole(v: &Value) -> Option<i128> {
     v.as_i64()
         .map(i128::from)
         .or_else(|| v.as_u64().map(i128::from))
 }
 
 /// read_mail(project): every message in the mailbox, oldest first.
-fn read_mail(project: &Project) -> std::result::Result<Vec<Message>, FsError> {
+pub fn read_mail(project: &Project) -> std::result::Result<Vec<Message>, FsError> {
     let path = mail_path(project);
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
@@ -99,12 +99,12 @@ fn extra(st: &Message) -> Vec<i128> {
 }
 
 /// mail_is_read(st, seq).
-fn is_read(st: &Message, seq: i128) -> bool {
+pub fn is_read(st: &Message, seq: i128) -> bool {
     seq <= upto(st) || extra(st).contains(&seq)
 }
 
 /// A whole number as JSON holds it.
-fn number(n: i128) -> Value {
+pub fn number(n: i128) -> Value {
     match (i64::try_from(n), u64::try_from(n)) {
         (Ok(i), _) => json!(i),
         (_, Ok(u)) => json!(u),

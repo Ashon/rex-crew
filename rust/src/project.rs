@@ -712,22 +712,23 @@ impl Project {
     /// it while we waited. The mailbox's lock (M) may be taken inside it,
     /// never the other way around.
     pub fn lock(&mut self) -> Result<Locked<'_>> {
+        self.try_lock().map_err(CrewError::from)
+    }
+
+    /// lock(), for a caller that tells the Python's OSError (the lock file
+    /// can't be made here: an agent's sandbox) from its CrewError.
+    pub fn try_lock(&mut self) -> std::result::Result<Locked<'_>, NoLock> {
         let path = project_file(&self.name, ".lock");
-        makedirs_named(&dirname(&path))?;
-        let failed = |err| FsError {
-            path: path.clone(),
-            err,
-        };
+        makedirs_named(&dirname(&path)).map_err(NoLock::File)?;
         let file = OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
             .open(&path)
-            .map_err(failed)?;
-        // fcntl.flock's OSError names no file: the line is the reason alone.
-        file.lock().map_err(|e| CrewError(strerror(&e)))?;
+            .map_err(|err| NoLock::File(FsError { path, err }))?;
+        file.lock().map_err(NoLock::Flock)?;
         // A state that can't be read: the file closes, and the lock goes.
-        self.state = read_project_state(&self.state_path)?;
+        self.state = read_project_state(&self.state_path).map_err(NoLock::State)?;
         Ok(Locked {
             project: self,
             file,
@@ -744,6 +745,27 @@ impl Project {
         match self.kind {
             Kind::Repo => &self.root,
             Kind::Home => &self.definition_dir,
+        }
+    }
+}
+
+/// Why the project's lock isn't ours.
+pub enum NoLock {
+    /// The lock file can't be made or opened: the Python's OSError.
+    File(FsError),
+    /// fcntl.flock's own OSError, which names no file.
+    Flock(std::io::Error),
+    /// The state under the lock can't be read: a CrewError.
+    State(CrewError),
+}
+
+impl From<NoLock> for CrewError {
+    fn from(e: NoLock) -> Self {
+        match e {
+            NoLock::File(e) => e.into(),
+            // The line is the reason alone.
+            NoLock::Flock(e) => CrewError(strerror(&e)),
+            NoLock::State(e) => e,
         }
     }
 }

@@ -47,7 +47,8 @@ def spec(command, args, exclusive=None):
 # bin/rex-crew's own parsers, read from build_parser(): tests/test_fixtures.py
 # checks that the fixture still equals them.
 for command in ("log", "whoami", "config", "brief", "peek", "mail", "projects", "init", "add",
-                "set", "move", "remove", "statusline", "overview", "down", "close"):
+                "set", "move", "remove", "statusline", "overview", "down", "close", "send",
+                "report"):
     SPECS[command] = tf.argparse_spec_of(command)
 # Made-up parsers, for the shapes those lack.
 spec("many", [{"pos": "first"}, {"pos": "rest", "nargs": "+"}, {"opt": ["--x"], "flag": True},
@@ -161,6 +162,44 @@ ARGV = {
           ["a", "-o"], ["-w=v", "a", "b"], ["-1=2", "a", "b"], ["-12", "a", "b"]],
 }
 
+# The two whose options may come after the positionals too (intermixed).
+ARGV["send"] = [
+    [], ["dev"], ["dev", "hi"], ["dev", "hi", "there"], ["dev", "hi there"], ["dev,rev", "hi"],
+    ["all", "hi"], ["--from", "me", "dev", "hi"], ["dev", "--from", "me", "hi"],
+    ["dev", "hi", "--from", "me"], ["dev", "hi", "--from", "me", "there"],
+    ["dev", "hi", "--from=me", "there", "--force"], ["--force", "dev", "hi"],
+    ["dev", "--force", "hi"], ["dev", "hi", "--force"], ["--force"], ["--from", "me"],
+    ["--from"], ["dev", "--from"], ["dev", "hi", "--from"], ["--from", "--force", "dev"],
+    ["--from=", "dev", "hi"], ["--from", "", "dev", "hi"], ["--from", "a", "--from", "b", "dev"],
+    ["dev", "--from", "a", "x", "--from", "b", "y"], ["--force", "--force", "dev", "x"],
+    ["--force=1", "dev"], ["--fro", "me", "dev"], ["--from", "-1", "dev", "x"],
+    ["--from", "-x", "dev"], ["--from=-x", "dev", "hi"], ["dev", "-x"], ["dev", "hi", "-x"],
+    ["dev", "hi", "-x", "there"], ["-x", "dev", "hi"], ["dev", "-1"], ["dev", "-1", "2"],
+    ["dev", "-.5"], ["dev", "- x"], ["dev", "-x y"], ["dev", "--x y"], ["dev", "-"],
+    ["-", "hi"], ["dev", ""], ["", "hi"], ["dev", "--nope"], ["dev", "--nope=1", "hi"],
+    ["dev", "hi", "--nope", "--from", "me"], ["dev", "--", "-x"], ["dev", "--", "--from", "me"],
+    ["--", "dev", "hi"], ["dev", "hi", "--"], ["dev", "--from", "me", "--", "-x"],
+    ["dev", "hi", "--from", "me", "--", "-x"], ["--from", "me", "--", "dev", "-x", "--force"],
+    ["dev", "--", "--"], ["--", "--"], ["--"], ["dev", "hi", "--", "--force"],
+    ["--from", "--", "dev"], ["--from=--", "dev", "hi"], ["-h"], ["dev", "-h"],
+    ["dev", "hi", "--help"], ["dev", "--", "-h"], ["-hx", "dev"], ["dev", "hi", "-h=x"],
+    ["--from", "me", "-h"], ["--from", "-h"], ["-f", "dev"], ["-p", "x", "dev"],
+    ["dev", "--project", "x"], [BAD, "hi"], ["dev", BAD], ["dev", "--from", BAD, "hi"],
+    ["dev", {"hex": "2d2dff"}], ["dev", {"hex": "2dff"}], ["dev", "a=b"], ["dev", "--from=a=b"],
+    ["dev", "=", "x"], ["dev", "--=", "x"], ["dev", "---"], ["dev", "it's", "\u0663"],
+]
+ARGV["report"] = [
+    [], ["done"], ["all", "done"], ["done", "and", "more"], ["--from", "dev", "done"],
+    ["done", "--from", "dev"], ["done", "--from", "dev", "more"], ["done", "--from=dev"],
+    ["--from"], ["done", "--from"], ["--from", "dev"], ["--from=", "done"], ["--force", "done"],
+    ["done", "--force"], ["done", "-x"], ["-x"], ["-x", "done"], ["done", "-1"], ["-1"],
+    ["- done"], ["-x y", "z"], ["done", "--nope", "--from", "dev"], ["--", "-x"],
+    ["done", "--", "-x", "--from", "dev"], ["--from", "dev", "--", "-x", "y"], ["--"],
+    ["--", "--"], ["done", "--", "--"], ["--from", "--", "done"], ["-h"], ["done", "-h"],
+    ["done", "--help"], ["--", "-h"], ["-hx"], ["--from", "a", "--from", "b", "x"], [BAD],
+    ["--from", BAD, "x"], [""], ["", ""], ["-"], ["--from", "-1", "x"], ["--from", "-x", "y"],
+]
+
 ARGV["log"] += [["-n=--"], ["--lines=--"], ["-n--"], ["-n", "--"]]
 ARGV["init"] += [["--name=--"], ["--crew=--"], ["--crew=--", "a"], ["--name", "--"],
                  ["--name=--", "--", "--name"]]
@@ -181,7 +220,8 @@ ABOUT = (
     "(exit 2) is what usage_error_key() keeps: the usage lines and the error's first five "
     "words. An argument or value with bytes that aren't UTF-8 is {\"hex\"}. \"cases\" hold on "
     "every Python; \"cases_3_9\" are the ones Python 3.9 reads its own way (interleaved "
-    "optional positionals, a second \"--\", letters after a short flag): the native side "
+    "optional positionals, a second \"--\", letters after a short flag, and some of what an "
+    "intermixed parser, \"send\" and \"report\", is given): the native side "
     "follows 3.9 (rust/src/args.rs), so cargo test replays both lists, and the Python test "
     "checks cases_3_9 only on 3.9. Generated from real argparse. A spec named after a command "
     "is that command's own parser, read from build_parser() (a test checks it still is); "

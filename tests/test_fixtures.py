@@ -113,11 +113,13 @@ def argparse_parser(spec):
     described by spec: {"command", "usage", "args": [{"opt": [flags], or
     "pos": name, and "flag", "append", "nargs", "type", "choices", "default",
     "dest", "metavar", "hidden"}], "exclusive": [[flags of a required
-    group]]}. Returns (top, sub)."""
+    group]], "intermixed": True for a parser that takes its options after
+    the positionals too}. Returns (top, sub)."""
     top = rc.GuardedParser(prog="rex-crew", allow_abbrev=False)
     top.add_argument("-p", "--project")
     subs = top.add_subparsers(dest="command", metavar="COMMAND", parser_class=rc.CrewParser)
     sp = subs.add_parser(spec["command"], allow_abbrev=False)
+    sp.intermixed = bool(spec.get("intermixed"))
     groups = {}
     for flags in spec.get("exclusive", []):
         group = sp.add_mutually_exclusive_group(required=True)
@@ -214,6 +216,8 @@ def argparse_spec_of(command):
         raise ValueError("%s: a group that isn't required has no spec" % command)
     if groups:
         spec["exclusive"] = groups
+    if sp.intermixed:
+        spec["intermixed"] = True
     return spec
 
 

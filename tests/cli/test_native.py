@@ -14,6 +14,14 @@ from cli.harness import DEFAULT_BIN, CliCase, both_paths, usage_error_key
 
 NATIVE = native.native_bin()
 
+# What the binary is run with here: no home, state, crews or rex of the
+# user's. Without HOME it would look the user's home up, and a command that
+# is native by now would read (or, as `send`, write to) a real crew.
+BARE = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent-home",
+        "REX_CREW_HOME": "/nonexistent-state", "REX_CREW_CONFIG_HOME": "/nonexistent-config",
+        "XDG_CONFIG_HOME": "/nonexistent-xdg-config", "XDG_STATE_HOME": "/nonexistent-xdg-state",
+        "REX_BIN": "/nonexistent-rex", "REX_CREW_HOSTS": ""}
+
 
 def read(path):
     with open(path) as f:
@@ -25,7 +33,7 @@ class NativeBinaryTest(unittest.TestCase):
 
     def run_native(self, *args, env=None):
         return subprocess.run([NATIVE] + list(args), capture_output=True, text=True,
-                              env=env or {"PATH": "/usr/bin:/bin"}, timeout=30)
+                              env=env or BARE, cwd="/", timeout=30)
 
     def test_it_was_built_from_this_stub(self):
         # build.rs compiles in the stub's VERSION and REX_CREW_PORTED: a
@@ -69,7 +77,7 @@ class NativeBinaryTest(unittest.TestCase):
 
     def test_bytes_that_arent_utf8(self):
         # Python decodes argv with surrogateescape and prints \udcXX.
-        for args in ([b"version", b"\xff"], [b"send", b"dev", b"hi\xff"], [b"n\xffpe"]):
+        for args in ([b"version", b"\xff"], [b"recrew", b"--plan", b"p\xff"], [b"n\xffpe"]):
             with self.subTest(args=args):
                 python = subprocess.run([sys.executable.encode(), DEFAULT_BIN.encode()] + args,
                                         capture_output=True, env={"PATH": "/usr/bin:/bin",
@@ -77,8 +85,8 @@ class NativeBinaryTest(unittest.TestCase):
                                                                   "REX_CREW_HOME": "/nonexistent-state",
                                                                   "REX_CREW_CONFIG_HOME": "/nonexistent-config"})
                 got = subprocess.run([NATIVE.encode()] + args, capture_output=True,
-                                     env={"PATH": "/usr/bin:/bin"})
-                if args[0] == b"send":  # refused before any of its arguments are read
+                                     env=BARE, cwd="/")
+                if args[0] == b"recrew":  # refused before any of its arguments are read
                     self.assertEqual(got.returncode, 1)
                     continue
                 self.assertEqual(got.returncode, python.returncode)
@@ -92,10 +100,11 @@ class NativeBinaryTest(unittest.TestCase):
         self.assertEqual(p.stderr, "exit 141\n")
 
     def test_an_unported_command_is_refused_whole(self):
-        p = self.run_native("send", "dev", "hi")
+        # recrew: the last command to be ported (docs/design/rust-port.md).
+        p = self.run_native("recrew", "--plan", "-")
         self.assertEqual(p.returncode, 1)
         self.assertEqual(p.stdout, "")
-        self.assertEqual(p.stderr, "rex-crew: `send` isn't in the native build yet; "
+        self.assertEqual(p.stderr, "rex-crew: `recrew` isn't in the native build yet; "
                          "REX_CREW_IMPL=python runs it\n")
 
     def test_it_knows_the_same_commands(self):
