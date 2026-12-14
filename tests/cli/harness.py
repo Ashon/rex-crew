@@ -40,6 +40,7 @@ files) and rex_calls()/ps_calls(); never import bin/rex-crew here.
 """
 
 import atexit
+import functools
 import hashlib
 import json
 import os
@@ -51,7 +52,7 @@ import tempfile
 import time
 import unittest
 
-from cli import fakerex, native
+from cli import fakerex, known_differences, native
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DEFAULT_BIN = os.path.join(ROOT, "bin", "rex-crew")
@@ -144,6 +145,21 @@ def target():
         _NATIVE_TARGET = native.stage(build, ported.split(),
                                       os.path.join(session_dir(), "native-build"))
     return _NATIVE_TARGET
+
+
+_PORTED = {}
+
+
+def ported_commands(build):
+    """The commands build runs natively: every one for a native binary, else
+    its stub's REX_CREW_PORTED list (staged by REX_CREW_TEST_NATIVE)."""
+    if build not in _PORTED:
+        if not python_runnable(build):
+            _PORTED[build] = None  # all of them
+        else:
+            with open(build, encoding="utf-8", errors="replace") as f:
+                _PORTED[build] = set(native.ported_line(f.read()) or ())
+    return _PORTED[build]
 
 
 def python_runnable(path):
@@ -566,6 +582,37 @@ class CliCase(unittest.TestCase):
         root = self.project_dir(name)
         self.ok("init", "--name", name, "--crew", *crew, *extra, cwd=root)
         return root
+
+    # -- known Python differences (cli/known_differences.py) -----------------
+
+    def runs_natively(self, command):
+        """True when the build under test runs command natively (both entry
+        paths do: `python3 bin/rex-crew` hands a ported command over too)."""
+        ported = ported_commands(self.build())
+        return ported is None or command in ported
+
+    def python_differs(self, key):
+        """True when the command key is about runs on Python here, where the
+        known difference key applies: a case only native passes is skipped
+        (`if self.python_differs(KEY): continue`)."""
+        command, _ = known_differences.entry(key)
+        return not self.runs_natively(command)
+
+
+def python_differs(key):
+    """A test only the native build passes, for the reason in
+    cli/known_differences.py: skipped where the command runs on Python. A
+    key the list doesn't have fails when the module is imported."""
+    command, why = known_differences.entry(key)
+
+    def wrap(test):
+        @functools.wraps(test)
+        def run(self, *args, **kw):
+            if self.python_differs(key):
+                self.skipTest("known Python difference (%s): %s" % (key, why))
+            return test(self, *args, **kw)
+        return run
+    return wrap
 
 
 def both_paths(cls):

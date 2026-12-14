@@ -17,6 +17,11 @@ Compared per run:
     data one);
   - the fake Rex's call log, and what would have been started in the
     background (argv cut after the build, as CliCase.detached() does).
+A step run with known=KEY (a key of tests/cli/known_differences.py: where
+the frozen Python differs from native on purpose) may differ, and so may
+everything after it in that scenario: later steps, the files, the Rex calls
+and the background starts (a Python traceback leaves other files). What came
+before it is compared as usual; the run prints "allowed from step N: KEY".
 Mixed runs alternate the builds command by command (A writes, B reads, and
 the reverse), and must match the A-only run. The contention check has N
 processes of each build file mail at once: the mailbox must hold every
@@ -55,7 +60,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import guard  # noqa: E402,F401  (no build is started on the user's own home)
-from cli import harness, native  # noqa: E402
+from cli import harness, known_differences, native  # noqa: E402
 from cli.harness import CliCase  # noqa: E402
 from runlock import machine_lock  # noqa: E402
 
@@ -156,12 +161,16 @@ class ParityCase(CliCase):
         self.mode = "python" if side.python else "command"
         self.interpreter = side.python
 
-    def run_cli(self, *args, **kw):
+    def run_cli(self, *args, known=None, **kw):
+        """known: a key of cli/known_differences.py, for a step where the
+        Python differs from native on purpose (see the module's docstring)."""
+        if known is not None:
+            known_differences.entry(known)  # a key it doesn't have: a scenario error
         side = self.side()
         self.use(side)
         r = CliCase.run_cli(self, *args, **kw)
         self.steps.append({"side": side, "args": list(args), "code": r.code,
-                           "out": r.out, "err": r.err})
+                           "out": r.out, "err": r.err, "known": known})
         return r
 
     def build(self):
@@ -340,10 +349,24 @@ def text_diff(a, b, label):
     return "".join(list(lines)[:40])
 
 
+def known_step(a, b):
+    """(index, key) of the first step either run marked known=KEY, or None."""
+    for i in range(max(len(a["steps"]), len(b["steps"]))):
+        for run in (a, b):
+            if i < len(run["steps"]) and run["steps"][i].get("known"):
+                return i, run["steps"][i]["known"]
+    return None
+
+
 def compare(a, b):
-    """What differs between two normalized runs, as readable lines."""
+    """What differs between two normalized runs, as readable lines. From a
+    step marked known=KEY on, nothing is compared (allowed_from() says so)."""
     out = []
-    if a["error"] or b["error"]:
+    cut = known_step(a, b)
+    if cut is not None:
+        a = dict(a, steps=a["steps"][:cut[0]])
+        b = dict(b, steps=b["steps"][:cut[0]])
+    elif a["error"] or b["error"]:
         if a["error"] != b["error"]:
             out.append("scenario error: A %r, B %r" % (a["error"], b["error"]))
     for i in range(max(len(a["steps"]), len(b["steps"]))):
@@ -360,6 +383,8 @@ def compare(a, b):
         for k in ("out", "err"):
             if sa[k] != sb[k]:
                 out.append("%s: std%s differs\n%s" % (what, k, text_diff(sa[k], sb[k], k)))
+    if cut is not None:
+        return out
     ta, tb = a["tree"], b["tree"]
     for name in sorted(set(ta) - set(tb)):
         out.append("file only after A: %s" % name)
@@ -1255,19 +1280,24 @@ def run_parity(args, chosen):
             if not args.no_mixed:
                 runs += [("A,B", (a, b)), ("B,A", (b, a))]
             problems = []
-            if ref["error"]:
+            if ref["error"] and known_step(ref, ref) is None:
                 problems.append("A: %s" % ref["error"])
             for label, sides in runs:
                 got = run(fn, sides, folder, stage)
                 problems += ["[%s] %s" % (label, p) for p in compare(ref, got)]
             steps = len(ref["steps"])
+            cut = known_step(ref, ref)
+            if cut is not None:
+                steps = "%d steps; allowed from step %d: %s" % (steps, cut[0] + 1, cut[1])
+            else:
+                steps = "%d steps" % steps
             if problems:
                 failed += 1
-                print("DIFF %s (%d steps)" % (fn.__name__, steps))
+                print("DIFF %s (%s)" % (fn.__name__, steps))
                 for p in problems:
                     print("  " + p.replace("\n", "\n    "))
             else:
-                print("ok   %s (%d steps, %d runs)" % (fn.__name__, steps, 1 + len(runs)))
+                print("ok   %s (%s, %d runs)" % (fn.__name__, steps, 1 + len(runs)))
         if args.contention:
             problems = contention(a, b, args.contention, folder)
             if problems:

@@ -148,6 +148,37 @@ class ParityRunnerTest(unittest.TestCase):
                          ["rex calls differ", "background starts differ: A [], B [{'argv': ['relay']}]"])
 
 
+class KnownDifferenceTest(unittest.TestCase):
+    """A step run with known=KEY may differ, and so may all that follows it."""
+
+    def run_of(self, *steps, tree=None, error=None):
+        return {"steps": [{"side": "A", "args": [args], "code": code, "out": out, "err": "",
+                           "known": known} for args, code, out, known in steps],
+                "tree": tree or {}, "rex": [], "detached": [], "error": error}
+
+    def test_from_the_known_step_on_nothing_is_compared(self):
+        a = self.run_of(("one", 0, "x", None), ("two", 0, "ok", "overview-mailbox-unreadable"),
+                        ("three", 0, "y", None), tree={"f": b"a"})
+        b = self.run_of(("one", 0, "x", None), ("two", 1, "", "overview-mailbox-unreadable"),
+                        ("three", 1, "z", None), tree={"f": b"b", "g": b""},
+                        error="AssertionError: later")
+        self.assertEqual(parity.compare(a, b), [])
+        self.assertEqual(parity.known_step(a, b), (1, "overview-mailbox-unreadable"))
+
+    def test_what_came_before_it_still_counts(self):
+        a = self.run_of(("one", 0, "x", None), ("two", 0, "", "overview-mailbox-unreadable"))
+        b = self.run_of(("one", 0, "y", None), ("two", 1, "", "overview-mailbox-unreadable"))
+        found = parity.compare(a, b)
+        self.assertEqual(len(found), 1)
+        self.assertIn("step 1 (one): stdout differs", found[0])
+
+    def test_without_a_known_step_everything_counts(self):
+        a = self.run_of(("one", 0, "x", None), tree={"f": b"a"})
+        b = self.run_of(("one", 0, "x", None), tree={"f": b"b"})
+        self.assertEqual(parity.known_step(a, b), None)
+        self.assertTrue(parity.compare(a, b))
+
+
 class UsageErrorKeyTest(unittest.TestCase):
     """Usage errors (exit 2) match by their usage lines and first five words:
     argparse words the rest differently from one Python to the next."""
