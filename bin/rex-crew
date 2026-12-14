@@ -3025,7 +3025,7 @@ def relay_log_pid(project, lines=None):
     """The pid of the last "relay PID: started for" in the relay log (a
     restart keeps the pid), or None."""
     for line in reversed(relay_log_tail(project) if lines is None else lines):
-        m = re.search(r" relay (\d+): started for ", line)
+        m = re.search(r" relay ([0-9]+): started for ", line)  # the relay writes ASCII
         if m:
             return int(m.group(1))
     return None

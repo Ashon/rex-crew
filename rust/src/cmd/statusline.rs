@@ -15,7 +15,7 @@ use crate::out;
 use crate::paths::var;
 use crate::project::Project;
 use crate::pyrepr::{py_int, short, squeeze};
-use crate::relay::ensure_relay_no_fix;
+use crate::relay::ensure_relay;
 use crate::width::{cut_to_width, text_width};
 
 const USAGE: &str = "usage: rex-crew statusline [-h] [--claude] [--base {show,run}]
@@ -119,13 +119,13 @@ fn crew_statusline(
     let project = super::project_arg(inv)?;
     // A name that isn't UTF-8 is no member's: never a line.
     let name = name.map(|n| n.to_string_lossy().into_owned());
-    let Some((project, name)) = statusline_identity(project, name.as_deref())? else {
+    let Some((mut project, name)) = statusline_identity(project, name.as_deref())? else {
         return Ok(None);
     };
     let snap = read_snapshot(&project);
     if snap.is_none() {
         // e.g. Rex restarted and nothing started it; never waited on.
-        let _ = ensure_relay_no_fix(&project);
+        let _ = ensure_relay(&mut project, None, false);
     }
     Ok(Some(fit_parts(
         &variants(&project, &name, snap.as_ref()),

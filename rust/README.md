@@ -36,7 +36,7 @@ you send the chunk for review. Don't copy it into a command file.
 | `mail.rs` | `last_mail_seq`, `mail_state`, `unread_mail_count`, `read_snapshot` (reading only; filing is phase 3) | dev |
 | `rex.rs` | `find_rex`; `run_rex`, `check_pinned_server`, `Rex::new`/`run`/`close_block`, `block_target` (`Rex.api` and `block_call` come with the first command that makes one) | dev (`find_rex`), porter (the calls) |
 | `selfstart.rs` | starting rex-crew again through the stub (rule 14): `stable_script`, `self_python`, `self_command`, `self_env`, `outliving_env`; `cli_name` and `shlex_quote` (what `agents::cli(project)` prints for other agents to run) | dev |
-| `relay.rs` | the relay's files, `relay_running`, `ensure_relay` as the status line calls it (the relay itself stays in Python until its phase) | dev |
+| `relay.rs` | the relay's files, `relay_running`, `ensure_relay(project, rex_bin, fix_stuck)` and `ensure_relay_locked` (under the project lock, for `close`), `stop_stuck_relay` with the relay log readers, `relay_pid` and `process_command` (the relay itself stays in Python until its phase) | dev |
 | `cmd/mod.rs` | `TABLE`: every native command; `resolve(inv)` (the crew `-p` names, refusing a `-p` that isn't UTF-8) and `ended(result)` (a `CrewError` as "rex-crew: TEXT", exit 1) | shared: one line per command |
 | `cmd/NAME.rs` | one command: its options, output and exit | whoever ports it |
 

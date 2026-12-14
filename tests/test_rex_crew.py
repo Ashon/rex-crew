@@ -1521,6 +1521,15 @@ class StuckRelayStopTest(HomeCrewCase):
         lines = ["t relay %d: started for /r" % os.getpid()]
         self.assertIsNone(rc.relay_pid(self.project, lines))
 
+    def test_the_newest_started_line_decides(self):
+        # Even when its pid is no process's: an older line's isn't the relay's.
+        lines = ["t relay %d: started for /r" % os.getpid(),
+                 "t relay 99999999999999999999: started for /r"]
+        self.assertEqual(rc.relay_log_pid(self.project, lines), 99999999999999999999)
+        self.assertIsNone(rc.relay_pid(self.project, lines))
+        # Digits of another script aren't a pid (the relay writes ASCII).
+        self.assertIsNone(rc.relay_log_pid(self.project, ["t relay \u0663: started for /r"]))
+
     def test_the_stuck_relay_itself_does_nothing(self):
         # Its own sends (recrew tells) go through ensure_relay: no smoke test
         # in the relay loop, and no misleading "left running".
