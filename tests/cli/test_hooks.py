@@ -44,17 +44,45 @@ class HooksTest(CliCase):
         self.assertEqual((first["src"], first["id"]), ("send:" + ids[0], ids[1]))
         self.assertEqual((second["src"], second["id"]), ("send:" + ids[2], ids[3]))
 
-    def test_a_sleep_advances_the_clock_without_waiting(self):
+    def test_a_sleep_advances_the_clock(self):
+        # update --reload-now waits 2 s before it reloads: on the virtual clock.
+        # That it doesn't also really wait is NapInProcessTest's: timed here,
+        # a loaded machine's start-up time can pass for a 2 s wait.
         self.virtual_clock()
-        start = time.monotonic()
-        self.ok("update", "--reload-now", cwd=self.root)   # waits 2 s before it reloads
-        self.assertLess(time.monotonic() - start, 1.5)
+        self.ok("update", "--reload-now", cwd=self.root)
         self.assertEqual(self.clock()["wall"], 1767323045.0 + 2)
 
     def test_a_stepping_clock(self):
         self.virtual_clock(step=1.0)
         self.ok("report", "--from", "dev", "one", cwd=self.root)
         self.assertGreater(self.clock()["wall"], 1767323045.0)
+
+
+class NapInProcessTest(unittest.TestCase):
+    """nap() on the virtual clock advances it without waiting. It is timed in
+    this process, so no process start-up is in the time: 30 s of naps against
+    a 5 s bound is generous on a loaded machine and still catches a real
+    sleep."""
+
+    def test_a_long_nap_returns_at_once(self):
+        import importlib.machinery
+        import importlib.util
+        import tempfile
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        loader = importlib.machinery.SourceFileLoader(
+            "rex_crew_nap", os.path.join(root, "bin", "rex-crew"))
+        rc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(rc)
+        with tempfile.TemporaryDirectory() as tmp:
+            clock = os.path.join(tmp, "clock.json")
+            with open(clock, "w") as f:
+                json.dump({"wall": 1767323045.0, "mono": 1000.0}, f)
+            rc.TEST_CLOCK = clock
+            start = time.monotonic()
+            for _ in range(3):
+                rc.nap(10)
+            self.assertLess(time.monotonic() - start, 5)
+            self.assertEqual((rc.wall(), rc.mono()), (1767323045.0 + 30, 1000.0 + 30))
 
 
 class HookCoverageTest(CliCase):
