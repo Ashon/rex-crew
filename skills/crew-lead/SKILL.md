@@ -96,6 +96,13 @@ them or tell the user. Use `--force` only when the user says so.
 6. Integrate and report to the user: what was done, by whom, and how it was
    verified.
 
+You and the members may use subagents (where the agent has them) for
+bounded, independent side work: surveying many files before you plan,
+research, a second review angle, checking a list of call sites. Give each a
+clear goal and scope, and keep its conclusion, not its output. Never for
+files a member is writing (one writer per change still holds), and never to
+run the tests: those stay with the member who owns the change.
+
 ## When the crew costs more than it helps
 
 Every member multiplies token use, and coordination has a cost too. Signs

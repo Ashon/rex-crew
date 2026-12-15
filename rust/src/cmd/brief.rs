@@ -216,6 +216,9 @@ fn member_lines(project: &Project, name: &str, member: &Value, lines: &mut Vec<S
          task.",
         "- Never type into other panes yourself; always go through rex-crew.",
         "- Do not commit, push, or delete files outside your task unless the task says so.",
+        "- Subagents (if your agent has them) are fine for bounded, independent side work: \
+         surveying files, research, a second review angle. Never for files you are editing, \
+         never to run tests; keep their conclusions, not their output.",
         "",
         "Reply to this brief with one short line confirming your role, then end your turn.",
     ];

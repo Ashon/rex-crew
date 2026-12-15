@@ -147,3 +147,8 @@ best-supported extra agent.
    hours), members waiting on each other, redoing each other's work or
    editing the same files, or the leader spending more turns routing than the
    members spend working: merge or remove members with `rex-crew recrew`.
+8. **Subagents for side work, not for the change.** The leader and members
+   may hand bounded, independent side work to subagents (a survey of many
+   files, research, a second review angle) and keep only the conclusion.
+   They never write the files of a change someone owns, and never run the
+   tests: those stay with the member under the one-writer rule.
