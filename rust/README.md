@@ -123,6 +123,10 @@ Two people never write the same module at the same time.
 ```sh
 rust/install-native                    # release build into libexec/rex-crew-native (by rename)
 (cd rust && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test)
+# clippy on Homebrew's Rust too (the formula builds with it; a newer clippy has newer lints).
+# Its own cargo-clippy, by path: plain `cargo clippy` finds ~/.cargo/bin's (rustup's) first.
+(cd rust && PATH=/opt/homebrew/opt/rust/bin:/usr/bin:/bin CARGO_TARGET_DIR=target/brew \
+  /opt/homebrew/opt/rust/bin/cargo-clippy clippy --all-targets -- -D warnings)
 
 python3 tests/run.py                   # the whole suite, against bin/rex-crew (the native build)
 python3 tests/parity.py                # the last release vs this checkout, scenario by scenario
