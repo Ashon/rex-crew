@@ -1,13 +1,16 @@
 # rex-crew's native side
 
-This crate builds `rex-crew-native`, the Rust port of `bin/rex-crew`. The plan and its reasons
-are in [docs/design/rust-port.md](../docs/design/rust-port.md); read sections 2 to 5 before porting
-anything. This file is the working guide: where things go, the rules, and how to check your work.
+This crate builds `rex-crew-native`, rex-crew itself: the Rust port of the Python that was
+`bin/rex-crew`. The plan and its reasons are in [docs/design/rust-port.md](../docs/design/rust-port.md);
+read sections 2 to 5 before changing anything. This file is the working guide: where things go,
+the rules, and how to check your work.
 
-The port runs side by side with the Python. `bin/rex-crew` (the stub) execs this binary for the
-commands in its `REX_CREW_PORTED` line, and for every command when `REX_CREW_IMPL=native` is set.
-Everything else runs in Python. Both work on the same files at the same time, so the native side
-must produce the **same bytes** as the Python: output, files, rex calls and exit codes.
+`bin/rex-crew` is a small stub that execs this binary, `libexec/rex-crew-native`, for every command
+(phase 8). The Python it replaced is frozen in `libexec/rex-crew.py` for one release: the stub runs
+it instead under `REX_CREW_IMPL=python`, and the tests and `tests/parity.py` compare the two. Both
+may work on the same files at the same time (a relay of one, a command of the other), so the
+native side still produces the **same bytes** as the Python, except for the decided differences in
+`tests/cli/known_differences.py`.
 
 ## Module map
 
@@ -17,7 +20,7 @@ you send the chunk for review. Don't copy it into a command file.
 
 | Module | What | Owner |
 |---|---|---|
-| `main.rs` | `--ported`/`--native`, front parse, dispatch through `cmd::TABLE`; a command the binary lacks, sent by a newer stub's `PORTED`, goes to the Python (`REX_CREW_NATIVE_LACKS`) | dev |
+| `main.rs` | `--native` (the commands it runs), front parse, dispatch through `cmd::TABLE` | dev |
 | `cli.rs` | the front parser (argparse 3.9's behaviour), `shown()` (`\udcXX`), usage errors | dev |
 | `agents.rs` | `AGENT_PRESETS`, `preset`/`known_preset`, `leader_cfg`, `member_cwd`, `member_setting`, `agent_own_default` (the agents' own settings files), `effective_setting` (a value and where it comes from, for `status`), `settings_summary`, `cli(project)`; setting one: `check_setting`, `apply_setting`, `apply_default`, `default_reach` | porter |
 | `args.rs` | a command's own options and words, as its argparse parser reads them (3.9's behaviour): `Spec` -> `Args`, the help, or a usage error. `argparse.json` pins it against real argparse. Usage and help are fixed text wrapped for 80 columns, as the Python's `FixedWidthHelp` wraps them at any `$COLUMNS`: write a new `Spec`'s usage as the Python prints it, never re-wrapped. `Spec::intermixed()` is the Python's `sp.intermixed = True` (`send`, `report`): options after the positionals too | porter |
@@ -52,7 +55,7 @@ you send the chunk for review. Don't copy it into a command file.
 | `claudeline.rs` | `statusline --claude`'s own parts: `claude_info`, `info_variants`, `base_mode`, the user's own statusLine command (`claude_base_command`), its cache and key (`claude_base_lines`) and the background `claude_base_refresh` | dev |
 | `hosts.rs` | the other machines: `rex_hosts` (`REX_CREW_HOSTS` or `rex hosts --json`), `host_short`, `is_local_host`, `label_row`, `server_host_id`/`local_host_id` (`rex whoami` with a timeout), `host_action` (`rex -S HOST do NAME`, its errors as the Python words them), `host_projects` and `parse_remote_projects` | dev |
 | `tabs.rs` | `project_window` (the crew's Rex window: the leader's live block first, else the window with the most crew panes) and `open_tab` (its session, window and sorted blocks) | dev |
-| `cmd/mod.rs` | `TABLE`: every native command; `resolve(inv)` (the crew `-p` names, refusing a `-p` that isn't UTF-8) and `ended(result)` (a `CrewError` as "rex-crew: TEXT", exit 1); `find` and `names` skip the command `REX_CREW_TEST_HIDE_COMMAND` names (a test hook for the hand-back to the Python, until phase 8) | shared: one line per command |
+| `cmd/mod.rs` | `TABLE`: every native command; `resolve(inv)` (the crew `-p` names, refusing a `-p` that isn't UTF-8) and `ended(result)` (a `CrewError` as "rex-crew: TEXT", exit 1); `find` and `names` | shared: one line per command |
 | `cmd/NAME.rs` | one command: its options, output and exit | whoever ports it |
 
 Later phases add `vt.rs`, `log.rs`, `mailbox.rs`, `outbox.rs` and others (design 4.1). Each is created by the first chunk that needs it, with an owner named here.
@@ -64,13 +67,13 @@ Two people never write the same module at the same time.
    fixtures in `tests/fixtures/cli/`, pure fixtures in `tests/fixtures/pure/`) **before** it is
    ported. If something you're about to port isn't pinned, pin it in Python first, as its own
    chunk.
-2. **`REX_CREW_PORTED` gets a command only when it's fully green.** That means the whole CLI
-   suite under `--native CMD`, `parity.py --b-native CMD`, and no known differences left. Until
-   then it runs only through `REX_CREW_IMPL=native` and the test runners.
-3. **A crash in the Python is a bug.** Fix it in `bin/rex-crew` with a one-line error and a test,
-   have the native side match, and list the fix in the chunk's commit message. Ask the leader only
-   when a fix changes behaviour that users or scripts may rely on. Features are frozen in a
-   command's Python while it's being ported; bug fixes go in both sides.
+2. **Every command is native.** A new command goes in `cmd::TABLE`; the gate test
+   (`tests/cli/test_dispatch.py`) checks the native build has every command the frozen Python's
+   argparse knows.
+3. **The Python is frozen** (the leader, 2026-12-15). `libexec/rex-crew.py` gets no fixes or
+   refactors: the native side defines the behaviour, and where it now differs from the Python on
+   purpose, the difference goes in `tests/cli/known_differences.py` with a test that pins the
+   native side (`@python_differs(KEY)`). The only exceptions are harm to live crews.
 4. **Never panic.** Every failure is a message and an exit code, as in the Python. No
    `unwrap()` on anything from outside the process (files, env, rex, argv), nor on thread joins
    or locks whose result depends on outside data (`unwrap_or_default()` or a real error instead);
@@ -105,10 +108,10 @@ Two people never write the same module at the same time.
     UTF-8: do what the Python does with such an argument at that call site (an error, or a
     decision recorded in design 4.5), never `to_string_lossy()` on your own.
 14. **Starting rex-crew again goes through the stub.** A relay, a background refresh or a
-    re-exec runs `bin/rex-crew` (the Python's `self_command()`/`stable_script()`, with
-    `REX_CREW_PYTHON` set as `self_env()` sets it), never `rex-crew-native` directly, so
-    `REX_CREW_PORTED` keeps deciding which side runs it. Background starts also honour the
-    `REX_CREW_TEST_NO_DETACH` hook.
+    re-exec runs `bin/rex-crew` (`self_command()`/`stable_script()`, with `REX_CREW_PYTHON` set
+    as `self_env()` sets it), never `rex-crew-native` directly: under Homebrew the stub's path
+    outlives an upgrade, and `REX_CREW_IMPL=python` keeps a whole run on the frozen Python.
+    Background starts also honour the `REX_CREW_TEST_NO_DETACH` hook.
 15. **One bad member field never blocks messaging** (the leader, 2026-12-14). Validate a field
     where it is used, not when crew.json is read. `read_member_fields()` (project.rs, and the same
     in the Python) reads a bad "agent", "cwd" or "role" leniently. Only the commands that start a
@@ -126,16 +129,15 @@ Two people never write the same module at the same time.
 rust/install-native                    # release build into libexec/rex-crew-native (by rename)
 (cd rust && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test)
 
-python3 tests/run.py                   # the whole suite, against the Python
-python3 tests/run.py --native "version statusline"   # the suite through a stub that sends these to native
-python3 tests/parity.py --b-native "version statusline"   # Python vs that stub, scenario by scenario
-python3 tests/parity.py -k statusline --b-native statusline   # one scenario
-/usr/bin/python3 tests/run.py          # also on Apple's 3.9, the oldest Python supported
+python3 tests/run.py                   # the whole suite, against bin/rex-crew (the native build)
+python3 tests/parity.py                # the frozen Python vs the native build, scenario by scenario
+python3 tests/parity.py -k statusline  # one scenario
+/usr/bin/python3 tests/run.py          # also on Apple's 3.9 (the frozen Python's oldest)
 ```
 
 `cargo test` also replays the pure fixtures it has a port for (`json_dumps`, `now_iso`,
 `parse_iso`, `text_width`, `cut_to_width`, `posixpath`, `py_repr`, `short`, `argparse`, ...). A new pure function's fixture goes in `tests/fixtures/pure/NAME.json`, with an
-adapter in `tests/test_fixtures.py` if it isn't a plain bin/rex-crew function.
+adapter in `tests/test_fixtures.py` if it isn't a plain function of the frozen Python.
 
 The Unicode tables come from Python's `unicodedata`, whose version follows the Python (3.9 has
 Unicode 13, 3.12 has 15). They are generated with the pinned 3.12; a character whose width
@@ -149,8 +151,8 @@ The crew that builds rex-crew runs on rex-crew, so a slip here breaks the tools 
 
 - **Work in a git worktree of your own** (`git worktree add --detach`), never in the main
   checkout. Don't commit or push unless your task says so.
-- **Never edit the main checkout's `bin/rex-crew`.** The running relays watch it (CodeWatch) and
-  restart when it changes.
+- **Never edit the main checkout's `bin/rex-crew` or `libexec/`.** The running relays watch the
+  stub and the native binary (CodeWatch) and restart when they change.
 - **Never run `update` or `move` against the main checkout**, the real crews, or
   `~/.config/rex-crew` / `~/.local/state/rex-crew`. Reading them is fine.
 - **Keep the real Rex, the real crews, `~/.claude` and every other machine out of every test:**
@@ -165,15 +167,11 @@ The crew that builds rex-crew runs on rex-crew, so a slip here breaks the tools 
   first on PATH in the panes' shells, and close the tabs, relays and agent sessions a test starts.
 - Never type into another pane; stop only the programs you started.
 
-## Porting a command
+## Changing a command
 
-1. Read its Python and its tests. List what isn't pinned yet, and pin that first (rule 1).
-2. Add `cmd/NAME.rs` and its line in `cmd::TABLE`. Its options are an `args::Spec` built from
-   its `add_argument` calls, with the usage lines and help copied from the Python's
-   (`rex-crew NAME -h`); add the spec to `argparse.json`'s generator cases if it has a shape
-   the fixture doesn't cover yet. Find the crew with `cmd::resolve(inv)` and end with
-   `cmd::ended(result)`.
-3. Get `tests/run.py --native NAME` and `parity.py --b-native NAME` green. Every difference is
-   either fixed or, rarely, a decided known difference written in design 4.5.
-4. Send the chunk for review. Adding NAME to `REX_CREW_PORTED` in `bin/rex-crew` is the last step,
-   in a chunk of its own or together with the port when everything is green.
+1. Read its Rust and its tests. If the change isn't pinned yet, pin it first (rule 1).
+2. A command's options are an `args::Spec`, with its usage lines and help as `rex-crew NAME -h`
+   prints them. Find the crew with `cmd::resolve(inv)` and end with `cmd::ended(result)`.
+3. `tests/run.py` and `parity.py` green. A change that makes the native side differ from the
+   frozen Python on purpose names its known difference (rule 3).
+4. Send the chunk for review.

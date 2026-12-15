@@ -174,7 +174,7 @@ class GuardTest(GuardCase):
     def test_what_counts_as_real(self):
         homes, names, rex = guard._real({
             "HOME": "/a/decoy", "REX_SERVER": "s", "REX_BLOCK": "", "REX_CREW_HOME": "h",
-            "REX_CREW_HOSTS": "x.invalid", "REX_CREW_TEST_NATIVE": "send",
+            "REX_CREW_HOSTS": "x.invalid", "REX_CREW_TEST_NATIVE_BIN": "/n",
             "REX_CREW_TEST_BIN": "/x", "REX_BIN": "/rex", "REX_CREW_NAME": "dev",
             "REX_CREW_PROJECT": "demo", "REX_CREW_IMPL": "python", "REX_CREW_NO_RELAY": "1",
             "REX_CREW_PYTHON": "/p", "PATH": NOWHERE})

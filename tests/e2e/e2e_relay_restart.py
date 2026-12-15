@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """E2E: a relay restarts on new code through the stub (rust-port.md 6.1,
-phase 0c). The relay runs from a temp copy of the build, which this script
-then changes. CodeWatch must smoke-test the new copy as a command, then
-re-exec it as a command, with REX_CREW_PYTHON passed on: the same pid,
-logging "started for" again, with the copy's prelude in between.
+phase 0c). The relay runs from a temp copy of the package (the stub, its
+libexec/ and rex/), whose stub this script then changes. CodeWatch must
+smoke-test the new stub as a command, then re-exec it as a command, with
+REX_CREW_PYTHON passed on: the same pid, logging "started for" again, the
+stub's sh part in between, and the copy's native build running it.
 Run with no REX_* set: python3 tests/e2e/e2e_relay_restart.py [--keep]"""
 
 import os
@@ -19,9 +20,12 @@ SOURCE = os.path.abspath(os.environ.get("REX_CREW_TEST_BIN")
                          or os.path.join(HERE, "..", "..", "bin", "rex-crew"))
 keg = tempfile.mkdtemp(prefix="rex-crew-e2e-restart-keg-")
 COPY = os.path.join(keg, "bin", "rex-crew")
+NATIVE = os.path.join(keg, "libexec", "rex-crew-native")
 os.makedirs(os.path.dirname(COPY))
 shutil.copyfile(SOURCE, COPY)
 os.chmod(COPY, 0o755)
+shutil.copytree(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(SOURCE))),
+                             "libexec"), os.path.dirname(NATIVE))
 os.environ["REX_CREW_TEST_BIN"] = COPY  # throwaway's BIN: the copy
 
 sys.path.insert(0, HERE)
@@ -52,6 +56,12 @@ def ps(*args):
     return subprocess.run(["ps"] + list(args), capture_output=True, text=True).stdout
 
 
+def runs_native(cmd):
+    """The relay's command line: the copy's native build (by the stub's
+    bin/../libexec path), running relay."""
+    return os.path.realpath(cmd.split(" ", 1)[0]) == os.path.realpath(NATIVE) and " relay" in cmd
+
+
 try:
     with t:
         make_crew("rs", ["dev"])
@@ -60,8 +70,8 @@ try:
         t.check("relay started", t.wait_for(lambda: t.relay_pids("rs"), 15), relay_log())
         pid = max(t.relay_pids("rs") or {0})
         cmd = ps("-o", "command=", "-p", str(pid))
-        t.check("the relay runs the copy, by the stub's loader",
-                COPY in cmd and " relay" in cmd and " -c " in cmd, cmd)
+        t.check("the relay runs the copy's native build",
+                runs_native(cmd), cmd)
         env = ps("eww", "-o", "command=", "-p", str(pid))
         t.check("it was given REX_CREW_PYTHON", "REX_CREW_PYTHON=/" in env, env[-400:])
 
@@ -78,8 +88,7 @@ try:
         t.check("same pid, still alive", t.alive(pid) and t.relay_pids("rs") == {pid},
                 (t.relay_pids("rs"), log[-800:]))
         cmd = ps("-o", "command=", "-p", str(pid))
-        t.check("and again by the stub", COPY in cmd and " relay" in cmd and " -c " in cmd,
-                cmd)
+        t.check("and again", runs_native(cmd), cmd)
         # Delivery still works after the restart.
         p = t.crew("-p", "rs", "send", "--from", "leader", "dev", "after the restart")
         t.check("send after the restart", p.returncode == 0, p.stdout + p.stderr)

@@ -1,6 +1,6 @@
 """The parity runner finds differences: builds that differ on purpose (copies
-of bin/rex-crew with one change) must be reported, and an unchanged copy at
-another path must not be."""
+of the frozen Python, libexec/rex-crew.py, with one change) must be reported,
+and an unchanged copy at another path must not be."""
 
 import os
 import shutil
@@ -15,10 +15,21 @@ import parity
 from cli import harness
 
 
-def build_copy(folder, name, old=None, new=None):
-    """bin/rex-crew copied to folder/name/rex-crew, with old replaced by new."""
-    with open(harness.DEFAULT_BIN) as f:
+def body_text(old=None, new=None):
+    """The frozen Python's source, with old replaced by new."""
+    with open(harness.BODY) as f:
         text = f.read()
+    if old is not None:
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    return text
+
+
+def build_copy(folder, name, old=None, new=None):
+    """The frozen Python copied to folder/name/rex-crew, a build of its own
+    (it is still the whole Python script, run in Python with no native build
+    beside it), with old replaced by new."""
+    text = body_text()
     if old is not None:
         assert text.count(old) == 1, old
         text = text.replace(old, new)
@@ -108,11 +119,29 @@ class ParityRunnerTest(unittest.TestCase):
         # The build's code in a process of its own: a home of its own too.
         env = {k: v for k, v in os.environ.items() if not k.startswith("REX_")}
         env.update(HOME=self.tmp, REX_BIN=os.path.join(self.tmp, "no-rex"))
-        found = subprocess.run([sys.executable, "-c", probe, stage], capture_output=True,
+        body = os.path.join(self.tmp, "placed-rex", "libexec", "rex-crew.py")
+        found = subprocess.run([sys.executable, "-c", probe, body], capture_output=True,
                                text=True, env=env, check=True).stdout.strip()
         self.assertEqual(os.path.realpath(found), os.path.dirname(lua))
         self.copy.place(stage)  # a copy without rex/: none is left behind
         self.assertFalse(os.path.exists(os.path.dirname(lua)))
+
+    def test_an_impl_python_side_runs_the_frozen_python(self):
+        # IMPL=python:BUILD runs the stub with REX_CREW_IMPL=python: the
+        # Python beside it, here with one change, which must show.
+        root = os.path.join(self.tmp, "impl")
+        stub = os.path.join(root, "bin", "rex-crew")
+        os.makedirs(os.path.dirname(stub))
+        os.makedirs(os.path.join(root, "libexec"))
+        shutil.copy2(harness.DEFAULT_BIN, stub)
+        with open(os.path.join(root, "libexec", "rex-crew.py"), "w") as f:
+            f.write(body_text('"from": sender, "text": text.strip()}',
+                              '"from": sender, "text": text.strip() + "."}'))
+        side = parity.Side(parity.IMPL_PYTHON + stub, "frozen")
+        self.assertTrue(side.impl_python)
+        self.assertEqual(side.build, stub)
+        found = self.diff(parity.mail_report_and_log, side)
+        self.assertTrue(any("demo.mail.jsonl: different contents" in p for p in found), found)
 
     def test_formatting_is_told_from_data(self):
         found = self.diff(parity.init_and_config, self.indent)

@@ -27,7 +27,9 @@ if HERE not in sys.path:
 import guard  # noqa: E402,F401  (no build is started on the user's own home)
 
 os.environ.setdefault("REX_CREW_HOSTS", "")
-rc = SourceFileLoader("rexcrew_fixtures", os.path.join(ROOT, "bin", "rex-crew")).load_module()
+# The frozen Python (bin/rex-crew runs it under REX_CREW_IMPL=python).
+rc = SourceFileLoader("rexcrew_fixtures",
+                      os.path.join(ROOT, "libexec", "rex-crew.py")).load_module()
 
 
 def load(name):

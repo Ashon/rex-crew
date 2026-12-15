@@ -7,8 +7,8 @@
 #   - it is copied to libexec/rex-crew-native.tmp and renamed into place,
 #     never written over: code signing kills a running binary whose file
 #     changes in place, and a relay never runs cargo's target/ file.
-# The stub (bin/rex-crew) execs it only for the commands in REX_CREW_PORTED,
-# or for all of them with REX_CREW_IMPL=native.
+# The stub (bin/rex-crew) execs it for every command; with none there, it says
+# to run this.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 target=aarch64-apple-darwin

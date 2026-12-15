@@ -1,6 +1,6 @@
 """`rex-crew update` for a Homebrew install: brew update, brew outdated,
-brew upgrade rex-crew and what they say when they fail, pinned before
-update joins REX_CREW_PORTED (docs/design/rust-port.md, phase 6). A fake
+brew upgrade rex-crew and what they say when they fail, pinned on the
+Python before update was ported (docs/design/rust-port.md, phase 6). A fake
 prefix: Cellar/rex-crew/0.4.4 runs (REX_CREW_TEST_SELF), and opt/rex-crew
 already points at 0.4.5, as `brew upgrade` leaves it; the fake brew only
 answers. The plugin record's own steps are in test_update.py."""

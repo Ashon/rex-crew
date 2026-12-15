@@ -10,7 +10,7 @@ import tempfile
 import unittest
 
 from cli import harness, known_differences, test_golden
-from cli.harness import CliCase, python_differs, source_build
+from cli.harness import CliCase, python_differs
 
 KEY = "overview-mailbox-unreadable"  # about `overview`
 
@@ -18,7 +18,7 @@ KEY = "overview-mailbox-unreadable"  # about `overview`
 class ListTest(unittest.TestCase):
 
     def test_every_entry_names_a_command_and_says_why_in_one_line(self):
-        with open(source_build(), encoding="utf-8") as f:
+        with open(harness.BODY, encoding="utf-8") as f:
             commands = set(re.findall(r'\badd\("([a-z-]+)", cmd_', f.read()))
         self.assertIn("overview", commands)
         for key, (command, why) in known_differences.PYTHON_KNOWN_DIFFERENCES.items():
@@ -63,10 +63,14 @@ class WhereItRunsTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.folder, True)
         self.addCleanup(harness._PORTED.clear)
 
-    def stub(self, ported):
+    def stub(self, ported=None):
+        """A stub of a release with a REX_CREW_PORTED list (0.5.x), or with
+        none (phase 8 on: every command native)."""
         path = os.path.join(self.folder, "rex-crew-%d" % len(os.listdir(self.folder)))
         with open(path, "w") as f:
-            f.write('#!/bin/sh\n# python3\nREX_CREW_PORTED="%s"\n' % ported)
+            f.write('#!/bin/sh\n# python3\n')
+            if ported is not None:
+                f.write('REX_CREW_PORTED="%s"\n' % ported)
         return path
 
     def native(self):
@@ -92,8 +96,15 @@ class WhereItRunsTest(unittest.TestCase):
                 self.assertTrue(probe.python_differs(KEY))
                 self.assertFalse(probe.runs_natively("overview"))
 
+    def test_under_impl_python_it_skips(self):
+        probe = self.Probe("test_only_native")
+        probe.built, probe.env = self.stub(), {"REX_CREW_IMPL": "python"}
+        self.assertTrue(probe.python_differs(KEY))
+        self.assertFalse(probe.runs_natively("overview"))
+
     def test_where_the_command_is_native_it_runs(self):
-        for build in (self.stub("overview"), self.stub("version overview status"), self.native()):
+        for build in (self.stub("overview"), self.stub("version overview status"), self.stub(),
+                      self.native()):
             with self.subTest(build=os.path.basename(build)):
                 result = self.run_probe(build)
                 self.assertEqual((result.testsRun, result.skipped, result.failures), (1, [], []))

@@ -8,10 +8,10 @@ class RexCrew < Formula
   sha256 "REPLACE_SHA256_TARBALL"
   license "MIT"
 
-  # bin/rex-crew is the stub: it runs each command with libexec/rex-crew-native, built here from
-  # the tag's rust/ (docs/design/rust-port.md 6.1 and 7), and anything else with python3 from
-  # PATH (the stdlib only; REX_CREW_IMPL=python runs everything there). Bottles come later; this
-  # source build stays as their fallback.
+  # bin/rex-crew is the stub: it runs every command with libexec/rex-crew-native, built here from
+  # the tag's rust/ (docs/design/rust-port.md 6.1 and 7). For this release REX_CREW_IMPL=python
+  # runs the frozen Python instead, libexec/rex-crew.py, with python3 from PATH (the stdlib
+  # only). Bottles come later; this source build stays as their fallback.
   depends_on "rust" => :build
   depends_on arch: :arm64
 
@@ -19,7 +19,7 @@ class RexCrew < Formula
     # cargo build --release --locked, then a check that the binary's `version` is bin/rex-crew's
     # VERSION, and libexec/rex-crew-native by rename (rust/install-native).
     system "rust/install-native"
-    libexec.install "libexec/rex-crew-native"
+    libexec.install "libexec/rex-crew-native", "libexec/rex-crew.py"
     bin.install "bin/rex-crew"
     # What `rex-crew install-rex` wires into Rex and what the agents load as plugins.
     pkgshare.install "rex", "skills", ".claude-plugin", ".codex-plugin", ".agents",
@@ -49,5 +49,8 @@ class RexCrew < Formula
     # The stub hands `version` to the keg's native build: with no Python to run, it still answers.
     assert_equal "rex-crew #{version}\n",
                  shell_output("REX_CREW_PYTHON=/usr/bin/false #{bin}/rex-crew version")
+    # REX_CREW_IMPL=python finds the frozen Python beside it.
+    assert_equal "rex-crew #{version}\n",
+                 shell_output("REX_CREW_IMPL=python #{bin}/rex-crew version")
   end
 end

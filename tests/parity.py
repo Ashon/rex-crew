@@ -28,19 +28,15 @@ processes of each build file mail at once: the mailbox must hold every
 message, once, on whole lines, with gapless numbers. Then N of each build
 read it at once: every message is taken once, and the marks count them all.
 
-A side is a build, optionally run by a given Python:
+A side is a build, optionally run by a given Python or as the frozen Python:
     BUILD                 run as a command (its shebang, or a native binary)
     PYTHON:BUILD          run as `PYTHON BUILD`
-Default: A is bin/rex-crew as a command; B is `/usr/bin/python3 bin/rex-crew`,
-so the runner checks something before the native build exists. With
---b-native COMMANDS, B is a staged copy of A's build whose REX_CREW_PORTED
-names those commands, beside libexec/rex-crew-native (cli/native.py): they
-run natively, the rest in Python, through the real dispatch. A is then a
-staged copy whose REX_CREW_PORTED is empty: all Python, whatever A's own
-list sends native.
+    IMPL=python:BUILD     run as a command with REX_CREW_IMPL=python: from phase 8
+                          on, the frozen Python in ../libexec/rex-crew.py
+Default: A is bin/rex-crew as the frozen Python, B is bin/rex-crew (native):
+where the native build stands against the Python it replaced.
 
     python3 tests/parity.py                       # every scenario, mixed runs, contention
-    python3 tests/parity.py --b-native "version statusline"
     python3 tests/parity.py -k mail --no-mixed    # scenarios whose name has "mail"
     python3 tests/parity.py --list
 
@@ -62,19 +58,23 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import guard  # noqa: E402,F401  (no build is started on the user's own home)
-from cli import harness, known_differences, native  # noqa: E402
+from cli import harness, known_differences  # noqa: E402
 from cli.harness import CliCase  # noqa: E402
 from runlock import machine_lock  # noqa: E402
 
 FIXTURES = os.path.join(HERE, "fixtures")
 
-DEFAULT_A = harness.DEFAULT_BIN
-DEFAULT_B = "/usr/bin/python3:" + harness.DEFAULT_BIN
+IMPL_PYTHON = "IMPL=python:"
+DEFAULT_A = IMPL_PYTHON + harness.DEFAULT_BIN
+DEFAULT_B = harness.DEFAULT_BIN
 
 
 class Side(object):
     def __init__(self, spec, name):
         self.name, self.spec = name, spec
+        self.impl_python = spec.startswith(IMPL_PYTHON)
+        if self.impl_python:
+            spec = spec[len(IMPL_PYTHON):]
         python, sep, build = spec.rpartition(":")
         if sep and python and os.path.basename(python).startswith("python"):
             self.python, self.build = python, os.path.abspath(build)
@@ -90,9 +90,10 @@ class Side(object):
 
     def place(self, path):
         """Copy this build to path, with what its package has beside it:
-        ../libexec/rex-crew-native and the ../rex folder (package_root() finds
-        rex_crew.lua and the OpenCode plugin there). Each goes by rename,
-        files keep their mode, and one this side lacks is removed."""
+        ../libexec/rex-crew-native, ../libexec/rex-crew.py (the frozen Python)
+        and the ../rex folder (package_root() finds rex_crew.lua and the
+        OpenCode plugin there). Each goes by rename, files keep their mode,
+        and one this side lacks is removed."""
         here, there = os.path.dirname(self.build), os.path.dirname(path)
         rex_src = os.path.join(here, os.pardir, "rex")
         rex_dst = os.path.normpath(os.path.join(there, os.pardir, "rex"))
@@ -101,9 +102,11 @@ class Side(object):
         if os.path.isdir(rex_src):
             shutil.copytree(rex_src, rex_dst + ".tmp")
             os.replace(rex_dst + ".tmp", rex_dst)
-        native = os.path.join(here, os.pardir, "libexec", "rex-crew-native")
-        native_dst = os.path.join(there, os.pardir, "libexec", "rex-crew-native")
-        for src, dst in ((self.build, path), (native, native_dst)):
+        copies = [(self.build, path)]
+        for name in ("rex-crew-native", "rex-crew.py"):
+            copies.append((os.path.join(here, os.pardir, "libexec", name),
+                           os.path.join(there, os.pardir, "libexec", name)))
+        for src, dst in copies:
             if not os.path.exists(src):
                 if os.path.exists(dst):
                     os.remove(dst)
@@ -162,6 +165,10 @@ class ParityCase(CliCase):
         self.current = build
         self.mode = "python" if side.python else "command"
         self.interpreter = side.python
+        if side.impl_python:
+            self.env["REX_CREW_IMPL"] = "python"
+        else:
+            self.env.pop("REX_CREW_IMPL", None)
 
     def run_cli(self, *args, known=None, **kw):
         """known: a key of cli/known_differences.py, for a step where the
@@ -1982,12 +1989,10 @@ def senders(case, sides, n, root):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--a", default=os.environ.get("REX_CREW_PARITY_A", DEFAULT_A),
-                    help="side A: BUILD or PYTHON:BUILD (default: %(default)s)")
+                    help="side A: BUILD, PYTHON:BUILD or IMPL=python:BUILD (default: "
+                    "%(default)s)")
     ap.add_argument("--b", default=os.environ.get("REX_CREW_PARITY_B", DEFAULT_B),
                     help="side B (default: %(default)s)")
-    ap.add_argument("--b-native", metavar="COMMANDS",
-                    help="side B: A's build with these commands (space-separated) on the "
-                    "native build")
     ap.add_argument("-k", action="append", default=[],
                     help="only scenarios whose name contains this (repeatable)")
     ap.add_argument("--no-mixed", action="store_true", help="skip the mixed runs")
@@ -2009,24 +2014,7 @@ def main(argv=None):
 
 def run_parity(args, chosen):
     folder = os.path.join(os.path.realpath(tempfile.mkdtemp(prefix="rex-crew-parity-")), "t")
-    a = Side(args.a, "A")
-    if args.b_native:
-        if a.python:
-            raise SystemExit("parity: --b-native stages A's build: give --a as a BUILD")
-        try:
-            staged = native.stage(a.build, args.b_native.split(),
-                                  os.path.join(os.path.dirname(folder), "native"))
-            # A is the Python: its own PORTED (the switch) would send it native too.
-            python = native.stage(a.build, [], os.path.join(os.path.dirname(folder), "python"))
-        except BaseException:
-            shutil.rmtree(os.path.dirname(folder), True)
-            raise
-        b = Side(staged, "B")
-        b.spec = "%s with %s native" % (a.spec, " ".join(args.b_native.split()))
-        spec, a = a.spec, Side(python, "A")
-        a.spec = "%s with nothing native" % spec
-    else:
-        b = Side(args.b, "B")
+    a, b = Side(args.a, "A"), Side(args.b, "B")
     stage = os.path.join(os.path.dirname(folder), "build", "bin", "rex-crew")
     failed = 0
     print("A: %s\nB: %s" % (a.spec, b.spec))

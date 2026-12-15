@@ -20,8 +20,11 @@ for _k in [k for k in os.environ if k.startswith("REX_")]:
 os.environ["REX_CREW_HOSTS"] = ""
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-rc = SourceFileLoader("rexcrew_e2e", os.environ.get("REX_CREW_TEST_BIN")
-                      or os.path.join(ROOT, "bin", "rex-crew")).load_module()
+# The frozen Python beside the build (bin/rex-crew runs it under REX_CREW_IMPL=python).
+BUILD = os.path.realpath(os.environ.get("REX_CREW_TEST_BIN")
+                         or os.path.join(ROOT, "bin", "rex-crew"))
+rc = SourceFileLoader("rexcrew_e2e", os.path.join(os.path.dirname(os.path.dirname(BUILD)),
+                                                  "libexec", "rex-crew.py")).load_module()
 
 
 def rex_cli():

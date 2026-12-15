@@ -1,6 +1,6 @@
 //! Starting rex-crew again (a relay, a background refresh): always through
-//! the stub, bin/rex-crew, so its REX_CREW_PORTED decides which side runs it
-//! (rust/README.md rule 14, design 6.1). The Python's update_self(),
+//! the stub, bin/rex-crew, which runs this build (or the frozen Python under
+//! REX_CREW_IMPL=python; rust/README.md rule 14, design 6.1). The Python's update_self(),
 //! brew_keg(), stable_script(), self_command(), self_env(), self_python()
 //! and outliving_env().
 

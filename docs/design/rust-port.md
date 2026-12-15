@@ -582,11 +582,8 @@ implementation**. Today 137 test lines go through `cli()` or `main()`; the rest 
     (`install-rex-test-rex-candidates`). The tests that set it also set a `REX_SERVER` of their
     own: `tests/guard.py` can't tell whether a start runs native or Python, so the hook is no
     rex of the test's own to it.
-  - `REX_CREW_TEST_HIDE_COMMAND=NAME` makes the native binary act as one built without NAME:
-    `cmd::find` and `--native` leave it out, while `cli::parse` still takes it, so a stub
-    whose PORTED names it hands it back to the Python. Unset, it changes nothing; it is read
-    on each call. Only `test_dispatch` sets it, since every real command is native. It goes
-    with the hand-back in phase 8.
+  - `REX_CREW_TEST_HIDE_COMMAND=NAME` made the native binary act as one built without NAME,
+    to test the hand-back to the Python; both went in phase 8.
 
   They are read only when set.
 
@@ -669,23 +666,24 @@ implementation**. Today 137 test lines go through `cli()` or `main()`; the rest 
    also where output cuts it short (`log` ends long lines in "…" mid-path), which no
    rewriting after the fact can repair. The contention check runs both sides at once, so it
    keeps their own paths.
-8. **The native side is tested through the real dispatch** (`tests/cli/native.py`, phase 1).
-   A staged copy of the stub whose `REX_CREW_PORTED` names the commands under test sits beside
-   a copy of `libexec/rex-crew-native` and `rex/`. Those commands go native through both entry
-   paths (the `sh` prelude and `python3 bin/rex-crew`), and everything else runs in Python, as
-   a release with that list would. The shipped stub is unchanged.
-   - `python3 tests/parity.py --b-native "version statusline"`: B is that staged copy of A.
-   - `python3 tests/run.py --native "version statusline"` (`REX_CREW_TEST_NATIVE`): the CLI
-     suite against it. Tests about the stub itself read `source_build()`, never the staged
-     copy, and `CliCase.build()` is the one place a test's build is chosen.
+8. **The native side is tested through the real dispatch.** Until phase 8 a staged copy of
+   the stub whose `REX_CREW_PORTED` named the commands under test ran them natively and the
+   rest in Python (`run.py --native`, `parity.py --b-native`). Since phase 8 the stub runs
+   every command natively, so the CLI suite runs `bin/rex-crew` as it ships, and parity's
+   default sides are `IMPL=python:bin/rex-crew` (A, the frozen Python, through the stub with
+   `REX_CREW_IMPL=python`) and `bin/rex-crew` (B). `tests/cli/native.py` `stage()` copies a
+   build with its `libexec/` (the native binary and the frozen Python) and `rex/`, for tests
+   that change one of them. Tests about the stub itself read `source_build()`, and
+   `CliCase.build()` is the one place a test's build is chosen. A test the frozen Python fails
+   on purpose is `@python_differs(KEY)`: skipped where the command runs on the Python (under
+   `REX_CREW_IMPL=python`, or an older stub's `PORTED` list).
    - Each behaviour runs once per build, through the command path (phase 8 removed the
      `@both_paths` twins that also ran it through `python3 bin/rex-crew`, and
      `tests/test_rex_crew.py`, the in-process tests of the Python). `run.py --slow`
      (`REX_CREW_TEST_SLOW=1`) adds the exhaustive sweeps a plain run samples.
    - `tests/cli/test_native.py` (skipped without a native build) checks that the binary was
-     built from this stub (`version`, `--ported`), runs every command its stub's PORTED names
-     (`--native`), knows the same subcommands, links only system libraries (libSystem, and
-     the libiconv the libc crate adds), refuses an unported command whole, reads argv as
+     built from this stub (`version`), knows the same subcommands as the frozen Python, links
+     only system libraries (libSystem, and the libiconv the libc crate adds), reads argv as
      bytes (non-UTF-8 arguments are shown as Python shows them, `\udcXX`), reads `-h`
      combinations as Python 3.9's argparse does, and dies by SIGPIPE (141 in a shell,
      nothing printed) when its stdout's reader goes away: one output helper,
@@ -768,8 +766,7 @@ harm to live crews today, or what the switch itself needs, is still fixed in Pyt
   surrogate", "NaN is not a number rex-crew reads"); every other JSON error is serde's, as
   in every native command. `--apply-pending` prints each restart's fresh flag and command
   and the members still waiting, as the Python does. With `recrew` native every real
-  command is in the native build, so `test_dispatch`'s hand-back test hides one with
-  `REX_CREW_TEST_HIDE_COMMAND` (below). Not met by a test, where the native build decides: a
+  command is in the native build (the hand-back to the Python went in phase 8). Not met by a test, where the native build decides: a
   member made a plain shell pane while it has no pane reads "no pane" in the plan's text
   (the Python's branch for it is never reached, since its ready states include "missing",
   so it says "its agent stops now"); an empty `--plan` is no plan, as in the Python.
@@ -997,12 +994,13 @@ cost.
     survives upgrades). Panes pick it up when their agent restarts. The `opt` path is
     Homebrew's; a checkout names its own `libexec/rex-crew-native` (an absolute path in the
     checkout), which `install.sh` and `update` replace by rename, so the path stays valid.
-- **One `PORTED` list:** it lives in the prelude's `case` line. Python's `main()` reads it from
+- **One `PORTED` list** (until phase 8): it lived in the prelude's `case` line. Python's `main()` reads it from
   its own file (the source is in memory anyway), and a test checks that the native binary's
   compiled-in list is the same.
 - **A failed exec:**
   - On the Python path, `os.execv` failing (`OSError`: missing, wrong architecture, not
-    executable) falls back to running the command in Python.
+    executable) fell back to running the command in Python until phase 8; since then it is
+    the stub's one-line error (below).
   - On the `sh` path, `exec` replaces the shell, so the stub execs only when `-x` holds. Each
     install checks the binary with `version` first (above, and the bottle's `test do`). A
     binary that still can't run exits non-zero with the shell's message (126 when it is
@@ -1014,24 +1012,19 @@ cost.
     the `version` check after the install catches a wrong file.
 - **`VERSION` stays in `bin/rex-crew` forever.** `bin/release` checks it, the git update reads
   it, and the native build must match it.
-  - `rust/build.rs` compiles in the stub's `VERSION` and `REX_CREW_PORTED` (Cargo's own
-    version stays 0.0.0), so a release bumps one place and the two can't drift.
-    `rex-crew-native --ported` prints the list it was built with.
-  - Under `REX_CREW_IMPL=native`, a command the binary doesn't run yet is refused whole
-    (exit 1, "`send` isn't in the native build yet; REX_CREW_IMPL=python runs it"), never
-    half run.
-  - Sent by the stub's `PORTED` instead, such a command means a binary older than the stub (a
-    checkout pulled and not yet rebuilt). The binary then runs the Python itself
-    (`${REX_CREW_PYTHON}`, else `self_python()`, `-X utf8 bin/rex-crew`) with
-    `REX_CREW_NATIVE_LACKS=COMMAND`. Python's `run_native()` pops that variable and doesn't
-    send the command back, so nothing the command starts inherits it.
+  - `rust/build.rs` compiles in the stub's `VERSION` (Cargo's own version stays 0.0.0), so a
+    release bumps one place and the two can't drift. The frozen Python's own `VERSION` is the
+    same (a test checks).
+  - Until phase 8 it compiled in `REX_CREW_PORTED` too (`rex-crew-native --ported`), and a
+    command the binary lacked went back to the Python (`REX_CREW_NATIVE_LACKS`); under
+    `REX_CREW_IMPL=native` it was refused whole. Phase 8 removed all three: every command is
+    native, and the front parser takes only the commands the binary has.
   - The first `PORTED` list (2026-12-15) is every command on main that was parity-green:
     `version whoami log config statusline mail brief peek set add remove init move send
     report`; `status` and `overview` join as they land, and `install-rex` joined once its
     parity scenario (`install_rex_round_trip`) was on main, as `update` did with its two
     (`update_a_checkout_and_other_hosts`, `update_a_homebrew_install`). The tests refuse to run a checkout
-    whose `PORTED` names commands without a `libexec/rex-crew-native` newer than every file it
-    is built from (`tests/cli/native.py` `stale()`): they would quietly test the Python, or old
+    without a `libexec/rex-crew-native` newer than every file it is built from (`tests/cli/native.py` `stale()`): they would quietly test the Python, or old
     code.
 - **Run as `python3 bin/rex-crew`** (old Lua with `python =`, old relays, 0.4.x's
   `[self_python(), stable_script(), "update", "--reload-now"]`): `main()` checks the same
@@ -1039,11 +1032,22 @@ cost.
 - **The Python fallback in `libexec/`** (phase 8, one release) is run by the stub with
   `__file__` set to the stub's path, as the 0a loader does. `stable_script()`, `cli_name()` and
   the keg checks therefore keep naming `bin/rex-crew`, never the `libexec` file.
-- **After the switch,** the Python part of the stub is ~20 lines: it execs the native binary
-  for every command. It costs one Python start, only on these legacy paths, until Rex reloads
-  the new Lua and the relays restart.
-- **Escape hatch:** `REX_CREW_IMPL=python|native` forces either side, for one command or a whole
-  pane. A Claude `statusLine` that names the native binary directly (above) bypasses the stub,
+- **Phase 8 (0.6.0):** `bin/rex-crew` is a stub of about 60 lines, an `sh` part and a Python
+  part (for `python3 bin/rex-crew`) that both exec `../libexec/rex-crew-native` for every
+  command. The Python part costs one Python start, only on the legacy paths, until Rex
+  reloads the new Lua and the relays restart. With no binary there (or one `sh` can't run),
+  it prints one line naming the fix and exits 127: "rex-crew: no native build at PATH; build
+  it with rust/install-native (a checkout) or brew reinstall rex-crew (Homebrew);
+  REX_CREW_IMPL=python runs the Python meanwhile". `REX_CREW_IMPL=python` runs the frozen
+  Python, `../libexec/rex-crew.py`, compiled with the stub's path as `__file__` and in UTF-8
+  mode from either part. The frozen Python's own `update` in a checkout still removes a stale
+  binary whose build failed and rebuilds a missing one only with the `.wanted` marker; in
+  0.6.0 that leaves the stub with nothing to run until `rust/install-native`. Only an explicit
+  `REX_CREW_IMPL=python rex-crew update` reaches it (the Python is frozen; the native
+  `update` keeps a working binary).
+- **Escape hatch:** `REX_CREW_IMPL=python` runs the frozen Python, for one command or a whole
+  pane, for one release (any other value runs the native build; `native` forced it before
+  phase 8). A Claude `statusLine` that names the native binary directly (above) bypasses the stub,
   so neither `REX_CREW_IMPL` nor `PORTED` applies to it; to get the Python status line back,
   its `statusLine` has to name `bin/rex-crew` again, which applies when the agent restarts.
 - **Relaunches:** everything that starts rex-crew in the background, from either side (relays,
@@ -1072,8 +1076,9 @@ layout and every recorded path unchanged through the whole transition.
     later (section 7).
   - No Python dependency is declared, since macOS's or Homebrew's Python runs the Python part as
     today.
-- **Phase 8, one release (decision 8):** the Python body stays reachable through
-  `REX_CREW_IMPL=python`.
+- **Phase 8, one release (decision 8):** `bin/rex-crew` is the stub (section 6.1); the Python
+  body is `libexec/rex-crew.py`, reachable through `REX_CREW_IMPL=python`. The keg installs
+  both under `libexec`.
 - **The release after:** `bin/rex-crew` is only the stub. `pkgshare` (Lua, skills, plugins) is
   unchanged throughout.
 

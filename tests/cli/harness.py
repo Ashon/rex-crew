@@ -43,6 +43,7 @@ import functools
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -55,6 +56,8 @@ from cli import fakerex, known_differences, native
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DEFAULT_BIN = os.path.join(ROOT, "bin", "rex-crew")
+# The frozen Python, which bin/rex-crew runs under REX_CREW_IMPL=python.
+BODY = os.path.join(ROOT, "libexec", "rex-crew.py")
 
 GUARD_EXIT = 97  # the guard rex's exit status
 
@@ -126,30 +129,17 @@ sys.exit(%(exit)d)
 '''
 
 
-_NATIVE_TARGET = None
-
-
 def source_build():
     """The build as given (REX_CREW_TEST_BIN, else this checkout's), never
-    staged: for tests about the stub itself (its prelude, its PORTED list)."""
+    staged: for tests about the stub itself."""
     return os.path.abspath(os.environ.get("REX_CREW_TEST_BIN") or DEFAULT_BIN)
 
 
 def target():
-    """The build under test: REX_CREW_TEST_BIN, else this checkout's. With
-    REX_CREW_TEST_NATIVE ("version statusline"), a staged copy of it whose
-    REX_CREW_PORTED names those commands, beside the native binary
-    (cli/native.py): they run natively, the rest in Python."""
-    global _NATIVE_TARGET
+    """The build under test: REX_CREW_TEST_BIN, else this checkout's."""
     build = source_build()
-    ported = os.environ.get("REX_CREW_TEST_NATIVE")
-    if not ported:
-        checked_native(build)
-        return build
-    if _NATIVE_TARGET is None:
-        _NATIVE_TARGET = native.stage(build, ported.split(),
-                                      os.path.join(session_dir(), "native-build"))
-    return _NATIVE_TARGET
+    checked_native(build)
+    return build
 
 
 _PORTED = {}
@@ -157,28 +147,28 @@ _CHECKED = set()
 
 
 def checked_native(build):
-    """A checkout whose REX_CREW_PORTED names commands runs them with its
-    libexec/rex-crew-native: the tests would quietly run the Python without
-    it, and old code with an old one. So it must be there and newer than the
-    files it is built from (cli/native.py stale())."""
+    """This checkout's bin/rex-crew runs every command with its
+    libexec/rex-crew-native: it must be there and newer than the files it is
+    built from (cli/native.py stale()), or the tests would run old code."""
     if build in _CHECKED or os.path.realpath(build) != os.path.realpath(DEFAULT_BIN):
         return
     _CHECKED.add(build)
-    if ported_commands(build):
-        why = native.stale(os.path.join(ROOT, "libexec", "rex-crew-native"))
-        if why:
-            raise SystemExit("rex-crew tests: %s: run rust/install-native" % why)
+    why = native.stale(os.path.join(ROOT, "libexec", "rex-crew-native"))
+    if why:
+        raise SystemExit("rex-crew tests: %s: run rust/install-native" % why)
 
 
 def ported_commands(build):
-    """The commands build runs natively: every one for a native binary, else
-    its stub's REX_CREW_PORTED list (staged by REX_CREW_TEST_NATIVE)."""
+    """The commands build runs natively: None for all of them (a native
+    binary, or a stub from phase 8 on), else an older stub's REX_CREW_PORTED
+    list (an older release given as REX_CREW_TEST_BIN or a parity side)."""
     if build not in _PORTED:
-        if not python_runnable(build):
-            _PORTED[build] = None  # all of them
-        else:
+        _PORTED[build] = None
+        if python_runnable(build):
             with open(build, encoding="utf-8", errors="replace") as f:
-                _PORTED[build] = set(native.ported_line(f.read()) or ())
+                m = re.search(r'^REX_CREW_PORTED="([^"]*)"$', f.read(), re.M)
+            if m:
+                _PORTED[build] = set(m.group(1).split())
     return _PORTED[build]
 
 
@@ -609,7 +599,10 @@ class CliCase(unittest.TestCase):
 
     def runs_natively(self, command):
         """True when the build under test runs command natively (both entry
-        paths do: `python3 bin/rex-crew` hands a ported command over too)."""
+        paths do: `python3 bin/rex-crew` execs the native build too), not the
+        Python: REX_CREW_IMPL=python, or an older build's PORTED list."""
+        if (getattr(self, "env", None) or {}).get("REX_CREW_IMPL") == "python":
+            return False
         ported = ported_commands(self.build())
         return ported is None or command in ported
 

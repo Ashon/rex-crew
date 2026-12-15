@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """E2E: the third entry path of the native dispatch (rust-port.md 6.1), the
-Lua. A copy of the build whose REX_CREW_PORTED names `update` sits in a temp
-keg beside a stand-in libexec/rex-crew-native; rex_crew.lua is loaded from
-it on a throwaway Rex server, first as install-rex writes it (python = ...,
-so Rex runs `python3 bin/rex-crew`, and main() dispatches), then with no
-python (Rex runs the file, and the sh prelude dispatches). crew_update must
-reach the stand-in; crew_overview (not listed) must stay in Python.
+Lua. A copy of the stub sits in a temp keg beside a stand-in
+libexec/rex-crew-native; rex_crew.lua is loaded from it on a throwaway Rex
+server, first as an older install-rex wrote it (python = ..., so Rex runs
+`python3 bin/rex-crew`, and the stub's Python part execs the native build),
+then with no python (Rex runs the file, and the sh part does). crew_update
+and crew_overview must both reach the stand-in, with the Lua's argv.
 tests/cli/test_dispatch.py covers the command and `python3 FILE` paths.
 Run with no REX_* set: python3 tests/e2e/e2e_dispatch.py [--keep]"""
 
 import json
 import os
-import re
+import shutil
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -24,18 +24,12 @@ printf '{"native": true}\\n'
 
 
 def make_keg(t):
-    """A keg in t.dir: bin/rex-crew with `update` listed, and the stand-in."""
+    """A keg in t.dir: bin/rex-crew and the stand-in."""
     keg = os.path.join(t.dir, "keg")
     os.makedirs(os.path.join(keg, "bin"))
     os.makedirs(os.path.join(keg, "libexec"))
-    with open(BIN) as f:
-        source, n = re.subn(r'^REX_CREW_PORTED="[^"]*"$', 'REX_CREW_PORTED="update"', f.read(),
-                            flags=re.M)
-    assert n == 1, "the build has one REX_CREW_PORTED line"
     cli = os.path.join(keg, "bin", "rex-crew")
-    with open(cli, "w") as f:
-        f.write(source)
-    os.chmod(cli, 0o755)
+    shutil.copy2(BIN, cli)
     log = os.path.join(t.dir, "native.log")
     native = os.path.join(keg, "libexec", "rex-crew-native")
     with open(native, "w") as f:
@@ -61,12 +55,10 @@ def run(label, python):
         got = open(log).read() if os.path.exists(log) else ""
         t.check("%s: with the Lua's argv" % label,
                 got == "update --json --reload-later --check\n", got)
-        p = t.R("do", "crew_overview", "--origin", "api", "--json", timeout=60)
-        rows = json.loads(json.loads(p.stdout or "{}").get("overview") or "null") \
-            if p.returncode == 0 else None
-        t.check("%s: crew_overview stayed in Python" % label, rows == [], (p.stdout, p.stderr))
-        t.check("%s: and never touched the native side" % label,
-                open(log).read() == got if os.path.exists(log) else not got)
+        t.R("do", "crew_overview", "--origin", "api", "--json", timeout=60)
+        lines = open(log).read().splitlines() if os.path.exists(log) else []
+        t.check("%s: crew_overview reached the native side too" % label,
+                len(lines) == 2 and lines[1].startswith("overview"), lines)
     return t.finish()
 
 

@@ -44,8 +44,8 @@ pub mod whoami;
 pub type Run = fn(&Invocation);
 
 /// Every command this binary runs. Adding one is its file plus one line
-/// here; `rex-crew-native --native` lists them, and a test checks that the
-/// stub's REX_CREW_PORTED names none that's missing.
+/// here; `rex-crew-native --native` lists them, and a test checks that they
+/// are the commands cli::parse takes.
 pub const TABLE: &[(&str, Run)] = &[
     ("version", version::run),
     ("whoami", whoami::run),
@@ -79,29 +79,12 @@ pub const TABLE: &[(&str, Run)] = &[
 
 /// The command's entry point, if this binary runs it.
 pub fn find(name: &str) -> Option<Run> {
-    if hidden(name) {
-        return None;
-    }
     TABLE.iter().find(|(n, _)| *n == name).map(|(_, run)| *run)
-}
-
-/// Test hook: REX_CREW_TEST_HIDE_COMMAND=NAME makes this binary act as one
-/// built without NAME (find() and --native leave it out; cli::parse still
-/// takes it), so the hand-back to the Python can be tested once every real
-/// command is native. Unset, it changes nothing. Read on each call, not
-/// kept, so each test process sees its own.
-fn hidden(name: &str) -> bool {
-    std::env::var_os("REX_CREW_TEST_HIDE_COMMAND").is_some_and(|h| h == name)
 }
 
 /// The names in TABLE, space-separated.
 pub fn names() -> String {
-    TABLE
-        .iter()
-        .map(|(n, _)| *n)
-        .filter(|n| !hidden(n))
-        .collect::<Vec<_>>()
-        .join(" ")
+    TABLE.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(" ")
 }
 
 /// How a command ends: nothing more to say, or the Python's CrewError

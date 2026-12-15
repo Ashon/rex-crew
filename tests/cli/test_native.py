@@ -1,7 +1,7 @@
 """The native build (rust/, installed as libexec/rex-crew-native by
-rust/install-native) against the stub it was built from, and through the real
-dispatch (cli/native.py). Skipped when there is no native build: without
-cargo the stub runs everything in Python."""
+rust/install-native) against the stub it was built from and the frozen
+Python, and through the real dispatch (cli/native.py). Skipped when there is
+no native build."""
 
 import os
 import re
@@ -21,9 +21,7 @@ BARE = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent-home",
         "REX_CREW_HOME": "/nonexistent-state", "REX_CREW_CONFIG_HOME": "/nonexistent-config",
         "XDG_CONFIG_HOME": "/nonexistent-xdg-config", "XDG_STATE_HOME": "/nonexistent-xdg-state",
         "REX_BIN": "/nonexistent-rex", "REX_CREW_HOSTS": ""}
-PYTHON = dict(BARE, REX_CREW_IMPL="python")  # the same, for the Python build
-# A binary without recrew, for what a command it lacks does (the test hook).
-HIDE_RECREW = dict(BARE, REX_CREW_TEST_HIDE_COMMAND="recrew")
+PYTHON = dict(BARE, REX_CREW_IMPL="python")  # the same, for the frozen Python
 
 
 def read(path):
@@ -39,19 +37,10 @@ class NativeBinaryTest(unittest.TestCase):
                               env=env or BARE, cwd="/", timeout=30)
 
     def test_it_was_built_from_this_stub(self):
-        # build.rs compiles in the stub's VERSION and REX_CREW_PORTED: a
-        # binary built from another checkout or release says so here.
-        stub = read(DEFAULT_BIN)
-        version = re.search(r'^VERSION = "([^"]+)"', stub, re.M).group(1)
+        # build.rs compiles in the stub's VERSION: a binary built from
+        # another checkout or release says so here.
+        version = re.search(r'^VERSION = "([^"]+)"', read(DEFAULT_BIN), re.M).group(1)
         self.assertEqual(self.run_native("version").stdout, "rex-crew %s\n" % version)
-        self.assertEqual(self.run_native("--ported").stdout.split(), native.ported_line(stub))
-
-    def test_it_runs_every_command_the_stub_sends_it(self):
-        # A command in PORTED that the binary doesn't run would reach the
-        # refusal (exit 1) in every pane.
-        ported = set(self.run_native("--ported").stdout.split())
-        native = set(self.run_native("--native").stdout.split())
-        self.assertLessEqual(ported, native)
 
     def test_help_flags_as_argparse_reads_them(self):
         # -h then more letters, --help=X, and -h among a subcommand's
@@ -78,15 +67,12 @@ class NativeBinaryTest(unittest.TestCase):
 
     def test_bytes_that_arent_utf8(self):
         # Python decodes argv with surrogateescape and prints \udcXX.
-        for args in ([b"version", b"\xff"], [b"recrew", b"--plan", b"p\xff"], [b"n\xffpe"]):
+        for args in ([b"version", b"\xff"], [b"n\xffpe"]):
             with self.subTest(args=args):
                 python = subprocess.run([sys.executable.encode(), DEFAULT_BIN.encode()] + args,
                                         capture_output=True, env=PYTHON, cwd="/")
                 got = subprocess.run([NATIVE.encode()] + args, capture_output=True,
-                                     env=HIDE_RECREW, cwd="/")
-                if args[0] == b"recrew":  # hidden: refused before its arguments are read
-                    self.assertEqual(got.returncode, 1)
-                    continue
+                                     env=BARE, cwd="/")
                 self.assertEqual(got.returncode, python.returncode)
                 self.assertEqual(usage_error_key(got.stderr.decode()),
                                  usage_error_key(python.stderr.decode()))
@@ -97,16 +83,6 @@ class NativeBinaryTest(unittest.TestCase):
                             NATIVE], capture_output=True, text=True, timeout=30, env=BARE,
                            cwd="/")
         self.assertEqual(p.stderr, "exit 141\n")
-
-    def test_an_unported_command_is_refused_whole(self):
-        # Every real command is native: REX_CREW_TEST_HIDE_COMMAND hides recrew
-        # (docs/design/rust-port.md). Forced native, it is refused; else the
-        # Python runs it (test_dispatch).
-        p = self.run_native("recrew", "--plan", "-", env=dict(HIDE_RECREW, REX_CREW_IMPL="native"))
-        self.assertEqual(p.returncode, 1)
-        self.assertEqual(p.stdout, "")
-        self.assertEqual(p.stderr, "rex-crew: `recrew` isn't in the native build yet; "
-                         "REX_CREW_IMPL=python runs it\n")
 
     def test_it_knows_the_same_commands(self):
         # argparse lists the subcommands in an "invalid choice" error (3.9
@@ -130,12 +106,12 @@ class NativeBinaryTest(unittest.TestCase):
 
 @unittest.skipUnless(os.access(NATIVE, os.X_OK), "no native build (rust/install-native)")
 class NativeVersionTest(CliCase):
-    """`version` on the native side, through a staged stub that ports it,
-    next to the same commands on the Python side."""
+    """`version` on the native side, through a staged stub, next to the same
+    commands on the frozen Python."""
 
     def setUp(self):
         super().setUp()
-        self.staged = native.stage(DEFAULT_BIN, ["version"], self.path("build"))
+        self.staged = native.stage(DEFAULT_BIN, self.path("build"))
 
     def both(self, *args):
         python = self.run_cli(*args, env={"REX_CREW_IMPL": "python"})

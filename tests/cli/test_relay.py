@@ -13,7 +13,7 @@ import shutil
 import unittest
 
 from cli import native
-from cli.harness import ported_commands, python_differs, source_build, target
+from cli.harness import python_differs, python_runnable, source_build, target
 from cli.test_send import AT, SendCase
 
 PID = re.compile(r"^(\S+) relay \d+: ", re.M)
@@ -384,16 +384,9 @@ class CodeWatchTest(RelayCase):
 
     def setUp(self):
         super().setUp()
-        dest = self.path("install")
-        ported = ported_commands(target())
-        if ported is None:
+        if not python_runnable(target()):
             self.skipTest("the build under test is a native binary, not a stub")
-        if ported:
-            self.staged = native.stage(source_build(), sorted(ported), dest)
-        else:
-            self.staged = os.path.join(dest, "bin", "rex-crew")
-            os.makedirs(os.path.dirname(self.staged))
-            shutil.copy2(source_build(), self.staged)
+        self.staged = native.stage(source_build(), self.path("install"))
         with open(self.staged, encoding="utf-8") as f:
             self.code = f.read()
         self.bump = 0
@@ -517,19 +510,25 @@ class CodeWatchTest(RelayCase):
                                 "relay PID: stopping: `rex-crew close` asked"])
 
     def test_a_new_stub_without_the_native_binary(self):
-        # A failed build leaves the new stub alone: it is what runs now.
+        # A failed build leaves a new stub with no binary to run: it can't
+        # answer `version`, so the relay keeps running until there is one.
         binary = self.native_binary()
         p = self.start_cli("-p", "demo", "relay", cwd=self.root)
         self.wait_until(lambda: self.lines(p), what="the relay's first line")
-        os.unlink(binary)
+        saved = binary + ".old"
+        os.rename(binary, saved)
         self.replace(self.code + "\n# a new version\n")
+        refused = ("relay PID: new code in %s doesn't load (`version` exited 127: rex-crew: "
+                   "no native build at " % os.path.realpath(self.staged))
+        self.wait_until(lambda: any(refused in ln for ln in self.lines(p)),
+                        what="the relay to turn the new stub down")
+        shutil.copy2(saved, binary)
         self.wait_until(lambda: sum(" started for " in ln for ln in self.lines(p)) == 2,
                         what="the relay to restart")
         self.stop(p)
         said = [ln.split(" ", 1)[1] for ln in self.lines(p)]
         self.assertIn("relay PID: rex-crew changed on disk; restarting the relay with the new "
                       "code", said)
-
 
 if __name__ == "__main__":
     unittest.main()

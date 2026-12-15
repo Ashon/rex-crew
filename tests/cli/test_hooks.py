@@ -8,7 +8,7 @@ import tokenize
 import time
 import unittest
 
-from cli.harness import CliCase, python_runnable, source_build, target
+from cli.harness import BODY, CliCase
 
 
 def mailbox(case, name="demo"):
@@ -69,7 +69,7 @@ class NapInProcessTest(unittest.TestCase):
         import tempfile
         root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         loader = importlib.machinery.SourceFileLoader(
-            "rex_crew_nap", os.path.join(root, "bin", "rex-crew"))
+            "rex_crew_nap", os.path.join(root, "libexec", "rex-crew.py"))
         rc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
         loader.exec_module(rc)
         with tempfile.TemporaryDirectory() as tmp:
@@ -85,7 +85,7 @@ class NapInProcessTest(unittest.TestCase):
 
 
 class HookCoverageTest(CliCase):
-    """Every clock read, sleep, random id and detached process in bin/rex-crew
+    """Every clock read, sleep, random id and detached process in the Python
     goes through the hooks (nothing to run: it reads the source)."""
 
     RAW = re.compile(
@@ -110,9 +110,7 @@ class HookCoverageTest(CliCase):
                 if not (skip and skip[0] <= i < skip[1]) and self.RAW.search(l)]
 
     def test_no_raw_calls_outside_the_hooks(self):
-        if not python_runnable(source_build()):
-            self.skipTest("not the Python script")
-        with open(source_build()) as f:
+        with open(BODY) as f:
             source = f.read()
         lines = source.splitlines()
         start = lines.index("# Clock, sleep and random ids")

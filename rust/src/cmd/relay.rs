@@ -278,10 +278,10 @@ impl CodeWatch {
         }
         let stub_changed = self.running.map(|r| r.0) != Some(code.0);
         if code.1.is_none() && !stub_changed {
-            // The binary is gone: update removes it before it builds the new
-            // one. Restarting now would hand the relay to the Python until
-            // the next stub change; the running code is in memory, so wait
-            // for the new binary.
+            // The binary is gone (deleted by hand, or by an older update
+            // that removed a stale build before building the new one).
+            // Restarting now would find nothing to run; the running code is
+            // in memory, so wait for the new binary.
             return false;
         }
         let native_changed = self.running.map(|r| r.1) != Some(code.1);

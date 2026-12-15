@@ -10,6 +10,8 @@ import sys
 import tempfile
 import unittest
 
+from cli import native
+
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # What install-rex writes into init.lua, as bin/rex-crew writes it.
@@ -26,13 +28,19 @@ PKGSHARE = ("rex", "skills", ".claude-plugin", ".codex-plugin", ".agents", "rex-
 
 def make_keg(prefix, version, root=ROOT, opt=True):
     """A Homebrew keg of this checkout as the formula installs it, in
-    prefix/Cellar/rex-crew/VERSION; opt/rex-crew points at it if opt.
-    Returns the keg's bin/rex-crew."""
+    prefix/Cellar/rex-crew/VERSION, with libexec/ (this checkout's native
+    build and the frozen Python, which the stub runs); opt/rex-crew points
+    at it if opt. Returns the keg's bin/rex-crew."""
     keg = os.path.join(prefix, "Cellar", "rex-crew", version)
     share = os.path.join(keg, "share", "rex-crew")
     os.makedirs(os.path.join(keg, "bin"))
     os.makedirs(share)
     shutil.copy2(os.path.join(root, "bin", "rex-crew"), os.path.join(keg, "bin", "rex-crew"))
+    os.makedirs(os.path.join(keg, "libexec"))
+    shutil.copy2(native.native_bin(), os.path.join(keg, "libexec", "rex-crew-native"))
+    body = os.path.join(root, "libexec", "rex-crew.py")
+    if os.path.exists(body):
+        shutil.copy2(body, os.path.join(keg, "libexec", "rex-crew.py"))
     for part in PKGSHARE:
         src = os.path.join(root, part)
         if os.path.isdir(src):
