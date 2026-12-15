@@ -74,6 +74,10 @@ PYTHON_KNOWN_DIFFERENCES = {
         "install-rex",
         "the user's own lines in init.lua stay byte for byte (\\r\\n, a lone \\r), also when "
         "removed or put back; Python reads in text mode and writes them back with \\n"),
+    "install-rex-python-line": (
+        "install-rex",
+        "the setup{} line names no python (the native build needs none, phase 8), and one "
+        "an older version wrote is dropped; Python writes the interpreter that runs it"),
     "install-rex-test-rex-candidates": (
         "install-rex",
         "the test hook REX_CREW_TEST_REX_CANDIDATES (where find_rex() looks once REX_BIN "

@@ -4,9 +4,11 @@
 #   - cargo build --release --locked, for Apple silicon, with macOS 15.0 (the
 #     oldest Rex supports) as the floor;
 #   - the built binary's `version` must print the stub's VERSION;
-#   - it is copied to libexec/rex-crew-native.tmp and renamed into place,
-#     never written over: code signing kills a running binary whose file
-#     changes in place, and a relay never runs cargo's target/ file.
+#   - it is copied to libexec/rex-crew-native.tmp.PID (this run's own, so
+#     two builds ending together can't interleave their copies) and renamed
+#     into place, never written over: code signing kills a running binary
+#     whose file changes in place, and a relay never runs cargo's target/
+#     file.
 # The stub (bin/rex-crew) execs it for every command; with none there, it says
 # to run this.
 set -eu
@@ -22,6 +24,8 @@ if [ "$got" != "$want" ]; then
     exit 1
 fi
 mkdir -p "$root/libexec"
-cp "$built" "$root/libexec/rex-crew-native.tmp"
-mv -f "$root/libexec/rex-crew-native.tmp" "$root/libexec/rex-crew-native"
+tmp="$root/libexec/rex-crew-native.tmp.$$"
+trap 'rm -f "$tmp"' EXIT
+cp "$built" "$tmp"
+mv -f "$tmp" "$root/libexec/rex-crew-native"
 echo "installed $root/libexec/rex-crew-native ($got)"

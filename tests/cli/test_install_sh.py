@@ -1,6 +1,12 @@
 """install.sh in a temporary HOME, with stand-ins for claude and rex: a
 checkout's install, Homebrew's pkgshare, a failed step, --uninstall and a moved
-clone. Moved as is from tests/test_rex_crew.py when that file went (phase 8)."""
+clone. Moved as is from tests/test_rex_crew.py when that file went (phase 8).
+
+The native step (--native, the first default step, and --rex when the binary
+is missing) runs on a staged copy of the checkout whose rust/install-native is
+a fake: no test runs cargo or changes the checkout under test. The tests on
+the checkout itself have no cargo on PATH (and a HOME without ~/.cargo), so
+there the step keeps the build that is there."""
 
 import json
 import os
@@ -82,6 +88,9 @@ def done(code=0):
     sys.exit(code)
 
 if args[:3] == ["plugin", "marketplace", "list"]:
+    if "STUB_CLAUDE_LIST" in os.environ:  # the list as given, for the parser
+        print(os.environ["STUB_CLAUDE_LIST"])
+        done()
     print(json.dumps([{"name": n, "source": "directory", "path": p, "installLocation": p}
                       for n, p in mk.items()]))
     done()
@@ -119,7 +128,7 @@ exit 0
 """
 
 
-class InstallShTest(unittest.TestCase):
+class InstallShCase(unittest.TestCase):
     """install.sh in a temporary HOME, with stand-ins for claude and rex."""
 
     def setUp(self):
@@ -176,9 +185,15 @@ class InstallShTest(unittest.TestCase):
     def link(self, rel):
         return os.readlink(os.path.join(self.home, rel))
 
+
+class InstallShTest(InstallShCase):
+    """install.sh run from the checkout under test."""
+
     def test_fresh_install_then_again(self):
         p = self.run_sh()
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("native: cargo not found, so the build in %s was kept as it is"
+                      % os.path.join(self.root, "libexec"), p.stdout)
         self.assertEqual(self.link(".local/bin/rex-crew"),
                          os.path.join(self.root, "bin", "rex-crew"))
         for skill in ("crew-setup", "crew-lead", "crew-recrew"):
@@ -204,6 +219,7 @@ class InstallShTest(unittest.TestCase):
         p = subprocess.run(["sh", os.path.join(share, "install.sh")], env=self.env,
                            cwd=self.home, capture_output=True, text=True, timeout=120)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("native: Homebrew's rex-crew comes built; nothing to build", p.stdout)
         self.assertIn("Homebrew puts rex-crew on PATH", p.stdout)
         self.assertFalse(os.path.lexists(os.path.join(self.home, ".local/bin/rex-crew")))
         for skill in ("crew-setup", "crew-lead"):
@@ -299,6 +315,136 @@ class InstallShTest(unittest.TestCase):
         calls = self.moved_clone(STUB_CLAUDE_OLD_ADD="1")  # add fails while it exists
         self.assertIn("plugin marketplace remove rex-crew", calls)
         self.assertIn("plugin marketplace add %s" % self.root, calls)
+
+    def test_the_marketplace_list_is_read_without_python(self):
+        # plutil reads it: the rex-crew item's path, else its installLocation
+        # (an empty path counts as none); other items, items that aren't
+        # objects and a list that isn't JSON are passed over.
+        other = os.path.join(self.home, "other checkout")
+        os.makedirs(other)
+        for listed, found in (
+                ([{"name": "x", "path": "/x"}, {"name": "rex-crew", "path": other}], True),
+                ([1, "rex-crew", {"name": "rex-crew", "path": "", "installLocation": other}],
+                 True),
+                ([{"name": "rex-crew"}], False),
+                ({"name": "rex-crew", "path": other}, False),
+                ("not json", False)):
+            with self.subTest(listed=listed):
+                self.set_claude_state({}, ["rex-crew@rex-crew"])
+                text = listed if isinstance(listed, str) else json.dumps(listed)
+                p = self.run_sh("--uninstall", STUB_CLAUDE_LIST=text)
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                if found:  # another checkout's marketplace that still exists
+                    self.assertIn("kept the Claude plugin: its marketplace is %s, not this "
+                                  "checkout" % other, p.stdout)
+                else:
+                    self.assertNotIn("kept the Claude plugin", p.stdout)
+
+
+FAKE_INSTALL_NATIVE = """#!/bin/sh
+# Stand-in for rust/install-native: records the cargo it would run, then
+# installs the given build by rename, or fails as cargo does.
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+echo "cargo=$(command -v cargo)" >> "$HOME/install-native.log"
+if [ -n "${FAKE_BUILD_FAILS:-}" ]; then
+    echo "error: could not compile \`rex-crew\`" >&2
+    exit 101
+fi
+mkdir -p "$root/libexec"
+cp "$FAKE_BUILT" "$root/libexec/rex-crew-native.tmp.$$"
+mv -f "$root/libexec/rex-crew-native.tmp.$$" "$root/libexec/rex-crew-native"
+echo "installed $root/libexec/rex-crew-native"
+"""
+
+
+class InstallShNativeTest(InstallShCase):
+    """The native step, on a staged copy of the checkout."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = os.path.join(self.home, "checkout")
+        for part in PKGSHARE + ("bin",):
+            src = os.path.join(ROOT, part)
+            if os.path.isdir(src):
+                shutil.copytree(src, os.path.join(self.root, part))
+            elif os.path.exists(src):
+                shutil.copy2(src, os.path.join(self.root, part))
+        os.makedirs(os.path.join(self.root, "rust"))
+        with open(os.path.join(self.root, "rust", "install-native"), "w") as f:
+            f.write(FAKE_INSTALL_NATIVE)
+        os.chmod(os.path.join(self.root, "rust", "install-native"), 0o755)
+        self.native = os.path.join(self.root, "libexec", "rex-crew-native")
+        self.env["FAKE_BUILT"] = native.native_bin()
+        self.cargo_dir = os.path.join(self.home, "cargo-bin")
+        os.makedirs(self.cargo_dir)
+        with open(os.path.join(self.cargo_dir, "cargo"), "w") as f:
+            f.write("#!/bin/sh\nexit 0\n")
+        os.chmod(os.path.join(self.cargo_dir, "cargo"), 0o755)
+
+    def with_cargo(self):
+        return {"PATH": self.cargo_dir + ":" + self.env["PATH"]}
+
+    def builds(self):
+        return self.lines("install-native.log")
+
+    def test_native_builds_with_cargo(self):
+        p = self.run_sh("--native", **self.with_cargo())
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("native: built %s\n" % self.native, p.stdout)
+        self.assertEqual(self.builds(), ["cargo=" + os.path.join(self.cargo_dir, "cargo")])
+        self.assertTrue(os.access(self.native, os.X_OK))
+        self.assertEqual(os.listdir(os.path.dirname(self.native)), ["rex-crew-native"])
+
+    def test_cargo_from_home(self):
+        # Not on PATH, but where rustup puts it.
+        home_cargo = os.path.join(self.home, ".cargo", "bin")
+        shutil.copytree(self.cargo_dir, home_cargo)
+        p = self.run_sh("--native")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.builds(), ["cargo=" + os.path.join(home_cargo, "cargo")])
+
+    def test_the_default_builds_first(self):
+        p = self.run_sh(**self.with_cargo())
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("native: built %s\n" % self.native, p.stdout)
+        self.assertEqual(len(self.builds()), 1)  # --rex doesn't build again
+        self.assertIn(LUA_MARKER, self.read(self.init))
+
+    def test_rex_builds_a_missing_binary_first(self):
+        p = self.run_sh("--rex", **self.with_cargo())
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(len(self.builds()), 1)
+        self.assertIn(LUA_MARKER, self.read(self.init))
+        # With the binary there, --rex alone doesn't build.
+        p = self.run_sh("--rex", **self.with_cargo())
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(len(self.builds()), 1)
+
+    def test_no_cargo_and_no_build_fails_the_step(self):
+        p = self.run_sh("--native", "--skills")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("native: a checkout needs cargo to build rex-crew; install Rust "
+                      "(https://rustup.rs), then run ./install.sh again\n", p.stderr)
+        self.assertEqual(self.builds(), [])
+        self.assertTrue(os.path.islink(os.path.join(self.home, ".agents/skills/crew-lead")))
+
+    def test_no_cargo_keeps_a_build(self):
+        self.assertEqual(self.run_sh("--native", **self.with_cargo()).returncode, 0)
+        p = self.run_sh("--native")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("native: cargo not found, so the build in %s was kept as it is; install "
+                      "Rust (https://rustup.rs) to build it again\n"
+                      % os.path.dirname(self.native), p.stdout)
+        self.assertEqual(len(self.builds()), 1)
+
+    def test_a_failed_build_fails_the_step_and_the_others_run(self):
+        p = self.run_sh("--native", "--skills", FAKE_BUILD_FAILS="1", **self.with_cargo())
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("error: could not compile `rex-crew`\n", p.stderr)
+        self.assertIn("native: `rust/install-native` failed (see above); continuing\n",
+                      p.stderr)
+        self.assertFalse(os.path.lexists(self.native))
+        self.assertTrue(os.path.islink(os.path.join(self.home, ".agents/skills/crew-lead")))
 
 
 if __name__ == "__main__":

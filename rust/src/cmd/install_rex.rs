@@ -20,7 +20,7 @@ use crate::out;
 use crate::paths::{dirname, expanduser, is_file, join, realpath, var_set};
 use crate::pyrepr::{str_repr, strip};
 use crate::rex::Rex;
-use crate::selfstart::{lasting_python, package_root, self_python};
+use crate::selfstart::package_root;
 
 const USAGE: &str = "usage: rex-crew install-rex [-h] [--uninstall] [--no-reload]
                             [--skip-without-rex]";
@@ -39,6 +39,9 @@ pub const LUA_MARKER: &str = "-- rex-crew: managed line";
 const OLD_LUA_MODULE_SIGN: &str =
     "`rex-crew install-rex` copies this file to Rex's config directory";
 /// install-rex writes these setup options itself; any other is the user's.
+/// `python` it wrote until 0.6.0 (the Python that ran the command): it is
+/// dropped from older lines, as the native build needs none (rust-port.md
+/// 6.4, phase 8).
 const OWN_SETUP_OPTIONS: [&str; 2] = ["python", "rex_bin"];
 
 /// rex_config_path(): the init.lua Rex reads: $REX_CONFIG, else
@@ -139,13 +142,9 @@ fn lua_quote(text: &str) -> String {
     )
 }
 
-/// rex_setup_call(python, rex_bin, extra): the setup{} call.
-fn rex_setup_call(python: Option<&str>, rex_bin: &str, extra: &[String]) -> String {
-    let mut opts = Vec::new();
-    if let Some(python) = python {
-        opts.push(format!("python = {}", lua_quote(python)));
-    }
-    opts.push(format!("rex_bin = {}", lua_quote(rex_bin)));
+/// rex_setup_call(rex_bin, extra): the setup{} call.
+fn rex_setup_call(rex_bin: &str, extra: &[String]) -> String {
+    let mut opts = vec![format!("rex_bin = {}", lua_quote(rex_bin))];
     opts.extend(extra.iter().cloned());
     format!("require(\"rex_crew\").setup{{ {} }}", opts.join(", "))
 }
@@ -399,21 +398,16 @@ fn rex_loader_problem(init_path: &str, text: &str) -> Option<String> {
     ))
 }
 
-/// rex_loader_lines(lua_dir, python, rex_bin, extra): the init.lua lines
-/// that load rex_crew.lua from lua_dir, each with LUA_MARKER.
-fn rex_loader_lines(
-    lua_dir: &str,
-    python: Option<&str>,
-    rex_bin: &str,
-    extra: &[String],
-) -> Vec<String> {
+/// rex_loader_lines(lua_dir, rex_bin, extra): the init.lua lines that load
+/// rex_crew.lua from lua_dir, each with LUA_MARKER.
+fn rex_loader_lines(lua_dir: &str, rex_bin: &str, extra: &[String]) -> Vec<String> {
     let body = [
         "do".to_string(),
         "  local path = package.path".to_string(),
         format!("  package.path = {} .. path", lua_quote(&format!("{}/?.lua;", lua_dir))),
         format!(
             "  local ok, err = pcall(function() {} end)",
-            rex_setup_call(python, rex_bin, extra)
+            rex_setup_call(rex_bin, extra)
         ),
         "  package.path = path".to_string(),
         "  if not ok and not package.loaded[\"rex_crew.setup\"] then".to_string(),
@@ -460,15 +454,9 @@ fn umask() -> u32 {
     }
 }
 
-/// check_rex_module(rex, lua_dir, python, rex_bin, extra): load
-/// rex_crew.lua in Rex's checker, without the pcall init.lua wraps it in.
-fn check_rex_module(
-    rex: &Rex,
-    lua_dir: &str,
-    python: Option<&str>,
-    extra: &[String],
-    init_path: &str,
-) -> Result<()> {
+/// check_rex_module(rex, lua_dir, extra): load rex_crew.lua in Rex's
+/// checker, without the pcall init.lua wraps it in.
+fn check_rex_module(rex: &Rex, lua_dir: &str, extra: &[String], init_path: &str) -> Result<()> {
     let dir = std::env::temp_dir();
     let dir = dir.to_string_lossy();
     let template = join(dir.trim_end_matches('/'), "rex-crew-check-XXXXXXXX.lua");
@@ -479,7 +467,7 @@ fn check_rex_module(
     let text = format!(
         "package.path = {} .. package.path\n{}\n",
         lua_quote(&format!("{}/?.lua;", lua_dir)),
-        rex_setup_call(python, &rex.bin, extra)
+        rex_setup_call(&rex.bin, extra)
     );
     let written = f.write_all(text.as_bytes());
     drop(f);
@@ -635,15 +623,12 @@ fn install_rex(opts: &Opts) -> Result<()> {
                     ));
                 }
             }
-            // The Python the stub would run, written down as one that
-            // outlasts upgrades (design 6.4: kept until every command is native).
-            let python = Some(lasting_python(&self_python())).filter(|p| !p.is_empty());
             let extra = user_setup_options(current);
-            check_rex_module(rex, &lua_dir, python.as_deref(), &extra, &init_path)?;
+            check_rex_module(rex, &lua_dir, &extra, &init_path)?;
             if !kept.is_empty() && !kept.ends_with('\n') {
                 kept.push('\n');
             }
-            let lines = rex_loader_lines(&lua_dir, python.as_deref(), &rex.bin, &extra);
+            let lines = rex_loader_lines(&lua_dir, &rex.bin, &extra);
             format!("{}{}\n", kept, lines.join("\n"))
         }
         _ => kept,
@@ -803,7 +788,7 @@ mod tests {
         assert_eq!(loader_dir(line), Some(r#"/a/b\"c"#));
         assert_eq!(lua_unquote(r#"/a/b\"c\n"#), "/a/b\"c\n");
         assert_eq!(loader_dir(r#"package.path = "x" .. path"#), None);
-        let lines = rex_loader_lines("/r", Some("/py"), "/rex", &[]);
+        let lines = rex_loader_lines("/r", "/rex", &[]);
         assert_eq!(lines.len(), 12);
         assert_eq!(
             lines[8],

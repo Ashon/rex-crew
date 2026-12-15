@@ -28,9 +28,10 @@ on which agent leads.
 
 ## Install
 
-Requirements: macOS only, Rex 1.0.1 or later, `python3` 3.8 or later on PATH
-(the one that ships with the Xcode command line tools is fine; the `rex-crew`
-command runs whichever `python3` comes first), and the agents you want to use.
+Requirements: macOS on Apple silicon, Rex 1.0.1 or later, and the agents you
+want to use. `rex-crew` is one native program: Homebrew's comes built, and a
+git checkout builds it with `cargo` (install Rust from
+[rustup.rs](https://rustup.rs)). No Python is needed.
 
 ### With Homebrew
 
@@ -69,10 +70,14 @@ the new place.
 
 With no options, `install.sh` does all of this. Running it again is safe: it
 updates what is already there. A step that fails is reported, the others still
-run, and the exit status is 1.
+run, and the exit status is 1. The first step builds the native `rex-crew`
+(`rust/install-native`: `cargo build --release --locked`, then the result is
+checked and renamed into `libexec/`), so the clone needs `cargo` (also found
+in `~/.cargo/bin`).
 
 | Option | What it does |
 | --- | --- |
+| `--native` | Builds the native `rex-crew` into `libexec/rex-crew-native` with `cargo` (`--rex` does it first when it is missing) |
 | `--bin` | Links `rex-crew` into `~/.local/bin` (set `REX_CREW_BIN_DIR` to change it) |
 | `--skills` | Links the skills into `~/.agents/skills`, where Codex and OpenCode find them |
 | `--claude` | Adds this folder as a Claude Code plugin marketplace and installs `rex-crew@rex-crew` |
@@ -133,20 +138,20 @@ machine.
   to tracked files, is on a branch without an upstream (merge `main` by
   hand, then run `rex-crew update` to apply it), has a detached HEAD, or has
   history that diverged from its upstream.
-- **Native build.** A checkout that has a native build
-  (`libexec/rex-crew-native`, from `rust/install-native`) gets it built
-  again by `rust/install-native` when it is stale: the update touched
-  `rust/`, it is older than a file it is built from (after a pull by hand),
-  or it reports another version; `--check` says it would. This needs `cargo`
+- **Native build.** The checkout's native build (`libexec/rex-crew-native`,
+  from `rust/install-native`) is built again when it is stale: the update
+  touched `rust/`, it is older than a file it is built from (after a pull by
+  hand), it reports another version, or it is missing; `--check` says it
+  would. This needs `cargo`
   (`~/.cargo/bin` is tried too). The old build is never removed: only the
   new one, renamed over it, replaces it. A build that fails or takes over 900
   seconds leaves the old one in use and `update` exits 1; the next update,
   finding it still stale, builds it again. From a Rex action (**Crew: Update
   rex-crew**), which can't wait for cargo, the new one is built in the
   background (its output in `native-build.log` in rex-crew's state folder)
-  while the old one stays in use. A checkout that never had a native build
-  needs no `cargo`; one whose build an older update removed (it left
-  `libexec/rex-crew-native.wanted`) gets it built again.
+  while the old one stays in use. Without any build, `rex-crew` can't run
+  at all: run `rust/install-native` (or `./install.sh --native`) in the
+  checkout.
 - **Git.** Hooks in the checkout run as with a normal `git merge`. The update
   never prompts: git gets no terminal, and ssh runs in batch mode (unless you
   set your own ssh command), so a key that needs a passphrase makes it fail
@@ -171,6 +176,9 @@ Codex can also install the plugin from this folder: it holds a Codex plugin
 
 `install.sh`:
 
+- `--native`: runs `rust/install-native`, which builds with `cargo` into the
+  clone's `rust/target/` and installs the result as
+  `libexec/rex-crew-native` (git ignores both).
 - `--bin`: a link `~/.local/bin/rex-crew` to `bin/rex-crew` in the clone.
 - `--skills`: links `~/.agents/skills/crew-setup`, `crew-lead` and
   `crew-recrew` to `skills/` in the clone.
@@ -183,7 +191,8 @@ Codex can also install the plugin from this folder: it holds a Codex plugin
 - `--rex`: runs `rex-crew install-rex`. It adds a block of lines, each marked
   `-- rex-crew: managed line`, to the end of Rex's `init.lua` (`$REX_CONFIG`,
   else `~/.config/rex/init.lua`). They load `rex/rex_crew.lua` from the clone
-  and pass it the paths of `python3` and `rex`. Before the first change the
+  and pass it the path of `rex`; the `python = ...` that versions before 0.6.0
+  wrote there is dropped, and ignored while it is still there. Before the first change the
   file is saved as `init.lua.rex-crew.bak`; an existing backup is never
   overwritten. It refuses to change an `init.lua` that `rex config check`
   already finds errors in, checks the result and puts the file back if that
@@ -245,9 +254,11 @@ That only sets up the **Crew: Open Project…** action and the resume rules. The
 git clone https://github.com/Ashon/rex-crew.git ~/git/rex-crew && ~/git/rex-crew/install.sh --bin --skills --claude
 ```
 
-rexd keeps its own copy of the repository and runs `bin/rex-crew` from there.
-To run the clone's instead, or to name the Python, set the plugin's options:
-`rexd set ashon.rex-crew cli=$HOME/git/rex-crew/bin/rex-crew python=/usr/bin/python3`.
+rexd keeps its own copy of the repository, which has no native build (rexd
+runs no `cargo`), so the Rex part runs the `rex-crew` that `install.sh --bin`
+or Homebrew installed (`~/.local/bin/rex-crew`, else Homebrew's). To name
+another, set the plugin's option:
+`rexd set ashon.rex-crew cli=$HOME/git/rex-crew/bin/rex-crew`.
 Use one of rexd and `--rex`. If both load it, the first one wins and the second
 does nothing.
 
@@ -779,13 +790,13 @@ there), and `effort_args`, `efforts`,
   `projects/NAME.mail.jsonl` (one numbered message per line), with what was
   read and the last notice in `projects/NAME.mail.json` and its lock in
   `projects/NAME.mail.lock`.
-- **Code cache.** The `rex-crew` command starts Python through a small
-  launcher that runs `python3` from PATH and loads the script's compiled code
-  from a cache keyed on its content, so commands and status lines start about
-  30 ms faster. The cache is `~/Library/Caches/rex-crew/code` (or
-  `$XDG_CACHE_HOME/rex-crew/code`), a folder only you can write to (0700,
-  files 0600); versions unused for 30 days are pruned. With
-  `PYTHONDONTWRITEBYTECODE` set (or `python3 -B`), nothing is written to it.
+- **The command.** `bin/rex-crew` is a short `sh` front that runs the native
+  build beside it, `libexec/rex-crew-native`, for every command. For this
+  release only, `REX_CREW_IMPL=python` runs the previous Python
+  implementation (`libexec/rex-crew.py`) instead; it needs `python3`.
+  Versions before 0.6.0 kept compiled Python code in
+  `~/Library/Caches/rex-crew/code`; the command no longer uses that folder,
+  so it can be removed.
 - **Delivery.** `send` pastes the message into the receiver's pane and presses
   Enter, but only when the pane runs an agent that isn't waiting on the user.
   Otherwise the message is kept and retried.
@@ -797,12 +808,13 @@ there), and `effort_args`, `efforts`,
   sandbox delivers it. The relay accepts only messages from configured members
   to agent panes, so a sandboxed agent can't use it to run commands in a shell.
   `up`, `open` and `status` start the relay; it stops about a minute after the tab is gone.
-  When `bin/rex-crew` changes on disk (an update), the relay restarts itself
-  with the new code, keeping its pid. It waits until the file settles and
-  compiles, and until the new script runs `rex-crew version` and exits 0
-  within 5 seconds; then it logs "rex-crew changed on disk; restarting the
-  relay with the new code". If any check fails, the running relay carries on
-  and logs why, once for that version of the file.
+  When `bin/rex-crew` or its native build changes on disk (an update, or
+  `rust/install-native`), the relay restarts itself with the new code,
+  keeping its pid. It waits until the files settle and the new code runs
+  `rex-crew version` and exits 0 within 5 seconds; then it logs "rex-crew
+  changed on disk; restarting the relay with the new code". If a check fails,
+  the running relay carries on and logs why, once for that version of the
+  files.
 - **Restarts.** Rex resumes Claude Code through its program resume protocol.
   For OpenCode and Codex, the Rex part (`install.sh --rex` or rexd) adds resume
   rules that recognize the commands rex-crew starts. `open` fills any gaps.
@@ -830,12 +842,16 @@ there), and `effort_args`, `efforts`,
 ## Development
 
 ```sh
-python3 -m unittest discover -s tests -v
-shellcheck install.sh
+rust/install-native                           # build libexec/rex-crew-native
+(cd rust && cargo test --release)             # the native build's unit tests
+python3 tests/run.py                          # the CLI tests, against that build
+shellcheck install.sh rust/install-native
 ```
 
-`bin/rex-crew` is a single Python file with no dependencies outside the
-standard library.
+rex-crew is written in Rust (`rust/`; its crates are `libc`, `serde_json`
+and `sha1_smol`). The tests in `tests/` drive the built command from
+outside with stand-ins for `rex`, `claude` and the other programs it runs, and
+refuse to run against a build older than its sources.
 
 ## License
 

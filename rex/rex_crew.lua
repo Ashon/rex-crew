@@ -19,12 +19,16 @@
 -- that do this, and rexd loads it through rex/config.lua (see rex-plugin.toml):
 --
 --   package.path = "/path/to/rex-crew/rex/?.lua;" .. package.path
---   require("rex_crew").setup{ python = "/usr/bin/python3" }
+--   require("rex_crew").setup{ rex_bin = "/opt/homebrew/bin/rex" }
 --
 -- Options, all optional:
 --   cli      the rex-crew command (default: bin/rex-crew beside this folder, or
---            Homebrew's opt/rex-crew/bin/rex-crew)
---   python   the Python that runs it (default: the command's own #! line)
+--            Homebrew's opt/rex-crew/bin/rex-crew; in rexd's copy, which has
+--            no native build, ~/.local/bin/rex-crew or Homebrew's
+--            bin/rex-crew if there is one)
+--   rexd     true when rexd loads this (rex/config.lua sets it)
+--   python   ignored: the Python that ran it, which init.lua lines written
+--            before 0.6.0 still pass; the command runs as it is now
 --   rex_bin  the rex command rex-crew uses (default: rex-crew looks for it)
 --   key      the shortcut for "Crew: Open Project…", the crew picker
 --            (default: "shift+cmd+k"); false, "" or "none" binds no key. A key
@@ -86,7 +90,7 @@ local FINGERPRINT = fingerprint()
 -- Shared by every copy of this module within one config load.
 local LOADED = "rex_crew.setup"
 
-local function default_cli()
+local function default_cli(from_rexd)
   if DIR == nil then return nil end
   local root = DIR:match("^(.*)/[^/]*$") or "."
   local cli = root .. "/bin/rex-crew"
@@ -100,6 +104,19 @@ local function default_cli()
   end
   if keg and not exists(cli) and exists(keg .. "/bin/rex-crew") then
     return keg .. "/bin/rex-crew"
+  end
+  -- rexd's own copy of the repository has no native build (rexd runs no
+  -- cargo), so from 0.6.0 its command can't run: use the rex-crew that
+  -- install.sh --bin or Homebrew put on PATH, when there is one. Only there:
+  -- a checkout without a build fails loudly rather than run another install.
+  if from_rexd and io and io.open and not keg and exists(cli)
+      and not exists(root .. "/libexec/rex-crew-native") then
+    local others = { "/opt/homebrew/bin/rex-crew", "/usr/local/bin/rex-crew" }
+    local home = os and os.getenv and os.getenv("HOME")
+    if home then table.insert(others, 1, home .. "/.local/bin/rex-crew") end
+    for _, other in ipairs(others) do
+      if exists(other) then return other end
+    end
   end
   return cli
 end
@@ -176,10 +193,7 @@ local function crew_runner(cfg)
   -- allow_fail returns stdout even when the command exits non-zero (it still
   -- printed JSON saying why).
   return function(argv, timeout, allow_fail)
-    local cmd = {}
-    -- -X utf8: Python's UTF-8 mode, as the stub's launcher runs it.
-    if cfg.python then cmd[#cmd + 1] = cfg.python; cmd[#cmd + 1] = "-X"; cmd[#cmd + 1] = "utf8" end
-    cmd[#cmd + 1] = cfg.cli
+    local cmd = { cfg.cli }
     for _, a in ipairs(argv) do cmd[#cmd + 1] = a end
     local endpoint, instance = this_server()
     local r, err = rex.exec(cmd, {
@@ -544,8 +558,7 @@ function M.setup(opts)
     keys[k.action] = key
   end
   local cfg = {
-    cli = opt("cli") or default_cli(),
-    python = opt("python"),
+    cli = opt("cli") or default_cli(opts.rexd == true),
     rex_bin = opt("rex_bin"),
     keys = keys,
     key_notes = {},

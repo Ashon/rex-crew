@@ -964,7 +964,8 @@ cost.
   - The native binary is `../libexec/rex-crew-native` from the resolved stub, in the keg and in
     a checkout alike. In a checkout, `install.sh` and `update` build with `cargo build --release
     --locked`, run the built binary's `version` and check that it matches the stub's `VERSION`,
-    then copy it to `libexec/rex-crew-native.tmp` and rename it into place. A relay never runs
+    then copy it to `libexec/rex-crew-native.tmp.PID` (its own, so two builds ending together
+    can't interleave their copies) and rename it into place. A relay never runs
     cargo's `target/` file, which cargo rewrites in place. `update` does it (`rust/install-native`,
     in its own process group, all of it ended on a timeout) in a checkout that has a native
     build, when it is stale: the update touched `rust/`, it is older than `bin/rex-crew`,
@@ -978,10 +979,10 @@ cost.
     for a missing binary, so a removed binary would leave every command failing. An old binary
     runs a newer stub's commands (nothing refuses another version; `test_dispatch` pins it). A
     Rex action (`--reload-later`) builds detached while the old binary stays in use, its output
-    in `native-build.log` in the state folder. `libexec/rex-crew-native.wanted` is only for a
-    checkout whose binary is missing: the frozen Python's update (and the native one before
-    this change) removed a stale binary and left it; a missing binary is built again only with it,
-    so a checkout that never had one needs no cargo; the build removes the marker when it
+    in `native-build.log` in the state folder. From 0.6.0 a checkout whose binary is missing
+    gets it built (when it has `rust/install-native`: every release since the port does), as no
+    command runs without it; the `libexec/rex-crew-native.wanted` marker that older updates left
+    where they removed a stale binary is no longer needed, and the build removes it when it
     installs. `libexec/rex-crew-native` goes in the
     repository's `.gitignore`, so a built binary never shows up as a change in a checkout.
   - Measured with `/usr/bin/true` as the native side:
@@ -1008,7 +1009,7 @@ cost.
     gets past it.
   - The two paths differ on a file with no `#!` and no valid header: `sh` runs it as a shell
     script (ENOEXEC), Python falls back. So `libexec/rex-crew-native` is only ever installed
-    by writing `rex-crew-native.tmp` and renaming it into place (never written in place), and
+    by writing `rex-crew-native.tmp.PID` and renaming it into place (never written in place), and
     the `version` check after the install catches a wrong file.
 - **`VERSION` stays in `bin/rex-crew` forever.** `bin/release` checks it, the git update reads
   it, and the native build must match it.
@@ -1127,13 +1128,22 @@ Two rules remain:
 - **Lua:** `crew_runner` keeps prepending `cfg.python` when set. That is harmless, since
   `python3 bin/rex-crew` dispatches. `rex-plugin.toml` and `rex/config.lua` keep passing
   `python=` until the switch.
-- **After the switch:** `install-rex` stops writing `python =`, and the Lua runs `cli` directly
-  when `python` is unset. Lines that still carry `python =` keep working through the stub's
-  Python part.
+- **After the switch (0.6.0, porter2):** `install-rex` stops writing `python =` and drops
+  one an older version wrote (the frozen Python still writes it: known difference
+  `install-rex-python-line`; parity leaves it out). The Lua runs `cli` directly and ignores a
+  `python` option, so an `init.lua` nobody ran `install-rex` on again stops starting Python as
+  soon as Rex loads the new Lua (which `update` does). rexd's own copy of the repository has
+  no native build, so the Lua's default `cli` there is the `rex-crew` that `install.sh --bin`
+  or Homebrew installed (`~/.local/bin/rex-crew`, `/opt/homebrew/bin/rex-crew`,
+  `/usr/local/bin/rex-crew`), when its own folder has no `libexec/rex-crew-native`. Only
+  there: `rex/config.lua` passes `rexd = true`, so a checkout without a build fails loudly
+  rather than run another install (the reviewer).
 - **Plugins:** the Claude and Codex plugins and the skills call `rex-crew ...` by name, and the
   Claude status line setting is `rex-crew statusline --claude`. None of them changes.
-- **install.sh:** it uses `python3` to parse JSON. At the switch it switches to
-  `rex-crew config --json`-style queries through the binary.
+- **install.sh:** it no longer needs `python3`: macOS's `plutil` reads `claude plugin
+  marketplace list --json`. In a checkout it builds the native side (`--native`, the first
+  default step, and `--rex` when the binary is missing) with `rust/install-native`; without
+  `cargo` it keeps a build that is there and fails the step when there is none.
 
 ## 7. Build and distribution
 

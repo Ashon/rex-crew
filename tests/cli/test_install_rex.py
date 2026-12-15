@@ -3,8 +3,9 @@
 removes again, the checks it has Rex run before and after, what it says, and
 that the user's own lines come back byte for byte, whatever happens.
 
-The `python = ...` it writes is the interpreter that runs it, which differs
-between the two paths (and the line goes in phase 8): it is checked by pattern
+Natively the setup{} line names no `python = ...` (phase 8), and one an older
+version wrote is dropped; the frozen Python still writes the interpreter that
+runs it (a known difference: install-rex-python-line), checked by pattern
 only."""
 
 import os
@@ -18,8 +19,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.realpath(target())))
 LUA_DIR = os.path.join(ROOT, "rex")
 MODULE = os.path.join(LUA_DIR, "rex_crew.lua")
 SETUP_RE = re.compile(r'^  local ok, err = pcall\(function\(\) require\("rex_crew"\)\.setup\{ '
-                      r'python = "[^"]+", rex_bin = "(?P<rex>[^"]+)"(?P<extra>.*) \} end\) '
-                      + re.escape(MARKER) + "$")
+                      r'(?P<python>python = "[^"]+", )?rex_bin = "(?P<rex>[^"]+)"(?P<extra>.*) '
+                      r'\} end\) ' + re.escape(MARKER) + "$")
 PALETTE = 'Rex palette: "Crew: Open Project…"  (CLI: rex do crew_open)\n'
 FAILED = {"code": 1, "out": "init.lua:3: syntax error near 'end'\n", "err": ""}
 
@@ -69,6 +70,8 @@ class InstallRexTest(CliCase):
         self.assertEqual(lines[2], '  package.path = "%s/?.lua;" .. path %s' % (LUA_DIR, MARKER))
         m = SETUP_RE.match(lines[3])
         self.assertTrue(m, lines[3])
+        self.assertEqual(bool(m.group("python")), self.python_differs("install-rex-python-line"),
+                         lines[3])
         self.assertEqual(m.group("rex"), self.env["REX_BIN"])
         self.assertEqual(m.group("extra"), extra)
         self.assertEqual(lines[-1], "end " + MARKER)
@@ -91,9 +94,10 @@ class InstallRexTest(CliCase):
         self.assertFalse(os.path.exists(probe["path"]))
         self.assertEqual(probe["text"].splitlines()[0],
                          'package.path = "%s/?.lua;" .. package.path' % LUA_DIR)
+        python = '(python = "[^"]+", )?' if self.python_differs("install-rex-python-line") else ""
         self.assertRegex(probe["text"].splitlines()[1],
-                         r'^require\("rex_crew"\)\.setup\{ python = "[^"]+", rex_bin = "%s" \}$'
-                         % re.escape(self.env["REX_BIN"]))
+                         r'^require\("rex_crew"\)\.setup\{ %srex_bin = "%s" \}$'
+                         % (python, re.escape(self.env["REX_BIN"])))
         self.assertEqual(after, {"path": self.init, "text": text})
         self.assertEqual(self.rex_calls()[-1]["argv"], ["config", "reload", "--autostart=false"])
 
@@ -139,6 +143,23 @@ class InstallRexTest(CliCase):
         text = self.read_init().decode("utf-8")
         self.assertTrue(text.startswith('rex.theme("dark")\ndo ' + MARKER), text)
         self.assertLoader(text, extra=', grace = 30, name = "x; y", on = true')
+
+    @python_differs("install-rex-python-line")
+    def test_the_python_an_older_version_wrote_goes(self):
+        # 0.5.0 and older wrote the Python that ran them into the setup{}
+        # line; the native build needs none, so running it again drops it.
+        self.install()
+        current = self.read_init()
+        older = current.replace(b'setup{ rex_bin', b'setup{ python = "/usr/bin/python3", rex_bin')
+        self.assertNotEqual(older, current)
+        self.write_init(older)
+        calls = len(self.rex_calls())
+        r = self.install()
+        self.assertEqual(r.out, "%s now loads %s\n%ssaved the old init.lua as %s\n"
+                         % (self.init, MODULE, PALETTE, self.init + ".rex-crew.bak"))
+        self.assertEqual(self.read_init(), current)
+        self.assertEqual(self.rex_argv()[-1], ["config", "reload"])
+        self.assertGreater(len(self.rex_calls()), calls)
 
     def test_unbalanced_setup_options_are_dropped_whole(self):
         self.write_init('  local ok, err = pcall(function() require("rex_crew").setup{ '

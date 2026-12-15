@@ -2,6 +2,7 @@
 # Install rex-crew for Claude Code, Codex, OpenCode and Rex.
 #
 #   ./install.sh                 everything below that applies to this machine
+#   ./install.sh --native        build the native rex-crew (a checkout; needs cargo)
 #   ./install.sh --bin           put the rex-crew command on PATH
 #   ./install.sh --skills        skills for Codex and OpenCode (~/.agents/skills)
 #   ./install.sh --claude        the Claude Code plugin (from this directory)
@@ -11,6 +12,7 @@
 # Running it again is safe: it updates what is already there. A step that
 # fails is reported and the others still run; the exit status is then 1.
 # Set REX_CREW_BIN_DIR to choose where the command goes (default ~/.local/bin).
+# In a git checkout, --rex and the default build the native side first.
 set -eu
 
 ROOT=$(cd "$(dirname "$0")" && pwd -P)
@@ -52,6 +54,32 @@ brew_cli() {
     p=$(brew --prefix 2>/dev/null) || return 0
     [ -x "$p/opt/rex-crew/bin/rex-crew" ] && printf '%s\n' "$p/opt/rex-crew/bin/rex-crew"
     return 0
+}
+
+# The native rex-crew in a git checkout: rust/install-native builds it with
+# cargo and renames it into libexec/ (Homebrew's comes built).
+install_native() {
+    if [ -n "$BREW" ]; then
+        say "native: Homebrew's rex-crew comes built; nothing to build"
+        return
+    fi
+    if ! have cargo && [ -x "$HOME/.cargo/bin/cargo" ]; then
+        PATH=$HOME/.cargo/bin:$PATH
+        export PATH
+    fi
+    if ! have cargo; then
+        if [ -x "$ROOT/libexec/rex-crew-native" ]; then
+            say "native: cargo not found, so the build in $ROOT/libexec was kept as it is; install Rust (https://rustup.rs) to build it again"
+        else
+            fail "native: a checkout needs cargo to build rex-crew; install Rust (https://rustup.rs), then run ./install.sh again"
+        fi
+        return
+    fi
+    if "$ROOT/rust/install-native"; then
+        say "native: built $ROOT/libexec/rex-crew-native"
+    else
+        fail "native: \`rust/install-native\` failed (see above); continuing"
+    fi
 }
 
 install_bin() {
@@ -96,17 +124,23 @@ install_skills() {
 }
 
 # The folder Claude Code's "rex-crew" marketplace comes from, or nothing.
+# macOS's plutil reads the JSON: no Python needed.
 claude_marketplace() {
-    claude plugin marketplace list --json 2>/dev/null | python3 -c '
-import json, sys
-try:
-    items = json.load(sys.stdin)
-except ValueError:
-    sys.exit()
-for m in items if isinstance(items, list) else []:
-    if isinstance(m, dict) and m.get("name") == "rex-crew":
-        print(m.get("path") or m.get("installLocation") or "")
-' || true
+    list=$(claude plugin marketplace list --json 2>/dev/null) || return 0
+    i=0
+    # Each item of the list, until there is none (or it isn't a list).
+    while printf '%s' "$list" | plutil -type "$i" - >/dev/null 2>&1; do
+        name=$(printf '%s' "$list" | plutil -extract "$i.name" raw -o - - 2>/dev/null) || name=""
+        if [ "$name" = rex-crew ]; then
+            for key in path installLocation; do
+                dir=$(printf '%s' "$list" | plutil -extract "$i.$key" raw -o - - 2>/dev/null) &&
+                    [ -n "$dir" ] && { printf '%s\n' "$dir"; return 0; }
+            done
+            return 0
+        fi
+        i=$((i + 1))
+    done
+    return 0
 }
 
 # here DIR: DIR is this checkout.
@@ -150,6 +184,10 @@ install_claude() {
 }
 
 install_rex() {
+    # A checkout's command runs its native build: build it first if missing.
+    if [ -z "$BREW" ] && [ ! -x "$ROOT/libexec/rex-crew-native" ] && [ -z "$NATIVE_TRIED" ]; then
+        install_native
+    fi
     # rex-crew finds Rex in its app bundle too, so rex needn't be on PATH.
     "$CLI" install-rex --skip-without-rex ||
         fail "rex: \`rex-crew install-rex\` failed (see above); continuing"
@@ -190,22 +228,19 @@ uninstall() {
     say "kept: project .rex-crew/ folders and ~/.local/state/rex-crew"
 }
 
-if ! have python3; then
-    say "rex-crew needs python3" >&2
-    exit 1
-fi
-
 if [ $# -eq 0 ]; then
-    set -- --bin --skills --claude --rex
+    set -- --native --bin --skills --claude --rex
 fi
+NATIVE_TRIED=""
 for arg in "$@"; do
     case $arg in
+        --native) install_native; NATIVE_TRIED=1 ;;
         --bin) install_bin ;;
         --skills) install_skills ;;
         --claude) install_claude ;;
         --rex) install_rex ;;
         --uninstall) uninstall ;;
-        -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) say "unknown option: $arg" >&2; exit 2 ;;
     esac
 done

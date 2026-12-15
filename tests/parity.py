@@ -300,10 +300,12 @@ def run(scenario, sides, folder, stage=None):
 
 # What each side may pick for itself, written the same before comparing:
 # install-rex's temporary file for `rex config check` (a random name), and
-# the Python it writes into init.lua's setup{}: the one that side runs on.
+# the Python the frozen Python writes into init.lua's setup{} (the one it runs
+# on), left out: the native build writes none (known difference
+# install-rex-python-line).
 SAME_ON_BOTH = [
     (re.compile(r"rex-crew-check-[A-Za-z0-9_]+\.lua"), "rex-crew-check-{tmp}.lua"),
-    (re.compile(r'(setup\{ python = )\\?"[^"\\]*\\?"'), r'\1"{python}"'),
+    (re.compile(r'(setup\{ )python = \\?"[^"\\]*\\?", '), r'\1'),
 ]
 
 

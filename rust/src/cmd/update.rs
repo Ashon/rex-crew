@@ -968,15 +968,15 @@ fn rust_sources(folder: &str, found: &mut Vec<String>) {
     }
 }
 
-/// Why the checkout's native build must be built again, or None. Only a
-/// checkout that has one, or whose build is missing with
-/// libexec/rex-crew-native.wanted beside it (left by an older update, which
-/// removed a stale build): one that never had one runs everything in Python
-/// and needs no cargo (rust-port.md 6.1).
+/// Why the checkout's native build must be built again, or None. A
+/// checkout without one gets one when it has rust/install-native (every
+/// release since the port does): from 0.6.0 every command runs natively
+/// (rust-port.md 6.1, phase 8), so a checkout needs cargo.
 fn native_stale(root: &str, files: &[String], version: Option<&str>) -> Option<String> {
     let path = checkout_native(root);
     if !lexists(&path) {
-        return lexists(&format!("{}.wanted", path)).then(|| "it was missing".to_string());
+        return is_file(&join_all(&[root, "rust", "install-native"]))
+            .then(|| "it was missing".to_string());
     }
     if files.iter().any(|f| f.starts_with("rust/")) {
         return Some("the update changed rust/".into());
@@ -1020,11 +1020,11 @@ fn native_build_env() -> BTreeMap<OsString, OsString> {
     env
 }
 
-/// A stale or failed build never takes a working one away: the stub may
-/// have no Python to fall back on (rust-port.md 6.1, phase 8), and an old
-/// build runs a newer stub's commands. Only rust/install-native's rename
-/// replaces it. Fills out's "kept" with the build that stays in use, when
-/// there is one; without one, .wanted (already there) says to build it.
+/// A stale or failed build never takes a working one away: the stub has no
+/// Python to fall back on (rust-port.md 6.1, phase 8), and an old build
+/// runs a newer stub's commands. Only rust/install-native's rename replaces
+/// it. Fills out's "kept" with the build that stays in use, when there is
+/// one.
 fn keep_native(root: &str, mut out: Res) -> Res {
     let path = checkout_native(root);
     if lexists(&path) {
@@ -1181,8 +1181,9 @@ fn native_build_log() -> String {
 /// For a Rex action, which can't wait for cargo: rust/install-native runs
 /// detached, its output in native-build.log, while the old build stays in
 /// use. It installs by rename when done and then removes any .wanted
-/// marker; if it fails, the old build stays and the next update, finding it
-/// still stale, builds it again.
+/// marker (older updates left one where they removed a stale build); if it
+/// fails, the old build stays and the next update, finding it still stale,
+/// builds it again.
 fn build_native_later(root: &str, why: &str) -> Res {
     let mut out = Res::new();
     out.insert("why".into(), why.into());
@@ -2395,7 +2396,7 @@ fn native_lines(res: &Res) -> Vec<String> {
     let gone = if truthy(nb.get("kept").unwrap_or(&Value::Null)) {
         "the old one stays in use until it is built"
     } else {
-        "every command runs in Python until it is built"
+        "rex-crew can't run until it is built"
     };
     if is_true(nb, "background") {
         return vec![format!(
@@ -2808,6 +2809,19 @@ pub fn run(inv: &Invocation) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Inside crew_update (rex_crew.lua gives the command 220 s) a git
+    /// update's steps and a Homebrew one's must fit that limit.
+    #[test]
+    fn action_limits_fit_crew_update() {
+        let a = UPDATE_ACTION_LIMITS;
+        let after = a.plugin_list + 2.0 * a.plugin + a.relays;
+        assert!(a.fetch + after + a.native < 220.0);
+        assert!(a.brew + after < 220.0);
+        assert!(a.brew_update <= a.brew);
+        let lua = include_str!("../../../rex/rex_crew.lua");
+        assert!(lua.contains("crew(argv, 220, true)"));
+    }
 
     #[test]
     fn adler32_as_zlib() {

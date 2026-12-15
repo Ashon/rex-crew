@@ -193,64 +193,6 @@ pub fn self_python() -> String {
     "python3".to_string()
 }
 
-/// HOMEBREW_PYTHON_RE's match: (prefix, formula) for
-/// PREFIX/Cellar/python@3.X/... or PREFIX/opt/python@3.X/... (the shortest
-/// prefix, at least one character, no newline in it).
-fn homebrew_python_parts(path: &str) -> Option<(String, String)> {
-    for (at, _) in path.match_indices('/') {
-        let prefix = &path[..at];
-        if prefix.contains('\n') {
-            return None;
-        }
-        if prefix.is_empty() {
-            continue;
-        }
-        let rest = &path[at + 1..];
-        let Some(rest) = rest
-            .strip_prefix("Cellar/")
-            .or_else(|| rest.strip_prefix("opt/"))
-        else {
-            continue;
-        };
-        let Some(version) = rest.strip_prefix("python@") else {
-            continue;
-        };
-        let digits = version
-            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
-            .unwrap_or(version.len());
-        if digits > 0 && version[digits..].starts_with('/') {
-            let formula = format!("python@{}", &version[..digits]);
-            return Some((prefix.to_string(), formula));
-        }
-    }
-    None
-}
-
-/// lasting_python(path): an interpreter path to write down for later runs
-/// (init.lua): a Homebrew Python becomes the prefix's bin/python3, which
-/// follows whichever python@3 Homebrew links; a keg-only one its
-/// opt/python@3.X path; anything else stays as it is.
-pub fn lasting_python(path: &str) -> String {
-    let Some((prefix, formula)) =
-        homebrew_python_parts(path).or_else(|| homebrew_python_parts(&realpath(path)))
-    else {
-        return path.to_string();
-    };
-    let exists = |p: &str| std::path::Path::new(p).exists();
-    let linked = join_all(&[&prefix, "bin", "python3"]);
-    if exists(&linked) {
-        return linked;
-    }
-    let opt_bin = join_all(&[&prefix, "opt", &formula, "bin"]);
-    for name in [crate::paths::basename(path).as_str(), "python3"] {
-        let candidate = join(&opt_bin, name);
-        if exists(&candidate) {
-            return candidate;
-        }
-    }
-    path.to_string()
-}
-
 /// self_command(args): the argv that starts rex-crew again: the stub run
 /// as a command, or `PYTHON -X utf8 STUB` when it isn't executable (UTF-8
 /// mode, as the stub runs the Python).
@@ -317,42 +259,6 @@ mod tests {
             package_root_of("/Cellar/rex-crew/0.5.0/bin/rex-crew"),
             "/Cellar/rex-crew/0.5.0"
         );
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn lasting_python_cases() {
-        let base = std::env::temp_dir().join(format!("rex-crew-lasting-{}", std::process::id()));
-        let base = base.to_string_lossy().into_owned();
-        let _ = std::fs::remove_dir_all(&base);
-        let cellar = format!("{}/Cellar/python@3.12/3.12.8/bin/python3.12", base);
-        // Not a Homebrew Python, or nothing better there: as it is.
-        assert_eq!(lasting_python("/usr/bin/python3"), "/usr/bin/python3");
-        assert_eq!(
-            lasting_python("/x/Cellar/python@/bin/python3"),
-            "/x/Cellar/python@/bin/python3"
-        );
-        assert_eq!(lasting_python(&cellar), cellar);
-        // Keg-only: opt/python@3.X/bin, by the same name first.
-        let opt_bin = format!("{}/opt/python@3.12/bin", base);
-        std::fs::create_dir_all(&opt_bin).unwrap();
-        std::fs::write(format!("{}/python3", opt_bin), "").unwrap();
-        assert_eq!(lasting_python(&cellar), format!("{}/python3", opt_bin));
-        std::fs::write(format!("{}/python3.12", opt_bin), "").unwrap();
-        assert_eq!(lasting_python(&cellar), format!("{}/python3.12", opt_bin));
-        let opt = format!("{}/opt/python@3.12/bin/python3.12", base);
-        assert_eq!(lasting_python(&opt), opt);
-        // Linked: the prefix's bin/python3, from Cellar or opt.
-        std::fs::create_dir_all(format!("{}/bin", base)).unwrap();
-        std::fs::write(format!("{}/bin/python3", base), "").unwrap();
-        assert_eq!(lasting_python(&cellar), format!("{}/bin/python3", base));
-        assert_eq!(lasting_python(&opt), format!("{}/bin/python3", base));
-        // The shortest prefix, as the regex's lazy .+? takes it.
-        assert_eq!(
-            homebrew_python_parts("/a/opt/python@3.9/x/Cellar/python@3.12/y"),
-            Some(("/a".to_string(), "python@3.9".to_string()))
-        );
-        assert_eq!(homebrew_python_parts("/Cellar/python@3.12/y"), None);
         let _ = std::fs::remove_dir_all(&base);
     }
 
