@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
-use std::io::Write as _;
+use std::io::{BufRead, BufReader, BufWriter, Write as _};
 
 use serde_json::{json, Map, Value};
 
@@ -83,6 +83,93 @@ pub const OUTBOX_ONLY_IGNORE: &str =
 
 pub fn log_path(project: &Project) -> String {
     project_file(&project.name, ".log.jsonl")
+}
+
+/// A log line as read_log() takes it: UTF-8 holding a JSON object.
+fn parse_entry(line: &[u8]) -> Option<Entry> {
+    let text = std::str::from_utf8(line).ok()?;
+    match crate::jsonfmt::loads(text) {
+        Ok(Value::Object(entry)) => Some(entry),
+        _ => None,
+    }
+}
+
+/// The log's entries one at a time, as read_log() reads them (a line that
+/// isn't UTF-8 or a JSON object is left out): f(the entry's place among
+/// them, the entry). Only what f keeps stays in memory: the relay reads the
+/// log every few seconds, and the log only grows.
+pub fn scan_log(project: &Project, f: impl FnMut(usize, Entry)) -> Fs<()> {
+    scan_entries(&log_path(project), f)
+}
+
+fn scan_entries(path: &str, mut f: impl FnMut(usize, Entry)) -> Fs<()> {
+    let path = path.to_string();
+    let file = match fs::File::open(&path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(FsError { path, err }),
+    };
+    let mut reader = BufReader::new(file);
+    let (mut buf, mut index) = (Vec::new(), 0);
+    loop {
+        buf.clear();
+        let n = reader.read_until(b'\n', &mut buf).map_err(|err| FsError {
+            path: path.clone(),
+            err,
+        })?;
+        if n == 0 {
+            return Ok(());
+        }
+        if let Some(entry) = parse_entry(buf.strip_suffix(b"\n").unwrap_or(&buf)) {
+            f(index, entry);
+            index += 1;
+        }
+    }
+}
+
+/// The log's pending entries, each with its place (scan_log()).
+pub fn pending_log(project: &Project) -> Fs<Vec<(usize, Entry)>> {
+    let mut pending = Vec::new();
+    scan_log(project, |i, e| {
+        if is(&e, "status", "pending") {
+            pending.push((i, e));
+        }
+    })?;
+    Ok(pending)
+}
+
+/// rewrite_log(project, entries) for the log as it is with `changed` (from
+/// scan_log(), in its order) in their places: the same file, written one
+/// line at a time. Under the project lock, as the scan was.
+pub fn rewrite_log_changes(project: &Project, changed: &[(usize, Entry)]) -> Fs<()> {
+    rewrite_entries(&log_path(project), changed)
+}
+
+fn rewrite_entries(path: &str, changed: &[(usize, Entry)]) -> Fs<()> {
+    makedirs_named(&dirname(path))?;
+    let tmp = format!("{}.tmp.{}", path, std::process::id());
+    let tmp_err = |err| FsError {
+        path: tmp.clone(),
+        err,
+    };
+    let mut out = BufWriter::new(fs::File::create(&tmp).map_err(tmp_err)?);
+    let mut next = changed.iter().peekable();
+    let mut failed = None;
+    scan_entries(path, |i, entry| {
+        let text = match next.next_if(|(at, _)| *at == i) {
+            Some((_, e)) => line(e),
+            None => line(&entry),
+        };
+        if failed.is_none() {
+            failed = out.write_all(text.as_bytes()).err();
+        }
+    })?;
+    if let Some(err) = failed {
+        return Err(tmp_err(err));
+    }
+    out.flush().map_err(tmp_err)?;
+    drop(out);
+    fs::rename(&tmp, path).map_err(tmp_err)
 }
 
 fn line(entry: &Entry) -> String {
@@ -281,12 +368,15 @@ pub fn flush_pending(
     world: &World,
 ) -> std::result::Result<usize, Trouble> {
     let mut entries = migrate_log_to_mail(project)?;
-    if !entries.iter().any(|e| is(e, "status", "pending")) {
+    if !entries.iter().any(|(_, e)| is(e, "status", "pending")) {
         return Ok(0);
     }
     let mut delivered = 0;
     let mut stuck: HashSet<String> = HashSet::new();
-    for e in entries.iter_mut().filter(|e| is(e, "status", "pending")) {
+    for (_, e) in entries
+        .iter_mut()
+        .filter(|(_, e)| is(e, "status", "pending"))
+    {
         // An entry with no recipient or text of its own (not one rex-crew
         // wrote) is left as it is.
         let (Some(to), Some(text)) = (
@@ -316,7 +406,7 @@ pub fn flush_pending(
             }
         }
     }
-    rewrite_log(project, &entries)?;
+    rewrite_log_changes(project, &entries)?;
     Ok(delivered)
 }
 
@@ -441,6 +531,46 @@ mod tests {
             let got = submit_delay(case["args"][0].as_object().unwrap());
             assert_eq!(Some(got), case["want"].as_f64(), "{}", case["name"]);
         }
+    }
+
+    #[test]
+    fn the_log_rewritten_line_by_line_as_whole() {
+        // Lines read_log() leaves out (not UTF-8, not an object, cut short,
+        // empty) and keys in any order: rewriting the pending entries in
+        // place gives the bytes reading and rewriting the whole log gives.
+        let dir = std::env::temp_dir().join(format!("rex-crew-scan-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("p.log.jsonl").to_string_lossy().to_string();
+        let mut raw: Vec<u8> = Vec::new();
+        raw.extend_from_slice(b"{\"id\":\"a\",\"to\":\"dev\",\"status\":\"delivered\"}\n");
+        raw.extend_from_slice(b"\xff\xfe not utf-8\n[1, 2]\n\n{\"cut\": \n");
+        raw.extend_from_slice(
+            b"{\"status\": \"pending\", \"to\": \"dev\", \"text\": \"\\u00e9\"}\n",
+        );
+        raw.extend_from_slice(b"{\"z\":1,\"a\":2}\r\n");
+        raw.extend_from_slice(b"{\"status\":\"pending\",\"to\":\"rev\"}");
+        fs::write(&path, &raw).unwrap();
+        // As before: the whole log, changed, written whole.
+        let mut whole: Vec<Entry> = raw.split(|b| *b == b'\n').filter_map(parse_entry).collect();
+        let mut pending = Vec::new();
+        scan_entries(&path, |i, e| {
+            if is(&e, "status", "pending") {
+                pending.push((i, e));
+            }
+        })
+        .unwrap();
+        assert_eq!(pending.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [1, 3]);
+        for (i, e) in pending.iter_mut() {
+            e.insert("status".into(), json!("delivered"));
+            whole[*i] = e.clone();
+        }
+        let want: String = whole.iter().map(line).collect();
+        rewrite_entries(&path, &pending).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), want);
+        let mut seen = 0;
+        scan_entries(&dir.join("none").to_string_lossy(), |_, _| seen += 1).unwrap();
+        assert_eq!(seen, 0); // no log: no entries
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

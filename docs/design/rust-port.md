@@ -892,9 +892,15 @@ harm to live crews today, or what the switch itself needs, is still fixed in Pyt
   dropped as the state is read (`relay-recrew-pending-shape`): the Python relay dies on each
   every tick and then delivers nothing. A file that can't be written during a tick (the log,
   the mailbox, an outbox file it removes) is that tick's "error: ..." natively; in the Python
-  it is a traceback that ends the relay (the next command starts another). Measured: 3.4 MB
-  resident after start, 3.9 MB after 125 ticks and 10 messages, growing only with the
-  log it reads each tick (the Python relay: 43-50 MB).
+  it is a traceback that ends the relay (the next command starts another). The log only
+  grows, and each tick reads it (older reports, pending messages, the snapshot's pending
+  counts): it is read a line at a time and only the pending entries are kept
+  (`msglog::scan_log`, `pending_log`), and a delivery rewrites it a line at a time with those
+  entries in their places (`rewrite_log_changes`, the same bytes as rewriting it whole). Read
+  whole, the live crew's relay held 10.4 MB, and a throwaway one 9.1 MB at 1,000 entries
+  (1.3 MB of log) and 19.6 MB at 4,000 (5.4 MB). Measured on a throwaway Rex server, 25 s
+  of ticks each: 3.6 MB resident with no log, 3.7 MB at 1,000 entries and 3.8 MB at 4,000
+  (footprint 2.0-2.2 MB; the Python relay: 43-50 MB).
 - **`close`** (ported with phase 7; `tests/cli/test_close.py` and `test_close_paths.py` pin it
   on both builds: every reason a project isn't quiet (busy, no session id yet, background
   tasks, messages waiting, the outbox, unread mail, re-crew work, also for names no longer in

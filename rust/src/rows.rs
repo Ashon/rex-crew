@@ -9,7 +9,6 @@ use crate::agents::{
     agent_of, agent_own_default, effective_setting, known_preset, leader_cfg, name_of, present,
     preset, str_list,
 };
-use crate::cmd::log::read_log;
 use crate::error::Result;
 use crate::msglog::is_plain_shell;
 use crate::project::{Project, SETTINGS};
@@ -179,10 +178,10 @@ pub fn member_rows(
     world: &World,
     mut learned: Option<&mut Vec<Learned>>,
 ) -> Result<Vec<Row>> {
-    let log = read_log(project)?;
+    let log = crate::msglog::pending_log(project)?;
     let pending: Vec<&Map<String, Value>> = log
         .iter()
-        .filter(|e| e.get("status").and_then(Value::as_str) == Some("pending"))
+        .map(|(_, e)| e)
         .filter(|e| !e.get("control").is_some_and(truthy))
         .collect();
     let mut everyone = vec![leader_cfg(project)];

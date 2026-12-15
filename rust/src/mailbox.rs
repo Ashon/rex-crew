@@ -18,7 +18,7 @@ use std::os::unix::fs::{FileExt as _, OpenOptionsExt as _};
 use serde_json::{json, Map, Value};
 
 use crate::agents::{agent_of, cli, known_preset, leader_cfg, preset};
-use crate::cmd::log::{py_str, read_log};
+use crate::cmd::log::py_str;
 use crate::cmd::mail::{is_read, mail_lock, number, read_mail, seq, whole, Message};
 use crate::fsx::{makedirs_named, write_json, FsError};
 use crate::ids::token;
@@ -27,7 +27,9 @@ use crate::mail::{
     last_mail_seq, mail_path, mail_state, mail_state_path, parse_mail_line, unread_mail_count,
     MAIL_TAIL_CHUNK,
 };
-use crate::msglog::{is_plain_shell, log_message, rewrite_log, submit_delay, Entry, Trouble};
+use crate::msglog::{
+    is_plain_shell, log_message, pending_log, rewrite_log_changes, submit_delay, Entry, Trouble,
+};
 use crate::paths::dirname;
 use crate::project::Project;
 use crate::pyrepr::{py_eq, strip, truthy};
@@ -211,9 +213,12 @@ fn entry_digest(e: &Entry) -> String {
 /// migrate_pending_to_mail(project, entries): messages an older rex-crew
 /// left pending for the leader go to the mailbox. Changes entries in place;
 /// true if any moved.
-fn migrate_pending_to_mail(project: &Project, entries: &mut [Entry]) -> Fs<bool> {
+fn migrate_pending_to_mail<'a>(
+    project: &Project,
+    entries: impl Iterator<Item = &'a mut Entry>,
+) -> Fs<bool> {
     let mut moved = false;
-    for e in entries.iter_mut() {
+    for e in entries {
         let pending = e.get("status").and_then(Value::as_str) == Some("pending")
             && e.get("to").and_then(Value::as_str) == Some("leader")
             && !e.get("control").is_some_and(truthy);
@@ -263,12 +268,12 @@ fn migrate_pending_to_mail(project: &Project, entries: &mut [Entry]) -> Fs<bool>
 
 /// migrate_log_to_mail(project): migrate_pending_to_mail on the message
 /// log; its entries. Under the project's lock.
-pub fn migrate_log_to_mail(project: &Project) -> Fs<Vec<Entry>> {
-    let mut entries = read_log(project)?;
-    if migrate_pending_to_mail(project, &mut entries)? {
-        rewrite_log(project, &entries)?;
+pub fn migrate_log_to_mail(project: &Project) -> Fs<Vec<(usize, Entry)>> {
+    let mut pending = pending_log(project)?;
+    if migrate_pending_to_mail(project, pending.iter_mut().map(|(_, e)| e))? {
+        rewrite_log_changes(project, &pending)?;
     }
-    Ok(entries)
+    Ok(pending) // with the reports now mailed
 }
 
 /// mail_notice(project, unread): the line typed into the leader's prompt.
