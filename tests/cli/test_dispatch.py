@@ -163,6 +163,13 @@ class DispatchTest(CliCase):
                 with self.subTest(link=link, how=how):
                     self.assertEqual(self.run_as(how, "version", script=link),
                                      (0, "native: [version]\n", ""))
+        # A bare PATH (a Rex action or launchd job): no readlink on it, and
+        # the links still resolve.
+        for link in (rel, absolute, chain):
+            with self.subTest(link=link, path="/bin"):
+                self.assertEqual(self.run_as("command", "version", script=link,
+                                             env={"PATH": "/bin"}),
+                                 (0, "native: [version]\n", ""))
 
     def test_rex_crew_impl_means_nothing_now(self):
         # REX_CREW_IMPL=python ran the frozen Python for one release (0.6.0);

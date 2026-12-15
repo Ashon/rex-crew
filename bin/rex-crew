@@ -8,7 +8,8 @@
 rex_crew_self=$0
 case $rex_crew_self in */*) ;; *) rex_crew_self=./$rex_crew_self ;; esac
 while [ -h "$rex_crew_self" ]; do
-    rex_crew_link=$(readlink "$rex_crew_self")
+    # By its full path: a Rex action or launchd job may have no /usr/bin on PATH.
+    rex_crew_link=$(/usr/bin/readlink "$rex_crew_self")
     case $rex_crew_link in
         /*) rex_crew_self=$rex_crew_link ;;
         *) rex_crew_self=${rex_crew_self%/*}/$rex_crew_link ;;
