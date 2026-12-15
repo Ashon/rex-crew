@@ -94,6 +94,7 @@ fn open_here(inv: &Invocation, ask: &Ask) -> Result<()> {
         let mut locked = project.lock()?;
         let up_ask = UpAsk {
             adopt_block: None,
+            force_command: "", // no pane to adopt: never named
             session_hint: hint.as_deref(),
             fresh: ask.fresh,
             focus_new: !ask.no_focus,

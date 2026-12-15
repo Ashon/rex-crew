@@ -86,7 +86,7 @@ class UpTest(FakeTabCase):
         root = self.init_crew()
         self.fake_rex()
         r = self.fails("up", cwd=root)
-        self.assertIn("`rex-crew up` must run inside a Rex pane", r.err)
+        self.assertIn("`rex-crew up` (and `rex-crew` alone) must run inside a Rex pane", r.err)
         r = self.fails("up", cwd=root, env={"REX_BLOCK": "block:gone"})
         self.assertEqual(r.err, "rex-crew: this pane (block:gone) is not open in Rex\n")
 

@@ -21,8 +21,8 @@ rex-crew version && echo "REX_BLOCK=$REX_BLOCK"
 - `REX_BLOCK` must be set: you must be running in a Rex pane. If it is empty,
   you are outside Rex or your tools run outside your pane (OpenCode runs them
   in a background service). Then don't run `up`: tell the user to run
-  `rex-crew up --lead` in a terminal of the project, or `rex-crew open` to
-  open a new tab with a fresh leader.
+  `rex-crew` (the same as `rex-crew up --lead`) in a terminal of the project,
+  or `rex-crew open` to open a new tab with a fresh leader.
 
 ## 2. Define the crew
 
@@ -93,7 +93,9 @@ keeps them. Change a preset under `"agents"` in crew.json if the user wants othe
 rex-crew up
 ```
 
-This pane becomes the leader. Missing crew panes open beside it, each agent
+Run `up` itself: `rex-crew` alone is `up --lead`, for a user's plain
+terminal, and from your shell it only prints the help. This pane becomes the
+leader. Missing crew panes open beside it, each agent
 starts with a first prompt that makes it read its brief, and a background
 relay starts to deliver messages. Running `up` again only adds what is missing.
 

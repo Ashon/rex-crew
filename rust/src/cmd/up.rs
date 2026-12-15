@@ -14,6 +14,7 @@ use crate::out;
 use crate::paths::var_set;
 use crate::pyrepr::str_repr;
 use crate::rex::{Rex, World};
+use crate::selfstart::shlex_quote;
 
 const USAGE: &str = "usage: rex-crew up [-h] [--force] [--fresh] [--lead] [--json]";
 const HELP: &str = "lead from this pane: open crew panes beside it and start them
@@ -39,14 +40,14 @@ fn up(inv: &Invocation, force: bool, fresh: bool, lead: bool, as_json: bool) -> 
     let mut project = super::resolve(inv)?;
     let Some(block) = var_set("REX_BLOCK") else {
         return Err(crew_err!(
-            "`rex-crew up` must run inside a Rex pane (REX_BLOCK is not set); use \
-             `rex-crew open` from elsewhere"
+            "`rex-crew up` (and `rex-crew` alone) must run inside a Rex pane (REX_BLOCK is not \
+             set); use `rex-crew open` from elsewhere"
         ));
     };
     if let Some((crew, name)) = identify_block(Some(&block))? {
         if name != "leader" {
             return Err(crew_err!(
-                "this pane is crew member {} of {}; run `up` from the leader pane",
+                "this pane is crew member {} of {}; run it from the leader pane",
                 str_repr(&name),
                 str_repr(&crew)
             ));
@@ -69,8 +70,14 @@ fn up(inv: &Invocation, force: bool, fresh: bool, lead: bool, as_json: bool) -> 
         if lead {
             locked.check_startable(&["leader"])?; // before this tab changes
         }
+        let force_command = format!(
+            "rex-crew -p {} up{} --force",
+            shlex_quote(&locked.name),
+            if lead { " --lead" } else { "" }
+        );
         let ask = UpAsk {
             adopt_block: Some(&block),
+            force_command: &force_command,
             session_hint: None,
             fresh,
             focus_new: true,

@@ -24,6 +24,12 @@ pub const COMMANDS: &[&str] = &[
 
 pub const TOP_USAGE: &str = "usage: rex-crew [-h] [-p PROJECT] COMMAND ...";
 
+/// `rex-crew -h`: the usage line, what rex-crew is, and what it does alone.
+pub const TOP_HELP: &str = "Run an agent crew (leader + crew panes) in one Rex tab per project.
+
+With no COMMAND, rex-crew runs `up --lead`: from a plain terminal in Rex, it
+opens the crew's panes beside it and starts the leader agent there.";
+
 /// What the global options and the subcommand came to.
 #[derive(Debug, PartialEq)]
 pub struct Invocation {
@@ -36,6 +42,9 @@ pub struct Invocation {
 #[derive(Debug, PartialEq)]
 pub enum Parsed {
     Run(Invocation),
+    /// No subcommand (only -p PROJECT, if anything): `up --lead` from a
+    /// plain terminal, see bare().
+    Bare(Option<OsString>),
     /// -h before any subcommand: the top-level help, exit 0.
     Help,
     /// A usage error: (usage line, message), exit 2.
@@ -88,7 +97,8 @@ fn invalid_choice(word: &OsStr) -> Parsed {
 }
 
 /// Reads -p/--project (also -pVALUE, -p=VALUE and --project=VALUE), -h/--help
-/// and the subcommand, as the top-level parser does.
+/// and the subcommand, as the top-level parser does. With no subcommand it
+/// is Bare.
 pub fn parse(args: &[OsString]) -> Parsed {
     let mut project = None;
     let mut i = 0;
@@ -140,8 +150,30 @@ pub fn parse(args: &[OsString]) -> Parsed {
             return invalid_choice(&args[i]);
         }
     }
-    // No subcommand: argparse prints the whole help and exits 2.
-    Parsed::Usage(TOP_USAGE.to_string(), String::new())
+    Parsed::Bare(project)
+}
+
+/// Why `rex-crew` alone, from a terminal that isn't a user's own, doesn't run
+/// `up --lead`.
+pub const BARE_REFUSED: &str = "rex-crew: with no COMMAND, rex-crew runs `up --lead` only from a \
+     plain terminal, and this isn't one (no terminal, or a pane rex-crew started); give a COMMAND";
+
+/// `rex-crew` alone (or with -p PROJECT) is `up --lead`, the one command a
+/// user types to lead a crew from this pane (the user's decision,
+/// 2026-12-16). Only from a plain terminal: stdin and stdout a terminal, and
+/// not a pane rex-crew started (REX_CREW_NAME). An agent's tool shell has no
+/// terminal, and an agent that types `rex-crew` to see the commands must not
+/// start a second copy of the leader inside it: it gets the help, as it
+/// did before, and None.
+pub fn bare(project: Option<OsString>, plain_terminal: bool) -> Option<Invocation> {
+    if !plain_terminal {
+        return None;
+    }
+    Some(Invocation {
+        project,
+        command: "up".to_string(),
+        rest: vec![OsString::from("--lead")],
+    })
 }
 
 fn ignored_help(explicit: &[u8]) -> String {
@@ -223,16 +255,9 @@ pub fn help_flag(rest: &[OsString]) -> Option<Result<(), String>> {
 /// line names the parser: "rex-crew", or "rex-crew COMMAND" for a
 /// subcommand's own usage line.
 pub fn usage_exit(usage: &str, message: &str) -> ! {
-    if message.is_empty() {
-        out::print(&format!(
-            "{}\n\nRun an agent crew (leader + crew panes) in one Rex tab per project.\n",
-            usage
-        ));
-    } else {
-        let prog = usage.strip_prefix("usage: ").unwrap_or(usage);
-        let prog = prog.split(" [").next().unwrap_or(prog);
-        out::eprint(&format!("{}\n{}: error: {}\n", usage, prog, message));
-    }
+    let prog = usage.strip_prefix("usage: ").unwrap_or(usage);
+    let prog = prog.split(" [").next().unwrap_or(prog);
+    out::eprint(&format!("{}\n{}: error: {}\n", usage, prog, message));
     out::exit(2)
 }
 
@@ -308,8 +333,31 @@ mod tests {
             Parsed::Usage(..)
         ));
         assert!(matches!(parse(&argv("-- version")), Parsed::Usage(_, m) if m.contains("'--'")));
-        assert!(matches!(parse(&argv("")), Parsed::Usage(_, m) if m.is_empty()));
         assert_eq!(parse(&argv("-h")), Parsed::Help);
+    }
+
+    #[test]
+    fn no_command_is_up_lead() {
+        let demo = || Some(OsString::from("demo"));
+        assert_eq!(parse(&argv("")), Parsed::Bare(None));
+        assert_eq!(parse(&argv("-p demo")), Parsed::Bare(demo()));
+        assert_eq!(parse(&argv("--project=demo")), Parsed::Bare(demo()));
+        assert_eq!(parse(&argv("-pdemo")), Parsed::Bare(demo()));
+        // From a plain terminal it is up --lead; from any other, nothing.
+        assert_eq!(
+            bare(demo(), true),
+            Some(match run(Some("demo"), "up", "--lead") {
+                Parsed::Run(inv) => inv,
+                _ => unreachable!(),
+            })
+        );
+        assert_eq!(bare(demo(), false), None);
+        // Help and errors stay what they were.
+        assert_eq!(parse(&argv("--help")), Parsed::Help);
+        assert_eq!(parse(&argv("-p demo -h")), Parsed::Help);
+        assert!(matches!(parse(&argv("-p")), Parsed::Usage(..)));
+        assert!(matches!(parse(&argv("-x")), Parsed::Usage(..)));
+        assert!(matches!(parse(&argv("help")), Parsed::Usage(_, m) if m.contains("'help'")));
     }
 
     #[test]

@@ -102,13 +102,14 @@ class HelpWidthTest(CliCase):
                 self.assertEqual((code, out), (2, ""))
                 self.assertLessEqual(max(len(line) for line in err.splitlines()[:-1]), 80)
 
-    def test_no_command(self):
-        # The whole help, on stdout, and exit 2.
-        seen = self.texts(cwd=self.init_crew())
+    def test_the_top_help(self):
+        # The same at every width. (No command at all is `up --lead`:
+        # test_up.BareTest.)
+        seen = self.texts("-h", cwd=self.init_crew())
         self.assertEqual(len(seen), 1, sorted(seen.values(), key=str))
         (code, out, err), = seen
-        self.assertEqual((code, err), (2, ""))
-        self.assertEqual(out, self.ok("-h").out)
+        self.assertEqual((code, err), (0, ""))
+        self.assertLessEqual(max(len(line) for line in out.splitlines()), 80)
 
     def test_a_long_usage_is_wrapped_for_80_columns(self):
         r = self.run_cli("statusline", "--base", "off", env={"COLUMNS": "200"})

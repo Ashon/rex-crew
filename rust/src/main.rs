@@ -54,6 +54,7 @@ mod unicode_tables;
 
 use std::env;
 use std::ffi::OsString;
+use std::io::{self, IsTerminal};
 
 use cli::Parsed;
 
@@ -78,11 +79,23 @@ fn main() {
     }
     let inv = match cli::parse(&args) {
         Parsed::Run(inv) => inv,
+        Parsed::Bare(project) => {
+            let plain_terminal = io::stdin().is_terminal()
+                && io::stdout().is_terminal()
+                && env::var_os("REX_CREW_NAME").is_none();
+            match cli::bare(project, plain_terminal) {
+                Some(inv) => inv,
+                None => {
+                    // What it answered before it ran `up --lead`: the help,
+                    // exit 2; and why.
+                    out::print(&format!("{}\n\n{}\n", cli::TOP_USAGE, cli::TOP_HELP));
+                    out::eprint(&format!("{}\n", cli::BARE_REFUSED));
+                    out::exit(2);
+                }
+            }
+        }
         Parsed::Help => {
-            out::print(&format!(
-                "{}\n\nRun an agent crew (leader + crew panes) in one Rex tab per project.\n",
-                cli::TOP_USAGE
-            ));
+            out::print(&format!("{}\n\n{}\n", cli::TOP_USAGE, cli::TOP_HELP));
             return;
         }
         Parsed::Usage(usage, message) => cli::usage_exit(&usage, &message),

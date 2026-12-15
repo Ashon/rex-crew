@@ -408,6 +408,9 @@ pub struct Refused(pub String);
 /// Options of ensure_up() beyond the project.
 pub struct UpAsk<'a> {
     pub adopt_block: Option<&'a str>,
+    /// The command that leads from here anyway, named when another tab
+    /// leads (`up` and `rex-crew` alone differ: `up --lead --force`).
+    pub force_command: &'a str,
     pub session_hint: Option<&'a str>,
     pub fresh: bool,
     pub focus_new: bool,
@@ -445,10 +448,11 @@ pub fn ensure_up(
                 let name = &project.name;
                 return Ok(Err(Refused(format!(
                     "project {} already has a leader pane in another tab ({}); run \
-                     `rex-crew open {}` to go there, or pass --force to lead from here",
+                     `rex-crew open {}` to go there, or `{}` to lead from here",
                     str_repr(name),
                     py_str(Some(&placed.window_id)),
-                    name
+                    name,
+                    ask.force_command
                 ))));
             }
         }

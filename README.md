@@ -277,8 +277,15 @@ cd ~/src/myapp
 rex-crew init --leader claude      # a home crew; --in-repo puts it in .rex-crew/
 rex-crew add dev      --agent claude --effort high --role "Implements features and fixes, with their tests"
 rex-crew add reviewer --agent codex  --effort high --role "Reviews each change cold and runs the tests"
-rex-crew up --lead      # from a plain shell: open the crew, then start the leader here
+rex-crew                # from a plain shell: open the crew, then start the leader here
 ```
+
+`rex-crew` alone is `rex-crew up --lead` (`rex-crew -p PROJECT` for a crew
+of another directory); `rex-crew -h` is the help. Outside Rex it says to use
+`rex-crew open`, and in a directory with no crew, how to set one up. It does
+that only from a plain terminal: from an agent's shell (no terminal) or a pane
+rex-crew started, it prints the help instead, so an agent can't start a second
+leader by typing it.
 
 Start small, as above. On coding work extra agents mostly add coordination
 and tokens, not accuracy; add a member for work that runs in parallel in its
@@ -286,8 +293,8 @@ own area, and expect `add` to say so past three agent members (the leader
 and plain shells don't count). The evidence is in
 [docs/research/multi-agent-crews.md](docs/research/multi-agent-crews.md).
 
-From an agent already running in the pane, `rex-crew up` without `--lead`
-makes that agent the leader.
+From an agent already running in the pane, `rex-crew up` (not `rex-crew`
+alone) makes that agent the leader.
 
 Each member starts with a prompt to run `rex-crew brief NAME`, which tells it
 its role, the other members, and how to report back.
@@ -455,6 +462,7 @@ The commands:
 
 | Command | Does |
 | --- | --- |
+| `rex-crew` | From a plain shell in Rex: opens the crew beside it and starts the leader agent there (`up --lead`) |
 | `rex-crew status` | Each member's pane, agent state (`idle`, `working`, `blocked`, `stopped`…), effort and model |
 | `rex-crew send NAME "task"` | Types a message into a member's prompt. `a,b` or `all` for several |
 | `rex-crew report "summary"` | A crew member reporting to the leader (into its mailbox) |

@@ -42,6 +42,7 @@ import atexit
 import hashlib
 import json
 import os
+import pty
 import shlex
 import shutil
 import subprocess
@@ -456,12 +457,18 @@ class CliCase(unittest.TestCase):
             return [self.interpreter or sys.executable, "-X", "utf8", self.build()] + list(args)
         return [self.build()] + list(args)
 
-    def run_cli(self, *args, stdin="", cwd=None, env=None, timeout=60):
+    def run_cli(self, *args, stdin="", cwd=None, env=None, timeout=60, tty=False):
         if self._fake is not None:
             self._fake.save()
         full_env = dict(self.env)
         full_env.update(env or {})
         full_env = {k: v for k, v in full_env.items() if v is not None}
+        if tty:
+            try:
+                return self._run_on_a_tty(args, cwd, full_env, timeout)
+            finally:
+                if self._fake is not None:
+                    self._fake.load()
         raw = isinstance(stdin, bytes)  # bytes in: what isn't UTF-8 goes as it is
         try:
             p = subprocess.run(self.argv(args), input=stdin, capture_output=True, text=not raw,
@@ -472,6 +479,37 @@ class CliCase(unittest.TestCase):
         if raw:
             return Result(list(args), p.returncode, p.stdout.decode(), p.stderr.decode())
         return Result(list(args), p.returncode, p.stdout, p.stderr)
+
+    def _run_on_a_tty(self, args, cwd, env, timeout):
+        """Run with stdin and stdout on a new pseudo-terminal (a user's shell,
+        not an agent's tool); stderr is still a pipe. The terminal's output
+        comes back with its \\r\\n made \\n."""
+        master, slave = pty.openpty()
+        try:
+            p = subprocess.Popen(self.argv(args), stdin=slave, stdout=slave,
+                                 stderr=subprocess.PIPE, cwd=cwd or self.work, env=env)
+        finally:
+            os.close(slave)
+        seen = b""
+        deadline = time.monotonic() + timeout
+        try:
+            while time.monotonic() < deadline:
+                try:
+                    chunk = os.read(master, 65536)
+                except OSError:  # EIO: every end of the terminal is closed
+                    break
+                if not chunk:
+                    break
+                seen += chunk
+            p.wait(max(deadline - time.monotonic(), 1))
+        finally:
+            os.close(master)
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+        err = p.stderr.read().decode()
+        p.stderr.close()
+        return Result(list(args), p.returncode, seen.decode().replace("\r\n", "\n"), err)
 
     def start_cli(self, *args, cwd=None, env=None):
         """Run the build in the background (a relay, say); it is stopped when

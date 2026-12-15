@@ -189,7 +189,8 @@ class LeadFromHereTest(UpCase):
         window = self.fake_rex().blocks[self.here]["window_id"]
         self.assertEqual((r.out, r.err), (
             "", "rex-crew: project 'demo' already has a leader pane in another tab (%s); run "
-                "`rex-crew open demo` to go there, or pass --force to lead from here\n" % window))
+                "`rex-crew open demo` to go there, or `rex-crew -p demo up --force` to lead from "
+                "here\n" % window))
         self.assertEqual([c for c in self.rex_calls()[calls:] if "close" in c["argv"]
                           or "session.new_split" in c["argv"]], [])
         self.assertEqual(self.slot("leader")["block_id"], self.here)
@@ -230,7 +231,7 @@ class LeadFromHereTest(UpCase):
         self.run_up()
         r = self.run_up(block=self.slot("dev")["block_id"], code=1)
         self.assertEqual((r.out, r.err), ("", "rex-crew: this pane is crew member 'dev' of "
-                                              "'demo'; run `up` from the leader pane\n"))
+                                              "'demo'; run it from the leader pane\n"))
 
     def test_labels_and_the_tab_name_put_back(self):
         self.run_up()
@@ -391,6 +392,107 @@ class LeadTest(UpCase):
         self.edit_crew("demo", lambda c: c.update(leader={"agent": "shell"}))
         r = self.run_up("--lead")
         self.assertEqual(r.lines()[1:], ["  added panes: dev, rev"])
+
+
+class BareTest(UpCase):
+    """`rex-crew` alone (or with -p PROJECT) is `rex-crew up --lead` (the
+    user's decision, 2026-12-16), from a plain terminal only: an agent's tool
+    shell (no terminal) or a pane rex-crew started gets the help, as before,
+    so an agent that types `rex-crew` can't start a second leader. -h is
+    still the help."""
+
+    HELP = ("usage: rex-crew [-h] [-p PROJECT] COMMAND ...\n\n"
+            "Run an agent crew (leader + crew panes) in one Rex tab per project.\n\n"
+            "With no COMMAND, rex-crew runs `up --lead`: from a plain terminal in Rex, it\n"
+            "opens the crew's panes beside it and starts the leader agent there.\n")
+
+    def run_bare(self, *args, block=None, code=0, cwd=None, env=None):
+        """From a terminal, as a user types it."""
+        full = {"REX_BLOCK": block or self.here}
+        full.update(env or {})
+        r = self.run_cli(*args, cwd=cwd or self.root, env=full, tty=True)
+        self.assertEqual(r.code, code, r)
+        return r
+
+    def test_it_is_up_lead(self):
+        self.fake_command("claude", {"argv": [], "out": "the leader runs\n", "code": 3})
+        r = self.run_bare(code=3)
+        self.assertEqual(r.lines()[:2], ["project demo: tab %s"
+                                         % self.fake_rex().blocks[self.here]["window_id"],
+                                         "  added panes: dev, rev"])
+        self.assertEqual(r.lines()[-1], "the leader runs")
+        argv = self.calls("claude")[-1]["argv"]
+        self.assertEqual(argv[:4], ["--permission-mode", "auto", "-n", "demo/leader"])
+        self.assertIn("launched", self.slot("leader"))
+
+    def test_with_a_project(self):
+        self.edit_crew("demo", lambda c: c.update(leader={"agent": "shell"}))
+        for args in (["-p", "demo"], ["--project=demo"], ["-pdemo"]):
+            with self.subTest(args=args):
+                r = self.run_bare(*args, cwd=self.work)
+                self.assertEqual(r.lines()[0], "project demo: tab %s"
+                                 % self.fake_rex().blocks[self.here]["window_id"])
+                self.assertEqual(self.slot("leader")["block_id"], self.here)
+
+    def test_not_from_an_agent_or_a_crew_pane(self):
+        # An agent's tool shell: no terminal (stdin, stdout or both are
+        # pipes); or a pane rex-crew started (REX_CREW_NAME), even on a
+        # terminal. The help on stdout, why on stderr, exit 2, and nothing
+        # started.
+        self.fake_command("claude", {"argv": [], "out": "the leader runs\n"})
+        calls = len(self.rex_calls())
+        refused = ("rex-crew: with no COMMAND, rex-crew runs `up --lead` only from a plain "
+                   "terminal, and this isn't one (no terminal, or a pane rex-crew started); "
+                   "give a COMMAND\n")
+        for how, run in (
+                ("pipes", lambda: self.fails(cwd=self.root, env={"REX_BLOCK": self.here},
+                                             code=2)),
+                ("pipes, -p", lambda: self.fails("-p", "demo", env={"REX_BLOCK": self.here},
+                                                 code=2)),
+                ("a leader pane", lambda: self.run_bare(env={"REX_CREW_NAME": "leader"},
+                                                        code=2)),
+                ("a member's pane", lambda: self.run_bare(env={"REX_CREW_NAME": "dev"},
+                                                          code=2))):
+            with self.subTest(how):
+                r = run()
+                self.assertEqual((r.out, r.err), (self.HELP, refused))
+        self.assertEqual(self.rex_calls()[calls:], [])
+        self.assertEqual(self.calls("claude"), [])
+
+    def test_another_tab_leads(self):
+        self.edit_crew("demo", lambda c: c.update(leader={"agent": "shell"}))
+        self.run_bare()
+        window = self.fake_rex().blocks[self.here]["window_id"]
+        r = self.run_bare(block=self.other_tab(), code=2)
+        self.assertEqual((r.out, r.err), (
+            "", "rex-crew: project 'demo' already has a leader pane in another tab (%s); run "
+                "`rex-crew open demo` to go there, or `rex-crew -p demo up --lead --force` to "
+                "lead from here\n" % window))
+
+    def test_outside_rex_and_without_a_crew(self):
+        r = self.run_cli(cwd=self.root, tty=True)
+        self.assertEqual((r.code, r.out, r.err), (1, "", "rex-crew: `rex-crew up` (and `rex-crew` "
+                                                  "alone) must run inside a Rex pane (REX_BLOCK "
+                                                  "is not set); use `rex-crew open` from "
+                                                  "elsewhere\n"))
+        r = self.run_bare(cwd=self.work, code=1)
+        self.assertEqual((r.out, r.err), ("", "rex-crew: no rex-crew project here: run "
+                                          "`rex-crew init` in the directory the crew works in, "
+                                          "or pass --project NAME\n"))
+
+    def test_help_and_errors_stay(self):
+        calls = len(self.rex_calls())
+        for args in (["-h"], ["--help"], ["-p", "demo", "-h"]):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_bare(*args).out, self.HELP)
+        for args, error in ((["help"], "argument COMMAND: invalid choice: 'help'"),
+                            (["nope"], "argument COMMAND: invalid choice: 'nope'"),
+                            (["-x"], "unrecognized arguments: -x"),
+                            (["-p"], "argument -p/--project: expected one argument")):
+            with self.subTest(args=args):
+                r = self.run_bare(*args, code=2)
+                self.assertIn(error, usage_error_key(r.err)["error"])
+        self.assertEqual(self.rex_calls()[calls:], [])  # none of them started anything
 
 
 class ArgumentsTest(UpCase):
