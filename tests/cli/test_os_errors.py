@@ -114,21 +114,16 @@ class StillTracebacksTest(CliCase):
         self.assertNotEqual(p.returncode, 0)
         self.assertNotIn("rex-crew: ", err)
 
-    def test_the_relay_keeps_its_traceback(self):
-        # It runs in the background: its log is where the traceback is read.
+    def test_the_relay_says_it_in_one_line(self):
+        # The one line any command gives (the Python relay's was a traceback).
         root = self.init_crew()
         projects = os.path.join(self.state_home, "projects")
         os.makedirs(projects, exist_ok=True)
         os.chmod(projects, 0o555)
         self.addCleanup(os.chmod, projects, 0o755)
         r = self.fails("-p", "demo", "relay", "--once", cwd=root)
-        if self.runs_natively("relay"):
-            # Native has no traceback: the one line any command gives.
-            self.assertEqual(r.err, "rex-crew: %s: Permission denied\n"
-                             % os.path.join(projects, "demo.relay.lock"))
-            return
-        self.assertIn("Traceback", r.err)
-        self.assertIn("PermissionError", r.err)
+        self.assertEqual(r.err, "rex-crew: %s: Permission denied\n"
+                         % os.path.join(projects, "demo.relay.lock"))
 
 
 

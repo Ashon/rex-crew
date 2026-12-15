@@ -1,0 +1,372 @@
+{
+ "about": "What the frozen Python (0.6.0's libexec/rex-crew.py, Python 3.9) answered to these command lines, for tests/cli/test_native.py: exit code, first line of output, and for a usage error its key (cli.harness.usage_error_key). Captured once, when the Python was removed; the native build must keep answering the same.",
+ "python": "3.9.6",
+ "cases": [
+  {
+   "group": "help_flags",
+   "args": [
+    "-hp",
+    "version"
+   ],
+   "code": 0,
+   "first_line": "usage: rex-crew [-h] [-p PROJECT] COMMAND ...",
+   "usage_key": null
+  },
+  {
+   "group": "help_flags",
+   "args": [
+    "-hpx",
+    "version"
+   ],
+   "code": 0,
+   "first_line": "usage: rex-crew [-h] [-p PROJECT] COMMAND ...",
+   "usage_key": null
+  },
+  {
+   "group": "help_flags",
+   "args": [
+    "-hh",
+    "version"
+   ],
+   "code": 0,
+   "first_line": "usage: rex-crew [-h] [-p PROJECT] COMMAND ...",
+   "usage_key": null
+  },
+  {
+   "group": "help_flags",
+   "args": [
+    "-hpx"
+   ],
+   "code": 0,
+   "first_line": "usage: rex-crew [-h] [-p PROJECT] COMMAND ...",
+   "usage_key": null
+  },
+  {
+   "group": "help_flags",
+   "args": [
+    "-hp=x",
+    "version"
+   ],
+   "code": 0,
+   "first_line": "usage: rex-crew [-h] [-p PROJECT] COMMAND ...",
+   "usage_key": null
+  },
+  {
+   "group": "help_flags",
+   "args": [
+    "-hp"
+   ],
+   "code": 2,
+   "first_line": "",
+   "usage_key": {
+    "usage": "usage: rex-crew [-h] [-p PROJECT] COMMAND ...",
+    "error": "rex-crew: error: argument -p/--project: expected one argument"
+   }
+  },
+  {
+   "group": "help_flags",
+   "args": [
+    "-hp",
+    "-x"
+   ],
+   "code": 2,
+   "first_line": "",
+   "usage_key": {
+    "usage": "usage: rex-crew [-h] [-p PROJECT] COMMAND ...",
+    "error": "rex-crew: error: argument -p/--project: expected one argument"
+   }
+  },
+  {
+   "group": "help_flags",
+   "args": [
+    "-h=x"
+   ],
+   "code": 2,
+   "first_line": "",
+   "usage_key": {
+    "usage": "usage: rex-crew [-h] [-p PROJECT] COMMAND ...",
+    "error": "rex-crew: error: argument -h/--help: ignored explicit argument"
+   }
+  },
+  {
+   "group": "help_flags",
+   "args": [
+    "-h-p"
+   ],
+   "code": 2,
+   "first_line": "",
+   "usage_key": {
+    "usage": "usage: rex-crew [-h] [-p PROJECT] COMMAND ...",
+    "error": "rex-crew: error: argument -h/--help: ignored explicit argument"
+   }
+  },
+  {
+   "group": "help_flags",
+   "args": [
+    "--help=x"
+   ],
+   "code": 2,
+   "first_line": "",
+   "usage_key": {
+    "usage": "usage: rex-crew [-h] [-p PROJECT] COMMAND ...",
+    "error": "rex-crew: error: argument -h/--help: ignored explicit argument"
+   }
+  },
+  {
+   "group": "help_flags",
+   "args": [
+    "--help="
+   ],
+   "code": 2,
+   "first_line": "",
+   "usage_key": {
+    "usage": "usage: rex-crew [-h] [-p PROJECT] COMMAND ...",
+    "error": "rex-crew: error: argument -h/--help: ignored explicit argument"
+   }
+  },
+  {
+   "group": "help_flags",
+   "args": [
+    "-p",
+    "x",
+    "--help=1"
+   ],
+   "code": 2,
+   "first_line": "",
+   "usage_key": {
+    "usage": "usage: rex-crew [-h] [-p PROJECT] COMMAND ...",
+    "error": "rex-crew: error: argument -h/--help: ignored explicit argument"
+   }
+  },
+  {
+   "group": "help_flags",
+   "args": [
+    "-p",
+    "x",
+    "-h"
+   ],
+   "code": 0,
+   "first_line": "usage: rex-crew [-h] [-p PROJECT] COMMAND ...",
+   "usage_key": null
+  },
+  {
+   "group": "help_flags",
+   "args": [
+    "version",
+    "-h=x"
+   ],
+   "code": 2,
+   "first_line": "",
+   "usage_key": {
+    "usage": "usage: rex-crew version [-h]",
+    "error": "rex-crew version: error: argument -h/--help: ignored explicit argument"
+   }
+  },
+  {
+   "group": "help_flags",
+   "args": [
+    "version",
+    "--help=1"
+   ],
+   "code": 2,
+   "first_line": "",
+   "usage_key": {
+    "usage": "usage: rex-crew version [-h]",
+    "error": "rex-crew version: error: argument -h/--help: ignored explicit argument"
+   }
+  },
+  {
+   "group": "help_flags",
+   "args": [
+    "version",
+    "-h",
+    "-hz"
+   ],
+   "code": 0,
+   "first_line": "usage: rex-crew version [-h]",
+   "usage_key": null
+  },
+  {
+   "group": "help_flags",
+   "args": [
+    "version",
+    "-hh"
+   ],
+   "code": 0,
+   "first_line": "usage: rex-crew version [-h]",
+   "usage_key": null
+  },
+  {
+   "group": "help_flags",
+   "args": [
+    "version",
+    "extra",
+    "-h"
+   ],
+   "code": 0,
+   "first_line": "usage: rex-crew version [-h]",
+   "usage_key": null
+  },
+  {
+   "group": "help_flags",
+   "args": [
+    "version",
+    "--",
+    "-h"
+   ],
+   "code": 2,
+   "first_line": "",
+   "usage_key": {
+    "usage": "usage: rex-crew [-h] [-p PROJECT] COMMAND ...",
+    "error": "rex-crew: error: unrecognized arguments: -- -h"
+   }
+  },
+  {
+   "group": "help_flags",
+   "args": [
+    "-hz",
+    "version"
+   ],
+   "code": 2,
+   "first_line": "",
+   "usage_key": {
+    "usage": "usage: rex-crew [-h] [-p PROJECT] COMMAND ...",
+    "error": "rex-crew: error: argument -h/--help: ignored explicit argument"
+   }
+  },
+  {
+   "group": "help_flags",
+   "args": [
+    "-hzp",
+    "version"
+   ],
+   "code": 2,
+   "first_line": "",
+   "usage_key": {
+    "usage": "usage: rex-crew [-h] [-p PROJECT] COMMAND ...",
+    "error": "rex-crew: error: argument -h/--help: ignored explicit argument"
+   }
+  },
+  {
+   "group": "help_flags",
+   "args": [
+    "version",
+    "-hz"
+   ],
+   "code": 2,
+   "first_line": "",
+   "usage_key": {
+    "usage": "usage: rex-crew version [-h]",
+    "error": "rex-crew version: error: argument -h/--help: ignored explicit argument"
+   }
+  },
+  {
+   "group": "help_flags",
+   "args": [
+    "version",
+    "extra",
+    "-hz"
+   ],
+   "code": 2,
+   "first_line": "",
+   "usage_key": {
+    "usage": "usage: rex-crew version [-h]",
+    "error": "rex-crew version: error: argument -h/--help: ignored explicit argument"
+   }
+  },
+  {
+   "group": "help_flags",
+   "args": [
+    "version",
+    "-hz",
+    "-h"
+   ],
+   "code": 2,
+   "first_line": "",
+   "usage_key": {
+    "usage": "usage: rex-crew version [-h]",
+    "error": "rex-crew version: error: argument -h/--help: ignored explicit argument"
+   }
+  },
+  {
+   "group": "bytes",
+   "args_hex": [
+    "76657273696f6e",
+    "ff"
+   ],
+   "code": 2,
+   "first_line": "",
+   "usage_key": {
+    "usage": "usage: rex-crew [-h] [-p PROJECT] COMMAND ...",
+    "error": "rex-crew: error: unrecognized arguments: \\udcff"
+   }
+  },
+  {
+   "group": "bytes",
+   "args_hex": [
+    "6eff7065"
+   ],
+   "code": 2,
+   "first_line": "",
+   "usage_key": {
+    "usage": "usage: rex-crew [-h] [-p PROJECT] COMMAND ...",
+    "error": "rex-crew: error: argument COMMAND: invalid choice: 'n\\udcffpe'"
+   }
+  },
+  {
+   "group": "usage",
+   "args": [
+    "nope"
+   ],
+   "code": 2,
+   "first_line": "",
+   "usage_key": {
+    "usage": "usage: rex-crew [-h] [-p PROJECT] COMMAND ...",
+    "error": "rex-crew: error: argument COMMAND: invalid choice: 'nope'"
+   },
+   "choices": [
+    "init",
+    "add",
+    "set",
+    "recrew",
+    "move",
+    "remove",
+    "up",
+    "open",
+    "status",
+    "send",
+    "report",
+    "peek",
+    "restart",
+    "down",
+    "close",
+    "brief",
+    "whoami",
+    "overview",
+    "projects",
+    "update",
+    "cycle",
+    "mail",
+    "log",
+    "config",
+    "install-rex",
+    "relay",
+    "statusline",
+    "version"
+   ]
+  },
+  {
+   "group": "usage",
+   "args": [
+    "version",
+    "extra"
+   ],
+   "code": 2,
+   "first_line": "",
+   "usage_key": {
+    "usage": "usage: rex-crew [-h] [-p PROJECT] COMMAND ...",
+    "error": "rex-crew: error: unrecognized arguments: extra"
+   }
+  }
+ ]
+}

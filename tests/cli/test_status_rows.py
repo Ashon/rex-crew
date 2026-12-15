@@ -8,7 +8,7 @@ import json
 import os
 import unittest
 
-from cli.harness import python_differs, usage_error_key
+from cli.harness import usage_error_key
 from cli.test_send import SendCase
 
 VT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -143,7 +143,6 @@ class SessionsTest(RowsCase):
         os.utime(old, (1767322981, 1767322981))     # 03:03:01Z
         self.assertEqual(self.rows()["rev"]["session"], "A")
 
-    @python_differs("status-codex-equal-timestamps")
     def test_equal_timestamps_go_by_the_path(self):
         self.set_slot("rev", started_at=SINCE)
         for name in ("m", "b", "x"):
@@ -157,7 +156,6 @@ class SessionsTest(RowsCase):
         data = self.ok("-p", "demo", "status", "--json", env={"TZ": "Pacific/Honolulu"}).json()
         self.assertEqual(data["members"][2]["session"], "LOCAL")
 
-    @python_differs("status-codex-home-brackets")
     def test_a_home_with_brackets_in_its_name(self):
         self.set_slot("rev", started_at=SINCE)
         home = self.path("co[d]ex*")
@@ -222,7 +220,6 @@ class LaunchRecordsTest(RowsCase):
         self.assertEqual(list(self.slot("dev")["launched"]), ["effort", "pid", "model"])
         self.assertNotIn(str(dev), [c["argv"][-1] for c in self.ps_calls()])
 
-    @python_differs("status-ps-not-utf8")
     def test_a_command_line_that_isnt_utf8(self):
         # A process is started with any bytes, and ps prints them: each run
         # that isn't UTF-8 reads as U+FFFD, as in rex's own output. (It was
@@ -487,7 +484,6 @@ class NotAsRexCrewWritesThemTest(RowsCase):
     """State, log and Codex files changed by hand, and presets of another
     shape: each was a traceback."""
 
-    @python_differs("status-recrew-pending-shape")
     def test_a_re_crew_wait_that_isnt_a_record(self):
         base = self.state("demo")
         for odd in (5, "x", True, ["dev"]):
@@ -512,7 +508,6 @@ class NotAsRexCrewWritesThemTest(RowsCase):
         self.assertEqual(self.state("demo")["recrew_pending"],
                          {"rev": {"action": "close"}, "qa": {}, "oc": {"action": 5}})
 
-    @python_differs("status-session-not-text")
     def test_sessions_that_arent_text(self):
         self.set_slot("leader", session={"a": 1})
         self.set_slot("dev", session=["a"])
@@ -523,7 +518,6 @@ class NotAsRexCrewWritesThemTest(RowsCase):
         self.assertEqual([rows[n]["session"] for n in ("leader", "dev", "rev", "qa")],
                          [{"a": 1}, ["a"], "A", 5])
 
-    @python_differs("status-started-at-not-text")
     def test_a_start_time_that_isnt_one(self):
         self.rollout("a", "A")
         for odd in (5, True, ["x"], {"a": 1}, "yesterday", "", None):
@@ -531,7 +525,6 @@ class NotAsRexCrewWritesThemTest(RowsCase):
                 self.set_slot("rev", started_at=odd)
                 self.assertIsNone(self.rows()["rev"]["session"])
 
-    @python_differs("status-pending-without-to")
     def test_a_pending_entry_for_nobody(self):
         path = os.path.join(self.state_home, "projects", "demo.log.jsonl")
         with open(path, "w") as f:
@@ -544,7 +537,6 @@ class NotAsRexCrewWritesThemTest(RowsCase):
         self.assertEqual([r["pending"] for r in rows.values()], [0, 1, 0, 0, 0, 0])
         self.assertEqual(len(self.log()), 4)
 
-    @python_differs("status-rollout-shape")
     def test_rollouts_of_another_shape(self):
         self.set_slot("rev", started_at=SINCE)
         good = {"id": "A", "cwd": self.root, "timestamp": "2026-01-02T03:03:10Z"}
@@ -584,7 +576,6 @@ class NotAsRexCrewWritesThemTest(RowsCase):
         self.rollout("b", None, raw=meta(id="ODD", timestamp=["2020"]))
         self.assertEqual(self.rows()["rev"]["session"], "ODD")
 
-    @python_differs("status-preset-flags-shape")
     def test_preset_flags_of_another_shape(self):
         rex = self.fake_rex()
         rex.ps[str(rex.pid(self.b["dev"]))] = "claude --effort high --model=opus e x"
@@ -604,7 +595,6 @@ class NotAsRexCrewWritesThemTest(RowsCase):
 
 class LeaderFolderTest(RowsCase):
 
-    @python_differs("status-leader-cwd-not-text")
     def test_a_leader_cwd_that_isnt_text(self):
         # Nothing cleans the leader's "cwd" on reading; looking up the effort
         # Claude Code itself falls back to went through it (a traceback).

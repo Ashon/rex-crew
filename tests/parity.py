@@ -7,7 +7,8 @@ the virtual clock and the seeded ids. Before each command its side's build is
 copied to one path shared by both sides (STAGE: build/bin/rex-crew, with the
 build's ../rex and ../libexec/rex-crew-native copied along), so every path a
 build prints is the same bytes on both sides, also where output cuts it
-short; what remains of a side's own paths is written {bin}/{python}.
+short; what remains of a side's own paths is written {bin}/{python}, and
+its own release number ("rex-crew X", its stub's VERSION) "rex-crew {version}".
 Compared per run:
   - every command's exit code, stdout and stderr (a usage error, exit 2, by
     its usage lines and its first words only: argparse words the rest
@@ -17,26 +18,27 @@ Compared per run:
     data one);
   - the fake Rex's call log, and what would have been started in the
     background (argv cut after the build, as CliCase.detached() does).
-A step run with known=KEY (a key of tests/cli/known_differences.py: where
-the frozen Python differs from native on purpose) may differ, and so may
-everything after it in that scenario: later steps, the files, the Rex calls
-and the background starts (a Python traceback leaves other files). What came
-before it is compared as usual; the run prints "allowed from step N: KEY".
 Mixed runs alternate the builds command by command (A writes, B reads, and
 the reverse), and must match the A-only run. The contention check has N
 processes of each build file mail at once: the mailbox must hold every
 message, once, on whole lines, with gapless numbers. Then N of each build
 read it at once: every message is taken once, and the marks count them all.
 
-A side is a build, optionally run by a given Python or as the frozen Python:
-    BUILD                 run as a command (its shebang, or a native binary)
-    PYTHON:BUILD          run as `PYTHON BUILD`
-    IMPL=python:BUILD     run as a command with REX_CREW_IMPL=python: from phase 8
-                          on, the frozen Python in ../libexec/rex-crew.py
-Default: A is bin/rex-crew as the frozen Python, B is bin/rex-crew (native):
-where the native build stands against the Python it replaced.
+A side is a build: a stub (bin/rex-crew) with its package beside it
+(../libexec/rex-crew-native, ../rex), as a checkout or a Homebrew keg has it:
+    BUILD                 run as a command
+    PYTHON:BUILD          run as `PYTHON BUILD` (the stub's Python part, as an
+                          old init.lua or relay starts it)
+A release regression check: A is an older release, B this checkout. --a-ref
+REF builds A from a git ref: its tree, exported (git archive) to
+.e2e/parity-builds/COMMIT and built there with its own rust/install-native
+(cargo, once; later runs reuse it). Default: A is the newest v* tag before
+HEAD, B is bin/rex-crew. The Python the native build replaced was compared
+here until 0.6.x, and its answers live on in the goldens and fixtures.
 
     python3 tests/parity.py                       # every scenario, mixed runs, contention
+    python3 tests/parity.py --a-ref v0.6.0        # against a given release
+    python3 tests/parity.py --a /opt/homebrew/opt/rex-crew/bin/rex-crew
     python3 tests/parity.py -k mail --no-mixed    # scenarios whose name has "mail"
     python3 tests/parity.py --list
 
@@ -58,23 +60,60 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import guard  # noqa: E402,F401  (no build is started on the user's own home)
-from cli import harness, known_differences  # noqa: E402
+from cli import harness  # noqa: E402
 from cli.harness import CliCase  # noqa: E402
 from runlock import machine_lock  # noqa: E402
 
 FIXTURES = os.path.join(HERE, "fixtures")
 
-IMPL_PYTHON = "IMPL=python:"
-DEFAULT_A = IMPL_PYTHON + harness.DEFAULT_BIN
 DEFAULT_B = harness.DEFAULT_BIN
+BUILDS = os.path.join(harness.ROOT, ".e2e", "parity-builds")
+
+
+def repo_git(*args):
+    return subprocess.run(["git", "-C", harness.ROOT] + list(args), capture_output=True,
+                          text=True, check=True).stdout.strip()
+
+
+def last_release():
+    """The newest v* tag before HEAD (HEAD's own when it is one: then its parent's)."""
+    return repo_git("describe", "--tags", "--abbrev=0", "--match", "v*", "HEAD^")
+
+
+def build_ref(ref):
+    """bin/rex-crew of a build of git ref: its tree exported to
+    BUILDS/COMMIT and its native side built with its own rust/install-native
+    (none for a ref from before the port), kept for later runs."""
+    commit = repo_git("rev-parse", "--verify", ref + "^{commit}")
+    root = os.path.join(BUILDS, commit)
+    stub = os.path.join(root, "bin", "rex-crew")
+    if os.path.exists(os.path.join(root, ".built")):
+        return stub
+    print("parity: building %s (%s) in %s" % (ref, commit[:10], root), flush=True)
+    tmp = root + ".tmp"
+    shutil.rmtree(tmp, True)
+    os.makedirs(tmp)
+    archive = subprocess.Popen(["git", "-C", harness.ROOT, "archive", commit],
+                               stdout=subprocess.PIPE)
+    subprocess.run(["tar", "-x", "-C", tmp], stdin=archive.stdout, check=True)
+    archive.stdout.close()
+    if archive.wait() != 0:
+        raise SystemExit("parity: git archive %s failed" % ref)
+    if os.path.exists(os.path.join(tmp, "rust", "install-native")):
+        p = subprocess.run([os.path.join(tmp, "rust", "install-native")],
+                           capture_output=True, text=True)
+        if p.returncode != 0:
+            raise SystemExit("parity: building %s failed:\n%s" % (ref, p.stderr[-3000:]))
+        shutil.rmtree(os.path.join(tmp, "rust", "target"), True)  # the binary is in libexec/
+    open(os.path.join(tmp, ".built"), "w").close()
+    shutil.rmtree(root, True)
+    os.replace(tmp, root)
+    return stub
 
 
 class Side(object):
     def __init__(self, spec, name):
         self.name, self.spec = name, spec
-        self.impl_python = spec.startswith(IMPL_PYTHON)
-        if self.impl_python:
-            spec = spec[len(IMPL_PYTHON):]
         python, sep, build = spec.rpartition(":")
         if sep and python and os.path.basename(python).startswith("python"):
             self.python, self.build = python, os.path.abspath(build)
@@ -90,8 +129,7 @@ class Side(object):
 
     def place(self, path):
         """Copy this build to path, with what its package has beside it:
-        ../libexec/rex-crew-native, ../libexec/rex-crew.py (the frozen Python)
-        and the ../rex folder (package_root() finds rex_crew.lua and the
+        ../libexec/rex-crew-native and the ../rex folder (package_root() finds rex_crew.lua and the
         OpenCode plugin there). Each goes by rename, files keep their mode,
         and one this side lacks is removed."""
         here, there = os.path.dirname(self.build), os.path.dirname(path)
@@ -103,7 +141,7 @@ class Side(object):
             shutil.copytree(rex_src, rex_dst + ".tmp")
             os.replace(rex_dst + ".tmp", rex_dst)
         copies = [(self.build, path)]
-        for name in ("rex-crew-native", "rex-crew.py"):
+        for name in ("rex-crew-native", "rex-crew.py"):  # .py: 0.6.0's, beside its stub
             copies.append((os.path.join(here, os.pardir, "libexec", name),
                            os.path.join(there, os.pardir, "libexec", name)))
         for src, dst in copies:
@@ -117,9 +155,14 @@ class Side(object):
             os.replace(tmp, dst)
 
     def own_paths(self):
-        """Strings that name this side itself, to be written as {bin} and
-        {python} before comparing."""
+        """Strings that name this side itself, to be written as {bin},
+        {python} and {version} before comparing: its release's own number
+        ("rex-crew X", as `version` prints it) is no regression."""
         found = [(os.path.realpath(self.build), "{bin}"), (self.build, "{bin}")]
+        with open(self.build, "rb") as f:
+            version = re.search(rb'^VERSION = "([^"]+)"$', f.read(), re.M)
+        if version:
+            found.append(("rex-crew %s" % version.group(1).decode(), "rex-crew {version}"))
         pythons = {sys.executable, os.path.realpath(sys.executable),
                    os.path.join(harness.session_dir(), "bin", "python3")}
         if self.python:
@@ -165,21 +208,13 @@ class ParityCase(CliCase):
         self.current = build
         self.mode = "python" if side.python else "command"
         self.interpreter = side.python
-        if side.impl_python:
-            self.env["REX_CREW_IMPL"] = "python"
-        else:
-            self.env.pop("REX_CREW_IMPL", None)
 
-    def run_cli(self, *args, known=None, **kw):
-        """known: a key of cli/known_differences.py, for a step where the
-        Python differs from native on purpose (see the module's docstring)."""
-        if known is not None:
-            known_differences.entry(known)  # a key it doesn't have: a scenario error
+    def run_cli(self, *args, **kw):
         side = self.side()
         self.use(side)
         r = CliCase.run_cli(self, *args, **kw)
         self.steps.append({"side": side, "args": list(args), "code": r.code,
-                           "out": r.out, "err": r.err, "known": known})
+                           "out": r.out, "err": r.err})
         return r
 
     def build(self):
@@ -202,10 +237,8 @@ class ParityCase(CliCase):
                 if not line.strip():
                     continue
                 d = json.loads(line)
-                # Each side passes its own interpreter: compare only that it
-                # passes one that runs.
-                python = d.pop("python", None)
-                d["python"] = bool(python and os.access(python, os.X_OK))
+                # The Python a release before 0.6.x's N+1 passed on.
+                d.pop("python", None)
                 cut = [i for i, a in enumerate(d["argv"]) if os.path.realpath(a) in builds]
                 d["argv"] = d["argv"][cut[0] + 1:] if cut else ["<no build in argv>"] + d["argv"]
                 out.append(d)
@@ -373,24 +406,10 @@ def text_diff(a, b, label):
     return "".join(list(lines)[:40])
 
 
-def known_step(a, b):
-    """(index, key) of the first step either run marked known=KEY, or None."""
-    for i in range(max(len(a["steps"]), len(b["steps"]))):
-        for run in (a, b):
-            if i < len(run["steps"]) and run["steps"][i].get("known"):
-                return i, run["steps"][i]["known"]
-    return None
-
-
 def compare(a, b):
-    """What differs between two normalized runs, as readable lines. From a
-    step marked known=KEY on, nothing is compared (allowed_from() says so)."""
+    """What differs between two normalized runs, as readable lines."""
     out = []
-    cut = known_step(a, b)
-    if cut is not None:
-        a = dict(a, steps=a["steps"][:cut[0]])
-        b = dict(b, steps=b["steps"][:cut[0]])
-    elif a["error"] or b["error"]:
+    if a["error"] or b["error"]:
         if a["error"] != b["error"]:
             out.append("scenario error: A %r, B %r" % (a["error"], b["error"]))
     for i in range(max(len(a["steps"]), len(b["steps"]))):
@@ -407,8 +426,6 @@ def compare(a, b):
         for k in ("out", "err"):
             if sa[k] != sb[k]:
                 out.append("%s: std%s differs\n%s" % (what, k, text_diff(sa[k], sb[k], k)))
-    if cut is not None:
-        return out
     ta, tb = a["tree"], b["tree"]
     for name in sorted(set(ta) - set(tb)):
         out.append("file only after A: %s" % name)
@@ -858,15 +875,16 @@ def relay_over_the_outbox(t):
 
 @scenario
 def relay_over_outbox_files_of_another_shape(t):
-    """What the Python's relay dies on (it then delivers nothing more): a
-    scenario of its own, so relay_over_the_outbox's files stay compared."""
+    """Outbox files the Python's relay died on (it then delivered nothing
+    more): a scenario of its own, once to leave relay_over_the_outbox's
+    files compared."""
     root = t.init_crew("demo", ("dev:claude", "rev:codex"))
     t.crew_tab()
     os.makedirs(os.path.join(t.state_home, "projects"), exist_ok=True)
     box = os.path.join(root, ".rex-crew", "outbox")
     for n, body in enumerate(([1, 2], {"from": "dev", "to": "rev", "text": 5})):
         t.write_json(os.path.join(box, "%020d-z%d.json" % (n, n)), body)
-    t.run_cli("relay", "--once", cwd=root, known="relay-outbox-shape")
+    t.run_cli("relay", "--once", cwd=root)
     t.run_cli("log", "-n", "3", cwd=root)
 
 
@@ -899,8 +917,8 @@ def status_rows_and_what_it_learns(t):
     b = t.crew_tab()
     rex = t.fake_rex()
 
-    def status(known=None, **env):
-        t.run_cli("status", cwd=root, env=env, known=known)
+    def status(**env):
+        t.run_cli("status", cwd=root, env=env)
         t.run_cli("status", "--json", cwd=root, env=env)
 
     def slot(st, name):
@@ -1025,14 +1043,12 @@ def status_rows_and_what_it_learns(t):
         rex.blocks[b[name]]["window_id"] = other
     status()
 
-    # State changed by hand. From here on the native build decides: the
-    # Python gives a traceback over the first of these already, and the
-    # other keys of cli/known_differences.py that start with "status-"
-    # follow.
+    # State changed by hand (the Python gave a traceback over the first of
+    # these).
     for odd in (5, "x", ["dev"], {"dev": 5, "rev": {"action": "close"}, "qa": {},
                                   "oc": {"action": 5}, "sh": {"action": ["restart"]}}):
         t.edit_state("demo", lambda st: st.update(recrew_pending=odd))
-        status(known="status-recrew-pending-shape")
+        status()
     set_slot("dev", session=["a"], launched={"pid": "x", "effort": ["a", 1.0, True]})
     set_slot("qa", session=5, launched=[1], started_at=5)
     set_slot("rev", session=None, started_at=True, block_id=7)
@@ -1280,8 +1296,7 @@ def recrew_plans(t):
     t.run_cli("recrew", "--apply-pending", "--json", cwd=root)
     t.run_cli("status", cwd=root)
     t.run_cli("log", cwd=root)
-    # Last: a known difference, and parity checks nothing after one.
-    t.run_cli("recrew", "--plan", "-", "--dry-run", cwd=root, known="recrew-role-not-str",
+    t.run_cli("recrew", "--plan", "-", "--dry-run", cwd=root,
               stdin=json.dumps({"crew": [{"name": "dev", "role": 5}]}))
 
 
@@ -1990,9 +2005,11 @@ def senders(case, sides, n, root):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--a", default=os.environ.get("REX_CREW_PARITY_A", DEFAULT_A),
-                    help="side A: BUILD, PYTHON:BUILD or IMPL=python:BUILD (default: "
-                    "%(default)s)")
+    ap.add_argument("--a", default=os.environ.get("REX_CREW_PARITY_A"),
+                    help="side A: BUILD or PYTHON:BUILD (default: --a-ref's build)")
+    ap.add_argument("--a-ref", metavar="REF",
+                    help="side A: a build of this git ref (default: the newest v* tag "
+                    "before HEAD)")
     ap.add_argument("--b", default=os.environ.get("REX_CREW_PARITY_B", DEFAULT_B),
                     help="side B (default: %(default)s)")
     ap.add_argument("-k", action="append", default=[],
@@ -2005,6 +2022,8 @@ def main(argv=None):
     if args.list:
         print("\n".join(SCENARIO_NAMES))
         return 0
+    if args.a and args.a_ref:
+        ap.error("--a and --a-ref name the same side: give one")
     chosen = [f for f in SCENARIOS if not args.k or any(k in f.__name__ for k in args.k)]
     if not chosen:
         print("parity: no scenario matches %s" % " ".join(args.k), file=sys.stderr)
@@ -2015,8 +2034,12 @@ def main(argv=None):
 
 
 def run_parity(args, chosen):
-    folder = os.path.join(os.path.realpath(tempfile.mkdtemp(prefix="rex-crew-parity-")), "t")
+    if not args.a:
+        ref = args.a_ref or last_release()
+        args.a = build_ref(ref)
+        print("A is %s" % ref)
     a, b = Side(args.a, "A"), Side(args.b, "B")
+    folder = os.path.join(os.path.realpath(tempfile.mkdtemp(prefix="rex-crew-parity-")), "t")
     stage = os.path.join(os.path.dirname(folder), "build", "bin", "rex-crew")
     failed = 0
     print("A: %s\nB: %s" % (a.spec, b.spec))
@@ -2027,17 +2050,12 @@ def run_parity(args, chosen):
             if not args.no_mixed and getattr(fn, "mixed", True):
                 runs += [("A,B", (a, b)), ("B,A", (b, a))]
             problems = []
-            if ref["error"] and known_step(ref, ref) is None:
+            if ref["error"]:
                 problems.append("A: %s" % ref["error"])
             for label, sides in runs:
                 got = run(fn, sides, folder, stage)
                 problems += ["[%s] %s" % (label, p) for p in compare(ref, got)]
-            steps = len(ref["steps"])
-            cut = known_step(ref, ref)
-            if cut is not None:
-                steps = "%d steps; allowed from step %d: %s" % (steps, cut[0] + 1, cut[1])
-            else:
-                steps = "%d steps" % steps
+            steps = "%d steps" % len(ref["steps"])
             if problems:
                 failed += 1
                 print("DIFF %s (%s)" % (fn.__name__, steps))

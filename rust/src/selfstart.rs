@@ -1,18 +1,12 @@
 //! Starting rex-crew again (a relay, a background refresh): always through
-//! the stub, bin/rex-crew, which runs this build (or the frozen Python under
-//! REX_CREW_IMPL=python; rust/README.md rule 14, design 6.1). The Python's update_self(),
-//! brew_keg(), stable_script(), self_command(), self_env(), self_python()
-//! and outliving_env().
+//! the stub, bin/rex-crew, which runs this build (rust/README.md rule 14,
+//! design 6.1): update_self(), brew_keg(), stable_script(), self_command()
+//! and outliving_env(). It starts no Python.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::process::{Command, Stdio};
-use std::time::Duration;
 
-use crate::paths::{
-    dirname, is_dir, is_executable, is_file, join, join_all, realpath, var_set, which,
-};
-use crate::proc;
+use crate::paths::{dirname, is_dir, is_executable, is_file, join, join_all, realpath, var_set};
 
 /// Where Homebrew lives (the Python's BREW_PREFIXES).
 pub const BREW_PREFIXES: [&str; 3] = ["/opt/homebrew", "/usr/local", "/home/linuxbrew/.linuxbrew"];
@@ -114,94 +108,15 @@ pub fn cli_name() -> String {
     shlex_quote(&brew_bin(&me).unwrap_or(me))
 }
 
-/// macOS's /usr/bin/python3 runs the developer tools' Python: true when
-/// there is one. Without it, running /usr/bin/python3 opens an install
-/// dialog. The developer folder is found as `xcode-select -p` finds it
-/// ($DEVELOPER_DIR, the folder `xcode-select -s` chose, Xcode's, the
-/// Command Line Tools'), without starting it: the Python's usable_python()
-/// runs xcode-select, but only on its fallback path, which a status line
-/// never takes.
-fn developer_python() -> bool {
-    let chosen = var_set("DEVELOPER_DIR").or_else(|| {
-        std::fs::read_link("/var/db/xcode_select_link")
-            .ok()
-            .map(|p| p.to_string_lossy().into_owned())
-    });
-    let dir = chosen.or_else(|| {
-        [
-            "/Applications/Xcode.app/Contents/Developer",
-            "/Library/Developer/CommandLineTools",
-        ]
-        .into_iter()
-        .find(|d| is_dir(d))
-        .map(str::to_string)
-    });
-    dir.is_some_and(|d| is_file(&join_all(&[&d, "usr", "bin", "python3"])))
-}
-
-/// usable_python(path): it runs Python 3.8 or later. macOS's
-/// /usr/bin/python3 counts only with developer tools installed.
-fn usable_python(path: &str) -> bool {
-    if !std::path::Path::new(path).exists() {
-        return false;
-    }
-    if path == "/usr/bin/python3" && cfg!(target_os = "macos") && !developer_python() {
-        return false;
-    }
-    let mut cmd = Command::new(path);
-    cmd.args(["-c", "import sys; sys.exit(sys.version_info < (3, 8))"])
-        .stdin(Stdio::null());
-    matches!(proc::run(cmd, None, Duration::from_secs(10)), Ok(out) if out.code == Some(0))
-}
-
-/// The newest PREFIX/opt/python@3.X/bin/python3 (a keg-only Homebrew
-/// Python), if any.
-fn opt_python(prefix: &str) -> Option<String> {
-    let entries = std::fs::read_dir(join(prefix, "opt")).ok()?;
-    entries
-        .filter_map(|e| {
-            let name = e.ok()?.file_name().to_string_lossy().into_owned();
-            let minor: u32 = name.strip_prefix("python@3.")?.parse().ok()?;
-            let bin = join_all(&[prefix, "opt", &name, "bin", "python3"]);
-            is_file(&bin).then_some((minor, bin))
-        })
-        .max()
-        .map(|(_, bin)| bin)
-}
-
-/// self_python() for the native side, which has no interpreter of its own
-/// (design 6.1): the first usable one of Homebrew's bin/python3 or
-/// opt/python@3.X, /usr/bin/python3 (with developer tools) and python3 on
-/// PATH; "python3" (the stub's own default) when none is.
-pub fn self_python() -> String {
-    let mut candidates: Vec<String> = BREW_PREFIXES
-        .iter()
-        .map(|p| join_all(&[p, "bin", "python3"]))
-        .collect();
-    candidates.extend(BREW_PREFIXES.iter().filter_map(|p| opt_python(p)));
-    candidates.push("/usr/bin/python3".to_string());
-    candidates.extend(which("python3"));
-    let mut seen = Vec::new();
-    for c in candidates {
-        if !seen.contains(&c) {
-            if usable_python(&c) {
-                return c;
-            }
-            seen.push(c);
-        }
-    }
-    "python3".to_string()
-}
-
 /// self_command(args): the argv that starts rex-crew again: the stub run
-/// as a command, or `PYTHON -X utf8 STUB` when it isn't executable (UTF-8
-/// mode, as the stub runs the Python).
+/// as a command, or by /bin/sh when it isn't executable (its sh part runs
+/// the native build either way).
 pub fn self_command(args: &[&str]) -> Vec<String> {
     let script = stable_script();
     let mut argv = if is_executable(&script) {
         vec![script]
     } else {
-        vec![self_python(), "-X".to_string(), "utf8".to_string(), script]
+        vec!["/bin/sh".to_string(), script]
     };
     argv.extend(args.iter().map(|a| a.to_string()));
     argv
@@ -218,13 +133,6 @@ pub fn environ() -> BTreeMap<OsString, OsString> {
 pub fn outliving_env() -> BTreeMap<OsString, OsString> {
     let mut env = environ();
     env.remove(&OsString::from("REX_CREW_SERVER_INSTANCE"));
-    env
-}
-
-/// self_env(env): env with REX_CREW_PYTHON naming the interpreter the
-/// stub runs the Python with (never one inherited: it may be gone).
-pub fn self_env(mut env: BTreeMap<OsString, OsString>) -> BTreeMap<OsString, OsString> {
-    env.insert("REX_CREW_PYTHON".into(), self_python().into());
     env
 }
 

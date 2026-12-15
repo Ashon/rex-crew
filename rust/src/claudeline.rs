@@ -20,7 +20,7 @@ use crate::paths::{dirname, expanduser, join, join_all, realpath, relpath, state
 use crate::proc;
 use crate::project::Project;
 use crate::pyrepr::{squeeze, strip, truthy};
-use crate::selfstart::{outliving_env, self_command, self_env};
+use crate::selfstart::{outliving_env, self_command};
 use crate::timefmt::wall;
 
 /// A piece of a line and its ANSI color.
@@ -428,7 +428,7 @@ fn start_base_refresh(cache: &str, key: &str, command: &str, data: &str) -> Resu
         .write(true)
         .open("/dev/null")
         .map_err(fs_err("/dev/null"))?;
-    proc::detach(&argv, None, &self_env(outliving_env()), &devnull).map_err(fs_err(&argv[0]))?;
+    proc::detach(&argv, None, &outliving_env(), &devnull).map_err(fs_err(&argv[0]))?;
     Ok(())
 }
 

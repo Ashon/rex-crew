@@ -13,7 +13,6 @@ import subprocess
 import sys
 import zlib
 
-from cli.harness import python_differs
 from cli.test_relay_stop import HOLDER
 from cli.test_update import UpdatePluginCase
 
@@ -361,7 +360,6 @@ class UpdateGitTest(UpdateGitCase):
         self.assertEqual([ln.split(" ", 3)[-1] for ln in lines[1:]],
                          ["c%d" % n for n in range(11, 1, -1)])
 
-    @python_differs("update-git-not-utf8")
     def test_a_branch_name_that_isnt_utf8(self):
         # git keeps a branch name's bytes (a commit message it re-encodes).
         # macOS can't name a file so: the branch is only in packed-refs.

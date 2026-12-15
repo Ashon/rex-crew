@@ -8,9 +8,10 @@ every Python.
 
 Run it with Python 3.9 (the native side follows 3.9's reading); --other is a
 later Python. Cases both read alike go to "cases", the rest to "cases_3_9".
-A command's spec is read from bin/rex-crew's own parser: add its name to the
-list below, and its command lines. Add a made-up spec only for a shape no
-command has.
+A command's spec is the frozen Python's parser for it as argparse.json holds
+it (the Python, and with it build_parser(), went in 0.6.x): a command that
+takes new options needs its spec edited there by hand, to what its native
+Spec (rust/src/args.rs) says.
 
     /usr/bin/python3 tests/gen_argparse.py --fuzz OUT.json N SEED
     REX_CREW_ARGPARSE_FIXTURE=OUT.json cargo test args::tests::fixture
@@ -44,12 +45,9 @@ def spec(command, args, exclusive=None):
     SPECS[command] = s
     return s
 
-# bin/rex-crew's own parsers, read from build_parser(): tests/test_fixtures.py
-# checks that the fixture still equals them.
-for command in ("log", "whoami", "config", "brief", "peek", "mail", "projects", "init", "add",
-                "set", "move", "remove", "statusline", "overview", "down", "close", "send",
-                "report", "open", "cycle", "relay", "recrew"):
-    SPECS[command] = tf.argparse_spec_of(command)
+# The commands' parsers, as the fixture holds them (once read from the frozen
+# Python's build_parser()).
+SPECS.update((k, v) for k, v in tf.load("argparse")["specs"].items() if k != "many")
 # Made-up parsers, for the shapes those lack.
 spec("many", [{"pos": "first"}, {"pos": "rest", "nargs": "+"}, {"opt": ["--x"], "flag": True},
               {"opt": ["-1", "--one"], "flag": True}, {"opt": ["-v"], "flag": True},
@@ -241,7 +239,7 @@ ABOUT = (
     "intermixed parser, \"send\" and \"report\", is given): the native side "
     "follows 3.9 (rust/src/args.rs), so cargo test replays both lists, and the Python test "
     "checks cases_3_9 only on 3.9. Generated from real argparse. A spec named after a command "
-    "is that command's own parser, read from build_parser() (a test checks it still is); "
+    "is that command's own parser, as the frozen Python's build_parser() made it; "
     "\"many\" is made up, for the shapes those lack.")
 
 

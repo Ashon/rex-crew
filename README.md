@@ -791,10 +791,9 @@ there), and `effort_args`, `efforts`,
   read and the last notice in `projects/NAME.mail.json` and its lock in
   `projects/NAME.mail.lock`.
 - **The command.** `bin/rex-crew` is a short `sh` front that runs the native
-  build beside it, `libexec/rex-crew-native`, for every command. For this
-  release only, `REX_CREW_IMPL=python` runs the previous Python
-  implementation (`libexec/rex-crew.py`) instead; it needs `python3`.
-  Versions before 0.6.0 kept compiled Python code in
+  build beside it, `libexec/rex-crew-native`, for every command; nothing
+  runs in Python (0.6.0's `REX_CREW_IMPL=python` is gone, and setting it
+  changes nothing). Versions before 0.6.0 kept compiled Python code in
   `~/Library/Caches/rex-crew/code`; the command no longer uses that folder,
   so it can be removed.
 - **Delivery.** `send` pastes the message into the receiver's pane and presses

@@ -8,7 +8,6 @@ answers. The plugin record's own steps are in test_update.py."""
 import json
 import os
 
-from cli.harness import python_differs
 from cli.test_update import UpdatePluginCase
 
 NOT_THROUGH = "rex-crew: 1 of 1 update(s) didn't go through\n"
@@ -130,7 +129,6 @@ class UpdateHomebrewTest(UpdatePluginCase):
                 self.assertEqual(r.err, NOT_THROUGH)
                 self.assertNotIn(["upgrade", "rex-crew"], self.brew_calls())
 
-    @python_differs("update-brew-answer")
     def test_an_outdated_answer_of_another_shape(self):
         for formulae in ("rex-crew", {"name": "rex-crew"}, ["rex-crew"]):
             with self.subTest(formulae=formulae):
@@ -150,7 +148,6 @@ class UpdateHomebrewTest(UpdatePluginCase):
                                         "failed: %s\n" % why)
                 self.assertEqual(r.err, NOT_THROUGH)
 
-    @python_differs("update-brew-action-build")
     def test_an_action_leaves_the_build_to_a_terminal(self):
         # The formula compiles at install: past a Rex action's deadline, and
         # brew killed mid-build leaves no rex-crew on PATH.

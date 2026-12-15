@@ -114,12 +114,24 @@ pub fn find_codex_session(
     since: Option<&Value>,
     taken: &HashSet<String>,
 ) -> Option<String> {
+    find_codex_session_at(codex_sessions_dir, &mut wall, cwd, since, taken)
+}
+
+/// find_codex_session() with the sessions folder and the clock given (the
+/// fixture test's).
+fn find_codex_session_at(
+    sessions_dir: impl FnOnce() -> String,
+    clock: &mut dyn FnMut() -> f64,
+    cwd: &str,
+    since: Option<&Value>,
+    taken: &HashSet<String>,
+) -> Option<String> {
     let since = parse_iso(since?.as_str()?)? as f64;
-    let base = codex_sessions_dir();
+    let base = sessions_dir();
     // The clock is read twice, as the Python does (utc_now(), then wall()),
     // and before anything else can end the search: under the tests' clock
     // every read moves it on.
-    let (now_utc, now_local) = (wall(), wall());
+    let (now_utc, now_local) = (clock(), clock());
     let days: BTreeSet<String> = [utc_day(since), utc_day(now_utc), local_day(now_local)]
         .into_iter()
         .flatten()
@@ -286,6 +298,75 @@ mod tests {
             name
         );
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn find_codex_session_fixture() {
+        // Each case's rollout files under a folder of its own, {work},
+        // {other} and {link} (a link to {work}) beside them, and the clock
+        // at the fixture's "now".
+        let fx = fixture("find_codex_session");
+        let now = parse_iso(fx["now"].as_str().unwrap()).unwrap() as f64;
+        let cases = fx["cases"].as_array().unwrap();
+        assert!(cases.len() >= 7);
+        for (i, case) in cases.iter().enumerate() {
+            let base =
+                std::env::temp_dir().join(format!("rex-crew-codex-{}-{}", std::process::id(), i));
+            let base = base.to_string_lossy().to_string();
+            let _ = std::fs::remove_dir_all(&base);
+            let places: Vec<(&str, String)> = ["work", "other", "link"]
+                .iter()
+                .map(|p| (*p, format!("{}/{}", base, p)))
+                .collect();
+            std::fs::create_dir_all(&places[0].1).unwrap();
+            std::fs::create_dir_all(&places[1].1).unwrap();
+            std::os::unix::fs::symlink(&places[0].1, &places[2].1).unwrap();
+            let fill = |text: &str| {
+                places.iter().fold(text.to_string(), |t, (k, v)| {
+                    t.replace(&format!("{{{}}}", k), v)
+                })
+            };
+            let home = format!("{}/codex", base);
+            for f in case["files"].as_array().unwrap() {
+                let path = format!("{}/{}", home, f["path"].as_str().unwrap());
+                std::fs::create_dir_all(crate::paths::dirname(&path)).unwrap();
+                std::fs::write(&path, fill(f["text"].as_str().unwrap())).unwrap();
+                let at = f["mtime"]
+                    .as_str()
+                    .map_or(now, |t| parse_iso(t).unwrap() as f64);
+                let time = UNIX_EPOCH + std::time::Duration::from_secs_f64(at);
+                std::fs::File::options()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_times(
+                        std::fs::FileTimes::new()
+                            .set_accessed(time)
+                            .set_modified(time),
+                    )
+                    .unwrap();
+            }
+            let taken: HashSet<String> = case["taken"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t.as_str().unwrap().to_string())
+                .collect();
+            let got = find_codex_session_at(
+                || join(&home, "sessions"),
+                &mut || now,
+                &fill(case["cwd"].as_str().unwrap()),
+                Some(&case["since"]),
+                &taken,
+            );
+            std::fs::remove_dir_all(&base).unwrap();
+            assert_eq!(
+                got.map_or(Value::Null, Value::String),
+                case["want"],
+                "{}",
+                case["name"]
+            );
+        }
     }
 
     #[test]

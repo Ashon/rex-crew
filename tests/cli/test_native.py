@@ -1,12 +1,12 @@
 """The native build (rust/, installed as libexec/rex-crew-native by
-rust/install-native) against the stub it was built from and the frozen
-Python, and through the real dispatch (cli/native.py). Skipped when there is
-no native build."""
+rust/install-native) against the stub it was built from and what the frozen
+Python answered (tests/fixtures/frozen_python_argv.json), and through the real
+dispatch (cli/native.py). Skipped when there is no native build."""
 
+import json
 import os
 import re
 import subprocess
-import sys
 import unittest
 
 from cli import native
@@ -21,7 +21,14 @@ BARE = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent-home",
         "REX_CREW_HOME": "/nonexistent-state", "REX_CREW_CONFIG_HOME": "/nonexistent-config",
         "XDG_CONFIG_HOME": "/nonexistent-xdg-config", "XDG_STATE_HOME": "/nonexistent-xdg-state",
         "REX_BIN": "/nonexistent-rex", "REX_CREW_HOSTS": ""}
-PYTHON = dict(BARE, REX_CREW_IMPL="python")  # the same, for the frozen Python
+# What the frozen Python (Python 3.9) answered, captured when it was removed.
+with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                       "fixtures", "frozen_python_argv.json"), encoding="utf-8") as _f:
+    FROZEN = json.load(_f)["cases"]
+
+
+def frozen(group):
+    return [c for c in FROZEN if c["group"] == group]
 
 
 def read(path):
@@ -42,40 +49,35 @@ class NativeBinaryTest(unittest.TestCase):
         version = re.search(r'^VERSION = "([^"]+)"', read(DEFAULT_BIN), re.M).group(1)
         self.assertEqual(self.run_native("version").stdout, "rex-crew %s\n" % version)
 
+    def assert_as_frozen(self, case, got_code, got_out, got_err):
+        self.assertEqual(got_code, case["code"])
+        if got_code == 2:
+            self.assertEqual(usage_error_key(got_err), case["usage_key"])
+        else:
+            self.assertEqual(got_out.split("\n")[0], case["first_line"])
+
     def test_help_flags_as_argparse_reads_them(self):
         # -h then more letters, --help=X, and -h among a subcommand's
-        # arguments: what Python 3.9's argparse does, by exit code and usage
+        # arguments: what Python 3.9's argparse did, by exit code and usage
         # key (3.12 shows the help for -hz, -hzp and a subcommand's -hz: the
-        # native side follows 3.9, so those are compared only there).
-        same = ["-hp version", "-hpx version", "-hh version", "-hpx", "-hp=x version", "-hp",
-                "-hp -x", "-h=x", "-h-p", "--help=x", "--help=", "-p x --help=1", "-p x -h",
-                "version -h=x", "version --help=1", "version -h -hz", "version -hh",
-                "version extra -h", "version -- -h"]
-        only_39 = ["-hz version", "-hzp version", "version -hz", "version extra -hz",
-                   "version -hz -h"]
-        for args in same + (only_39 if sys.version_info[:2] == (3, 9) else []):
-            with self.subTest(args=args):
-                python = subprocess.run([sys.executable, DEFAULT_BIN] + args.split(),
-                                        capture_output=True, text=True,
-                                        env=PYTHON, cwd="/")
-                got = self.run_native(*args.split())
-                self.assertEqual(got.returncode, python.returncode)
-                if got.returncode == 2:
-                    self.assertEqual(usage_error_key(got.stderr), usage_error_key(python.stderr))
-                else:
-                    self.assertEqual(got.stdout.split("\n")[0], python.stdout.split("\n")[0])
+        # native side follows 3.9).
+        cases = frozen("help_flags")
+        self.assertGreaterEqual(len(cases), 24)
+        for case in cases:
+            with self.subTest(args=case["args"]):
+                got = self.run_native(*case["args"])
+                self.assert_as_frozen(case, got.returncode, got.stdout, got.stderr)
 
     def test_bytes_that_arent_utf8(self):
-        # Python decodes argv with surrogateescape and prints \udcXX.
-        for args in ([b"version", b"\xff"], [b"n\xffpe"]):
+        # Python decoded argv with surrogateescape and printed \udcXX.
+        for case in frozen("bytes"):
+            args = [bytes.fromhex(a) for a in case["args_hex"]]
             with self.subTest(args=args):
-                python = subprocess.run([sys.executable.encode(), DEFAULT_BIN.encode()] + args,
-                                        capture_output=True, env=PYTHON, cwd="/")
                 got = subprocess.run([NATIVE.encode()] + args, capture_output=True,
                                      env=BARE, cwd="/")
-                self.assertEqual(got.returncode, python.returncode)
-                self.assertEqual(usage_error_key(got.stderr.decode()),
-                                 usage_error_key(python.stderr.decode()))
+                self.assert_as_frozen(case, got.returncode,
+                                      got.stdout.decode("utf-8", "surrogateescape"),
+                                      got.stderr.decode("utf-8", "surrogateescape"))
 
     def test_a_reader_that_goes_away(self):
         # SIGPIPE's default: an exit by signal, nothing printed (no panic).
@@ -84,16 +86,14 @@ class NativeBinaryTest(unittest.TestCase):
                            cwd="/")
         self.assertEqual(p.stderr, "exit 141\n")
 
-    def test_it_knows_the_same_commands(self):
-        # argparse lists the subcommands in an "invalid choice" error (3.9
-        # quotes them, 3.12 doesn't): the native table must name the same.
-        def choices(err):
-            return re.findall(r"[a-z-]+", err.split("choose from", 1)[1])
-        python = subprocess.run([sys.executable, DEFAULT_BIN, "nope"], capture_output=True,
-                                text=True, env=PYTHON, cwd="/")
+    def test_it_keeps_every_command_the_python_had(self):
+        # argparse lists the subcommands in an "invalid choice" error, in the
+        # order they were added: every one the frozen Python had, in its order.
+        [case] = [c for c in frozen("usage") if c["args"] == ["nope"]]
         got = self.run_native("nope")
-        self.assertEqual((got.returncode, python.returncode), (2, 2))
-        self.assertEqual(choices(got.stderr), choices(python.stderr))
+        self.assertEqual(got.returncode, 2)
+        listed = re.findall(r"[a-z-]+", got.stderr.split("choose from", 1)[1])
+        self.assertEqual([c for c in listed if c in case["choices"]], case["choices"])
 
     def test_it_links_only_the_systems_libraries(self):
         # libSystem, and libiconv (the libc crate links it on Apple targets):
@@ -106,26 +106,21 @@ class NativeBinaryTest(unittest.TestCase):
 
 @unittest.skipUnless(os.access(NATIVE, os.X_OK), "no native build (rust/install-native)")
 class NativeVersionTest(CliCase):
-    """`version` on the native side, through a staged stub, next to the same
-    commands on the frozen Python."""
+    """`version` on the native side, through a staged stub."""
 
     def setUp(self):
         super().setUp()
         self.staged = native.stage(DEFAULT_BIN, self.path("build"))
 
-    def both(self, *args):
-        python = self.run_cli(*args, env={"REX_CREW_IMPL": "python"})
-        got = self.run_cli(*args)
-        return python, got
-
     def build(self):
         return getattr(self, "staged", None) or super().build()
 
-    def test_version_matches_python(self):
+    def test_version_through_the_stub(self):
+        version = re.search(r'^VERSION = "([^"]+)"', read(DEFAULT_BIN), re.M).group(1)
         for args in (["version"], ["-p", "x", "version"], ["--project=x", "version"],
                      ["-px", "version"]):
-            python, got = self.both(*args)
-            self.assertEqual((got.code, got.out, got.err), (python.code, python.out, python.err),
+            got = self.run_cli(*args)
+            self.assertEqual((got.code, got.out, got.err), (0, "rex-crew %s\n" % version, ""),
                              args)
 
     def test_it_runs_natively(self):
@@ -136,11 +131,9 @@ class NativeVersionTest(CliCase):
         os.chmod(fake, 0o755)
         os.replace(fake, os.path.join(self.path("build"), "libexec", "rex-crew-native"))
         self.assertEqual(self.run_cli("version").out, "from-native\n")
-        version = re.search(r'^VERSION = "([^"]+)"', read(DEFAULT_BIN), re.M).group(1)
-        self.assertEqual(self.run_cli("version", env={"REX_CREW_IMPL": "python"}).out,
-                         "rex-crew %s\n" % version)  # the Python side, as before
 
     def test_usage_errors_match_by_their_key(self):
-        python, got = self.both("version", "extra")
+        [case] = [c for c in frozen("usage") if c["args"] == ["version", "extra"]]
+        got = self.run_cli("version", "extra")
         self.assertEqual((got.code, got.out), (2, ""))
-        self.assertEqual(usage_error_key(got.err), usage_error_key(python.err))
+        self.assertEqual(usage_error_key(got.err), case["usage_key"])

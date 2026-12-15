@@ -1007,6 +1007,25 @@ pub fn no_crew_message(path: &str) -> String {
 mod tests {
     use super::*;
 
+    /// tests/fixtures/pure/NAME.json (once checked against the Python too).
+    fn pure_fixture(name: &str) -> Value {
+        let path = format!(
+            "{}/../tests/fixtures/pure/{}.json",
+            env!("CARGO_MANIFEST_DIR"),
+            name
+        );
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn slugify_fixture() {
+        let fx = pure_fixture("slugify");
+        for case in fx["cases"].as_array().unwrap() {
+            let got = slugify(case["args"][0].as_str().unwrap());
+            assert_eq!(got, case["want"].as_str().unwrap(), "{}", case["name"]);
+        }
+    }
+
     #[test]
     fn names_as_name_re_reads_them() {
         for ok in ["a", "dev", "0x", "a-b_c", "dev\n", &"a".repeat(32)] {

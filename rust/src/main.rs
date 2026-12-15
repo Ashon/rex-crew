@@ -1,6 +1,5 @@
 //! rex-crew (docs/design/rust-port.md, rust/README.md). bin/rex-crew, the
-//! stub, execs it for every command; REX_CREW_IMPL=python runs the frozen
-//! Python in libexec/rex-crew.py instead, for this release only.
+//! stub, execs it for every command.
 
 mod claudeline;
 mod cli;

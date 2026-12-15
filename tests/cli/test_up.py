@@ -8,7 +8,7 @@ import os
 import subprocess
 import unittest
 
-from cli.harness import python_differs, target, usage_error_key
+from cli.harness import target, usage_error_key
 from cli.test_write_commands import FakeTabCase
 
 FLAVOR = "com.superlogical.terminal.shell"
@@ -131,7 +131,6 @@ class LayoutTest(UpCase):
         self.run_up()
         self.assertEqual(self.api("session.new_split", calls)[0][1]["ratio"], 0.5)
 
-    @python_differs("up-layout-shape")
     def test_a_layout_of_another_shape(self):
         for layout in (5, "x", [0.3], True):
             with self.subTest(layout=layout):
@@ -153,7 +152,6 @@ class LayoutTest(UpCase):
             "MINE": "qa of demo in %s" % self.root, "BRACES": "{nobody}"})
         self.assertEqual(self.pane("dev")["env"], self.pane_env("dev"))
 
-    @python_differs("up-preset-env-not-text")
     def test_preset_environment_values_that_arent_text(self):
         self.edit_crew("demo", lambda c: c.update(agents={"mine": {
             "start": [], "env": {"A": 5, "B": None, "C": ["x"], "D": "d"}}}))
@@ -332,7 +330,6 @@ class StatusLineTest(UpCase):
                          "  crew status line: added to .claude/settings.local.json")
         self.assertEqual(self.read_json(self.settings_path()), {"statusLine": self.wanted()})
 
-    @python_differs("up-statusline-shape")
     def test_a_status_line_of_another_shape(self):
         kept = ("  kept the statusLine already in .claude/settings.local.json, so Claude Code "
                 "panes started outside rex-crew won't show the crew line")

@@ -12,19 +12,13 @@ A file:
      "rex": {"answers": {...}, "remotes": {host: world}},  # merged into the fake Rex
      "env": {...},                                        # for every case
      "cases": [{"name", "args": [...], "env": {...}, "stdin": "..." | null,
-                "stdin_json": {...}, "code": 0, "out": "...", "err": "...",
-                "known": "KEY"}]}                       # see below
+                "stdin_json": {...}, "code": 0, "out": "...", "err": "..."}]}
 {root}, {state}, {config}, {claude} (CLAUDE_CONFIG_DIR) and {home} stand for
 the test's paths; {cli} for the build as it names itself to agents (its path,
 quoted for a shell), {bindir} for its folder and {path} for the test's PATH
 (so "PATH": "{bindir}:{path}" is a PATH that finds the build). Before the cases
 run, `status` writes the snapshot the status line reads, under a virtual
 clock that starts at 2026-01-02T03:04:05Z and never moves by itself.
-
-A case with "known": KEY (cli/known_differences.py) pins what only the native
-build does: where its command runs on Python it still runs (the cases after
-it see the same calls and ids) but isn't compared, nor rewritten below. One
-that crashes on Python can leave other files behind: put it last in its file.
 
 To write the expected outputs from bin/rex-crew (and only from it):
     REX_CREW_TEST_WRITE_GOLDEN=1 python3 -m unittest cli.test_golden
@@ -37,7 +31,6 @@ import os
 import shlex
 import unittest
 
-from cli import known_differences
 from cli.harness import DEFAULT_BIN, CliCase, target, usage_error_key
 
 FIXTURES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -114,11 +107,6 @@ class GoldenTest(CliCase):
             r = self.run_cli(*self.fill(case["args"]), stdin=self.fill(stdin or ""),
                              env=self.fill(env), cwd=self.root)
             got = {"code": r.code, "out": self.unfill(r.out), "err": self.unfill(r.err)}
-            known = case.get("known")
-            if known is not None:
-                known_differences.entry(known)  # a key it doesn't have fails here
-                if self.python_differs(known):
-                    continue  # what only native prints: not compared, never rewritten
             if WRITE:
                 changed += any(case.get(k) != v for k, v in got.items())
                 case.update(got)

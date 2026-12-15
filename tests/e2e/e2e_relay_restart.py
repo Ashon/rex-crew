@@ -2,8 +2,8 @@
 """E2E: a relay restarts on new code through the stub (rust-port.md 6.1,
 phase 0c). The relay runs from a temp copy of the package (the stub, its
 libexec/ and rex/), whose stub this script then changes. CodeWatch must
-smoke-test the new stub as a command, then re-exec it as a command, with
-REX_CREW_PYTHON passed on: the same pid, logging "started for" again, the
+smoke-test the new stub as a command, then re-exec it as a command (no
+REX_CREW_PYTHON any more, since 0.6.x): the same pid, logging "started for" again, the
 stub's sh part in between, and the copy's native build running it.
 Run with no REX_* set: python3 tests/e2e/e2e_relay_restart.py [--keep]"""
 
@@ -73,7 +73,8 @@ try:
         t.check("the relay runs the copy's native build",
                 runs_native(cmd), cmd)
         env = ps("eww", "-o", "command=", "-p", str(pid))
-        t.check("it was given REX_CREW_PYTHON", "REX_CREW_PYTHON=/" in env, env[-400:])
+        t.check("no REX_CREW_PYTHON (the Python is gone)", "REX_CREW_PYTHON=" not in env,
+                env[-400:])
 
         time.sleep(1)
         with open(COPY, "a") as f:

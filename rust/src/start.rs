@@ -568,6 +568,41 @@ pub fn restart_member(
 mod tests {
     use super::*;
 
+    /// tests/fixtures/pure/NAME.json (once checked against the Python too).
+    fn pure_fixture(name: &str) -> Value {
+        let path = format!(
+            "{}/../tests/fixtures/pure/{}.json",
+            env!("CARGO_MANIFEST_DIR"),
+            name
+        );
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn fill_fixture() {
+        let fx = pure_fixture("fill");
+        for case in fx["cases"].as_array().unwrap() {
+            let argv: Vec<&str> = case["args"][0]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| a.as_str().unwrap())
+                .collect();
+            let values: Vec<(&str, String)> = case["args"][1]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str().unwrap().to_string()))
+                .collect();
+            assert_eq!(
+                json!(fill(&argv, &values)),
+                case["want"],
+                "{}",
+                case["name"]
+            );
+        }
+    }
+
     fn values() -> Values {
         vec![("name", "dev".to_string()), ("session", String::new())]
     }

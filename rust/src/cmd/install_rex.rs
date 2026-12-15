@@ -286,7 +286,13 @@ fn setup_line_body(line: &str) -> Option<&str> {
 /// managed setup{} line, as Lua text. Every option that is a plain literal
 /// is kept; anything else is dropped and named on stderr.
 fn user_setup_options(text: &str) -> Vec<String> {
-    let warn = |msg: String| out::eprint(&format!("rex-crew: {}\n", msg));
+    user_setup_options_warning(text, &mut |msg| {
+        out::eprint(&format!("rex-crew: {}\n", msg))
+    })
+}
+
+/// user_setup_options() with its warnings given to warn.
+fn user_setup_options_warning(text: &str, warn: &mut dyn FnMut(String)) -> Vec<String> {
     for line in splitlines(text) {
         if !line.contains(LUA_MARKER) {
             continue;
@@ -737,6 +743,79 @@ pub fn run(inv: &Invocation) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{json, Value};
+
+    /// tests/fixtures/pure/NAME.json (once checked against the Python too).
+    fn pure_fixture(name: &str) -> Value {
+        let path = format!(
+            "{}/../tests/fixtures/pure/{}.json",
+            env!("CARGO_MANIFEST_DIR"),
+            name
+        );
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    fn strings(v: &Value) -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s.as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn lua_quote_fixture() {
+        for case in pure_fixture("lua_quote")["cases"].as_array().unwrap() {
+            let got = lua_quote(case["args"][0].as_str().unwrap());
+            assert_eq!(json!(got), case["want"], "{}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn rex_setup_call_fixture() {
+        for case in pure_fixture("rex_setup_call")["cases"].as_array().unwrap() {
+            let a = &case["args"];
+            let got = rex_setup_call(a[0].as_str().unwrap(), &strings(&a[1]));
+            assert_eq!(json!(got), case["want"], "{}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn rex_loader_lines_fixture() {
+        for case in pure_fixture("rex_loader_lines")["cases"]
+            .as_array()
+            .unwrap()
+        {
+            let a = &case["args"];
+            let got = rex_loader_lines(
+                a[0].as_str().unwrap(),
+                a[1].as_str().unwrap(),
+                &strings(&a[2]),
+            );
+            assert_eq!(json!(got), case["want"], "{}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn user_setup_options_fixture() {
+        for case in pure_fixture("user_setup_options")["cases"]
+            .as_array()
+            .unwrap()
+        {
+            let text = case["args"][0]
+                .as_str()
+                .unwrap_or("")
+                .replace("{marker}", LUA_MARKER);
+            let mut warned = Vec::new();
+            let found = user_setup_options_warning(&text, &mut |m| warned.push(m));
+            assert_eq!(
+                json!({"found": found, "warned": warned}),
+                case["want"],
+                "{}",
+                case["name"]
+            );
+        }
+    }
 
     #[test]
     fn lua_literals() {

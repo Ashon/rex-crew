@@ -3,16 +3,14 @@
 removes again, the checks it has Rex run before and after, what it says, and
 that the user's own lines come back byte for byte, whatever happens.
 
-Natively the setup{} line names no `python = ...` (phase 8), and one an older
-version wrote is dropped; the frozen Python still writes the interpreter that
-runs it (a known difference: install-rex-python-line), checked by pattern
-only."""
+The setup{} line names no `python = ...` (phase 8), and one an older version
+wrote is dropped."""
 
 import os
 import re
 import shlex
 
-from cli.harness import CliCase, python_differs, target
+from cli.harness import CliCase, target
 
 MARKER = "-- rex-crew: managed line"
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(target())))
@@ -53,11 +51,7 @@ class InstallRexTest(CliCase):
         return [c["argv"][:2] for c in self.rex_calls()]
 
     def user_text(self, text):
-        """text as the user wrote it, \r\n and lone \r included; on Python,
-        which reads init.lua in text mode, with \n instead (a known
-        difference: install-rex-crlf-kept)."""
-        if self.python_differs("install-rex-crlf-kept"):
-            return text.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        """text as the user wrote it, \r\n and lone \r included."""
         return text
 
     def checked(self):
@@ -70,8 +64,7 @@ class InstallRexTest(CliCase):
         self.assertEqual(lines[2], '  package.path = "%s/?.lua;" .. path %s' % (LUA_DIR, MARKER))
         m = SETUP_RE.match(lines[3])
         self.assertTrue(m, lines[3])
-        self.assertEqual(bool(m.group("python")), self.python_differs("install-rex-python-line"),
-                         lines[3])
+        self.assertIsNone(m.group("python"), lines[3])  # since 0.6.0: no python = ...
         self.assertEqual(m.group("rex"), self.env["REX_BIN"])
         self.assertEqual(m.group("extra"), extra)
         self.assertEqual(lines[-1], "end " + MARKER)
@@ -94,10 +87,9 @@ class InstallRexTest(CliCase):
         self.assertFalse(os.path.exists(probe["path"]))
         self.assertEqual(probe["text"].splitlines()[0],
                          'package.path = "%s/?.lua;" .. package.path' % LUA_DIR)
-        python = '(python = "[^"]+", )?' if self.python_differs("install-rex-python-line") else ""
         self.assertRegex(probe["text"].splitlines()[1],
-                         r'^require\("rex_crew"\)\.setup\{ %srex_bin = "%s" \}$'
-                         % (python, re.escape(self.env["REX_BIN"])))
+                         r'^require\("rex_crew"\)\.setup\{ rex_bin = "%s" \}$'
+                         % re.escape(self.env["REX_BIN"]))
         self.assertEqual(after, {"path": self.init, "text": text})
         self.assertEqual(self.rex_calls()[-1]["argv"], ["config", "reload", "--autostart=false"])
 
@@ -144,7 +136,6 @@ class InstallRexTest(CliCase):
         self.assertTrue(text.startswith('rex.theme("dark")\ndo ' + MARKER), text)
         self.assertLoader(text, extra=', grace = 30, name = "x; y", on = true')
 
-    @python_differs("install-rex-python-line")
     def test_the_python_an_older_version_wrote_goes(self):
         # 0.5.0 and older wrote the Python that ran them into the setup{}
         # line; the native build needs none, so running it again drops it.
@@ -224,7 +215,6 @@ class InstallRexTest(CliCase):
 
     # -- refusing, and putting back ---------------------------------------------
 
-    @python_differs("install-rex-init-not-utf8")
     def test_an_init_lua_that_isnt_utf8(self):
         # It was a UnicodeDecodeError traceback.
         self.write_init(b"-- caf\xe9\n")
@@ -311,7 +301,6 @@ class InstallRexTest(CliCase):
                 "REX_SERVER": "unix:///nonexistent/rex.sock",
                 "REX_CREW_TEST_REX_CANDIDATES": ""}
 
-    @python_differs("install-rex-test-rex-candidates")
     def test_without_rex(self):
         env = self.no_rex()
         r = self.fails("install-rex", env=env)
@@ -323,7 +312,6 @@ class InstallRexTest(CliCase):
         self.assertFalse(os.path.exists(self.init))
         self.assertEqual(self.rex_calls(), [])
 
-    @python_differs("install-rex-test-rex-candidates")
     def test_uninstall_needs_no_rex(self):
         self.write_init("-- mine\n")
         self.install()
@@ -331,7 +319,6 @@ class InstallRexTest(CliCase):
         self.assertEqual(r.out, "removed the rex-crew lines from %s\n" % self.init)
         self.assertEqual(self.read_init(), b"-- mine\n")
 
-    @python_differs("install-rex-test-rex-candidates")
     def test_a_candidate_is_found(self):
         env = self.no_rex()
         env["REX_CREW_TEST_REX_CANDIDATES"] = self.path("nope") + ":" + \

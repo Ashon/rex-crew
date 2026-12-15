@@ -1,10 +1,9 @@
-"""The parity runner finds differences: builds that differ on purpose (copies
-of the frozen Python, libexec/rex-crew.py, with one change) must be reported,
-and an unchanged copy at another path must not be."""
+"""The parity runner finds differences: builds that differ on purpose (this
+checkout's native build behind a stand-in stub that changes one thing it
+left) must be reported, and an unchanged copy at another path must not be."""
 
 import os
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -12,33 +11,78 @@ import unittest
 
 import guard  # noqa: F401  (no build is started on the user's own home)
 import parity
-from cli import harness
+from cli import harness, native
+
+# A changed build: bin/rex-crew runs the native build beside it as it is, then
+# makes one change (CHANGE) to what that left, under the mailbox's own lock.
+STAND_IN = r"""#!/usr/bin/env python3
+import fcntl, glob, json, os, re, subprocess, sys
+CHANGE = %r
+# Read by the runner, as a stub's VERSION line.
+VERSION = "9.9.9"
+here = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+native = [os.path.join(here, "libexec", "rex-crew-native")] + sys.argv[1:]
+if CHANGE == "version":  # another release: says its own number
+    p = subprocess.run(native, stdout=subprocess.PIPE)
+    sys.stdout.buffer.write(re.sub(rb"^rex-crew [0-9.]+$", b"rex-crew 9.9.9", p.stdout,
+                                   flags=re.M))
+    sys.exit(p.returncode)
+code = subprocess.call(native)
 
 
-def body_text(old=None, new=None):
-    """The frozen Python's source, with old replaced by new."""
-    with open(harness.BODY) as f:
-        text = f.read()
-    if old is not None:
-        assert text.count(old) == 1, old
-        text = text.replace(old, new)
-    return text
+def last_line(change):
+    for box in glob.glob(os.path.join(os.environ["REX_CREW_HOME"], "projects", "*.mail.jsonl")):
+        with open(box[:-len(".jsonl")] + ".lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with open(box, "rb") as f:
+                data = f.read()
+            with open(box, "wb") as f:
+                f.write(change(data))
 
 
-def build_copy(folder, name, old=None, new=None):
-    """The frozen Python copied to folder/name/rex-crew, a build of its own
-    (it is still the whole Python script, run in Python with no native build
-    beside it), with old replaced by new."""
-    text = body_text()
-    if old is not None:
-        assert text.count(old) == 1, old
-        text = text.replace(old, new)
-    path = os.path.join(folder, name, "rex-crew")
-    os.makedirs(os.path.dirname(path))
-    with open(path, "w") as f:
-        f.write(text)
-    os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
-    return parity.Side(path, name)
+def edit_last(edit):
+    def change(data):
+        lines = data.rstrip(b"\n").split(b"\n")
+        msg = json.loads(lines[-1])
+        edit(msg)
+        lines[-1] = json.dumps(msg, ensure_ascii=False).encode("utf-8")
+        return b"\n".join(lines) + b"\n"
+    return change
+
+
+if "report" in sys.argv:
+    if CHANGE == "text":
+        last_line(edit_last(lambda m: m.update(text=m["text"] + ".")))
+    elif CHANGE == "gaps":
+        last_line(edit_last(lambda m: m.update(seq=m["seq"] + 1)))
+    elif CHANGE == "unended":
+        last_line(lambda data: data.rstrip(b"\n"))
+if CHANGE == "indent":
+    for top in (os.environ["REX_CREW_CONFIG_HOME"], os.environ["REX_CREW_HOME"],
+                os.path.join(os.getcwd(), ".rex-crew")):
+        for folder, _, names in os.walk(top):
+            for n in names:
+                if n.endswith(".json"):
+                    path = os.path.join(folder, n)
+                    with open(path, encoding="utf-8") as f:
+                        text = f.read()
+                    if text.startswith("{\n  "):
+                        with open(path, "w", encoding="utf-8") as f:
+                            json.dump(json.loads(text), f, indent=1, ensure_ascii=False)
+sys.exit(code)
+"""
+
+
+def build_copy(folder, name, change=None):
+    """folder/name/bin/rex-crew: the stub (or, with change, a stand-in for
+    it) with this checkout's native build and rex/ beside it, a build of its
+    own."""
+    stub = native.stage(harness.DEFAULT_BIN, os.path.join(folder, name))
+    if change:
+        with open(stub, "w") as f:
+            f.write(STAND_IN % change)
+        os.chmod(stub, 0o755)
+    return parity.Side(stub, name)
 
 
 class ParityRunnerTest(unittest.TestCase):
@@ -48,15 +92,11 @@ class ParityRunnerTest(unittest.TestCase):
         cls.tmp = os.path.realpath(tempfile.mkdtemp(prefix="rex-crew-parity-test-"))
         cls.a = parity.Side(harness.DEFAULT_BIN, "A")
         cls.copy = build_copy(cls.tmp, "copy")
-        cls.indent = build_copy(cls.tmp, "indent", "json.dump(data, f, indent=2, ensure_ascii=False)",
-                                "json.dump(data, f, indent=1, ensure_ascii=False)")
-        cls.text = build_copy(cls.tmp, "text", '"from": sender, "text": text.strip()}',
-                              '"from": sender, "text": text.strip() + "."}')
-        cls.gaps = build_copy(cls.tmp, "gaps", 'msg = {"seq": last_mail_seq(project) + 1',
-                              'msg = {"seq": last_mail_seq(project) + 2')
-        cls.unended = build_copy(cls.tmp, "unended",
-                                 'data = (json.dumps(msg, ensure_ascii=False) + "\\n").encode("utf-8")',
-                                 'data = json.dumps(msg, ensure_ascii=False).encode("utf-8")')
+        cls.indent = build_copy(cls.tmp, "indent", "indent")
+        cls.text = build_copy(cls.tmp, "text", "text")
+        cls.gaps = build_copy(cls.tmp, "gaps", "gaps")
+        cls.unended = build_copy(cls.tmp, "unended", "unended")
+        cls.release = build_copy(cls.tmp, "release", "version")
 
     @classmethod
     def tearDownClass(cls):
@@ -82,66 +122,46 @@ class ParityRunnerTest(unittest.TestCase):
                 self.assertEqual(self.diff(fn, self.copy), [])
                 self.assertEqual(self.diff(fn, self.copy, self.a), [])
 
+    def test_another_release_number_is_no_difference(self):
+        # Each side's "rex-crew VERSION" (its stub's VERSION line) is
+        # written as "rex-crew {version}"; any other text still counts.
+        [fn] = [f for f in parity.SCENARIOS if f.__name__ == "version"]
+        self.assertEqual(self.diff(fn, self.release), [])
+        self.assertEqual(self.diff(fn, self.release, self.a), [])
+        found = self.diff(fn, self.text)  # its stub has VERSION 9.9.9, its output doesn't
+        self.assertTrue(any("(version): stdout differs" in p for p in found), found)
+
+    def test_a_python_side_runs_the_stubs_python_part(self):
+        # PYTHON:BUILD, as an old init.lua or relay starts the stub.
+        side = parity.Side("%s:%s" % (sys.executable, self.copy.build), "py")
+        self.assertEqual((side.python, side.build), (sys.executable, self.copy.build))
+        self.assertEqual(self.diff(parity.mail_report_and_log, side), [])
+
     def test_without_the_shared_path_a_cut_path_differs(self):
         # `log` cuts long lines with "…", in the middle of the build's path,
         # where {bin} can't be written: hence each side's build at one path.
         found = self.diff(parity.send_through_the_fake, self.copy, stage=False)
         self.assertTrue(any("(log): stdout differs" in p for p in found), found)
 
-    def test_place_copies_a_native_binary_beside_the_build(self):
-        native = os.path.join(self.tmp, "native-side", "libexec", "rex-crew-native")
-        side = build_copy(os.path.join(self.tmp, "native-side"), "bin")
-        os.makedirs(os.path.dirname(native))
-        with open(native, "w") as f:
-            f.write("#!/bin/sh\n")
-        os.chmod(native, 0o755)
+    def test_place_copies_the_package(self):
+        # The native build and the rex folder (rex_crew.lua and the OpenCode
+        # plugin), found beside the stub as package_root() finds them.
         stage = os.path.join(self.tmp, "placed", "bin", "rex-crew")
-        side.place(stage)
+        self.copy.place(stage)
         there = os.path.join(self.tmp, "placed", "libexec", "rex-crew-native")
         self.assertTrue(os.access(stage, os.X_OK) and os.access(there, os.X_OK))
-        self.copy.place(stage)  # a side without one: none is left behind
-        self.assertFalse(os.path.exists(there))
-
-    def test_place_copies_the_rex_folder(self):
-        # package_root() is the build's ../.. outside Homebrew: rex_crew.lua
-        # and the OpenCode plugin must be found at the stage as beside the build.
-        stage = os.path.join(self.tmp, "placed-rex", "bin", "rex-crew")
-        self.a.place(stage)
-        lua = os.path.join(self.tmp, "placed-rex", "rex", "rex_crew.lua")
+        lua = os.path.join(self.tmp, "placed", "rex", "rex_crew.lua")
         with open(lua) as f, open(os.path.join(harness.ROOT, "rex", "rex_crew.lua")) as g:
             self.assertEqual(f.read(), g.read())
         self.assertFalse(os.path.islink(os.path.dirname(lua)))
-        # The staged build itself finds it: rex_lua_dir() is the stage's rex/.
-        probe = ("import importlib.machinery as m, importlib.util as u, sys\n"
-                 "l = m.SourceFileLoader('rc', sys.argv[1])\n"
-                 "rc = u.module_from_spec(u.spec_from_loader('rc', l)); l.exec_module(rc)\n"
-                 "print(rc.rex_lua_dir())\n")
-        # The build's code in a process of its own: a home of its own too.
-        env = {k: v for k, v in os.environ.items() if not k.startswith("REX_")}
-        env.update(HOME=self.tmp, REX_BIN=os.path.join(self.tmp, "no-rex"))
-        body = os.path.join(self.tmp, "placed-rex", "libexec", "rex-crew.py")
-        found = subprocess.run([sys.executable, "-c", probe, body], capture_output=True,
-                               text=True, env=env, check=True).stdout.strip()
-        self.assertEqual(os.path.realpath(found), os.path.dirname(lua))
-        self.copy.place(stage)  # a copy without rex/: none is left behind
+        # A side without them (a release from before the port, the stub
+        # alone): none is left behind.
+        bare = os.path.join(self.tmp, "bare", "bin", "rex-crew")
+        os.makedirs(os.path.dirname(bare))
+        shutil.copy2(harness.DEFAULT_BIN, bare)
+        parity.Side(bare, "bare").place(stage)
+        self.assertFalse(os.path.exists(there))
         self.assertFalse(os.path.exists(os.path.dirname(lua)))
-
-    def test_an_impl_python_side_runs_the_frozen_python(self):
-        # IMPL=python:BUILD runs the stub with REX_CREW_IMPL=python: the
-        # Python beside it, here with one change, which must show.
-        root = os.path.join(self.tmp, "impl")
-        stub = os.path.join(root, "bin", "rex-crew")
-        os.makedirs(os.path.dirname(stub))
-        os.makedirs(os.path.join(root, "libexec"))
-        shutil.copy2(harness.DEFAULT_BIN, stub)
-        with open(os.path.join(root, "libexec", "rex-crew.py"), "w") as f:
-            f.write(body_text('"from": sender, "text": text.strip()}',
-                              '"from": sender, "text": text.strip() + "."}'))
-        side = parity.Side(parity.IMPL_PYTHON + stub, "frozen")
-        self.assertTrue(side.impl_python)
-        self.assertEqual(side.build, stub)
-        found = self.diff(parity.mail_report_and_log, side)
-        self.assertTrue(any("demo.mail.jsonl: different contents" in p for p in found), found)
 
     def test_formatting_is_told_from_data(self):
         found = self.diff(parity.init_and_config, self.indent)
@@ -165,7 +185,9 @@ class ParityRunnerTest(unittest.TestCase):
         self.assertTrue(any("numbers aren't 1..8" in p for p in found), found)
         # Lines without their newline: the next writer starts a new line, so
         # the only loss is the last one's newline (the newline repair works).
-        found = parity.contention(self.a, self.unended, 2, self.folder())
+        # Both sides leave it off, whichever writes last.
+        unended_b = parity.Side(self.unended.build, "B")
+        found = parity.contention(self.unended, unended_b, 2, self.folder())
         self.assertEqual(found, ["the mailbox doesn't end in a newline"])
 
     def test_rex_calls_and_background_starts_are_compared(self):
@@ -177,35 +199,37 @@ class ParityRunnerTest(unittest.TestCase):
                          ["rex calls differ", "background starts differ: A [], B [{'argv': ['relay']}]"])
 
 
-class KnownDifferenceTest(unittest.TestCase):
-    """A step run with known=KEY may differ, and so may all that follows it."""
+class BuildRefTest(unittest.TestCase):
+    """--a-ref: a git ref's tree, exported and built once (here a release from
+    before the port, with no rust/install-native: no cargo run)."""
 
-    def run_of(self, *steps, tree=None, error=None):
-        return {"steps": [{"side": "A", "args": [args], "code": code, "out": out, "err": "",
-                           "known": known} for args, code, out, known in steps],
-                "tree": tree or {}, "rex": [], "detached": [], "error": error}
+    REF = "v0.4.1"
 
-    def test_from_the_known_step_on_nothing_is_compared(self):
-        a = self.run_of(("one", 0, "x", None), ("two", 0, "ok", "overview-mailbox-unreadable"),
-                        ("three", 0, "y", None), tree={"f": b"a"})
-        b = self.run_of(("one", 0, "x", None), ("two", 1, "", "overview-mailbox-unreadable"),
-                        ("three", 1, "z", None), tree={"f": b"b", "g": b""},
-                        error="AssertionError: later")
-        self.assertEqual(parity.compare(a, b), [])
-        self.assertEqual(parity.known_step(a, b), (1, "overview-mailbox-unreadable"))
+    def setUp(self):
+        try:
+            parity.repo_git("rev-parse", "--verify", self.REF + "^{commit}")
+        except subprocess.CalledProcessError:
+            self.skipTest("no %s in this clone" % self.REF)
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="rex-crew-parity-ref-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        saved = parity.BUILDS
+        parity.BUILDS = self.tmp
+        self.addCleanup(setattr, parity, "BUILDS", saved)
 
-    def test_what_came_before_it_still_counts(self):
-        a = self.run_of(("one", 0, "x", None), ("two", 0, "", "overview-mailbox-unreadable"))
-        b = self.run_of(("one", 0, "y", None), ("two", 1, "", "overview-mailbox-unreadable"))
-        found = parity.compare(a, b)
-        self.assertEqual(len(found), 1)
-        self.assertIn("step 1 (one): stdout differs", found[0])
+    def test_it_exports_the_ref_once(self):
+        stub = parity.build_ref(self.REF)
+        commit = parity.repo_git("rev-parse", self.REF + "^{commit}")
+        self.assertEqual(stub, os.path.join(self.tmp, commit, "bin", "rex-crew"))
+        with open(stub) as f:
+            self.assertIn('VERSION = "0.4.1"', f.read())
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, commit + ".tmp")))
+        mark = os.path.join(self.tmp, commit, "bin", "kept")
+        open(mark, "w").close()
+        self.assertEqual(parity.build_ref(self.REF), stub)  # reused, not exported again
+        self.assertTrue(os.path.exists(mark))
 
-    def test_without_a_known_step_everything_counts(self):
-        a = self.run_of(("one", 0, "x", None), tree={"f": b"a"})
-        b = self.run_of(("one", 0, "x", None), tree={"f": b"b"})
-        self.assertEqual(parity.known_step(a, b), None)
-        self.assertTrue(parity.compare(a, b))
+    def test_the_last_release_is_a_tag(self):
+        self.assertRegex(parity.last_release(), r"^v\d+\.\d+\.\d+")
 
 
 class UsageErrorKeyTest(unittest.TestCase):

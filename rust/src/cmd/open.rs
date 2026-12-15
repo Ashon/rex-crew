@@ -271,3 +271,21 @@ pub fn run(inv: &Invocation) {
     })();
     super::ended(result);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_lua_lists_fixture() {
+        let path = format!(
+            "{}/../tests/fixtures/pure/normalize_lua_lists.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let fx: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        for case in fx["cases"].as_array().unwrap() {
+            let got = normalize_lua_lists(case["args"][0].as_object().unwrap());
+            assert_eq!(Value::Object(got), case["want"], "{}", case["name"]);
+        }
+    }
+}

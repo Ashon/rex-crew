@@ -13,7 +13,7 @@ import shutil
 import unittest
 
 from cli import native
-from cli.harness import python_differs, python_runnable, source_build, target
+from cli.harness import python_runnable, source_build, target
 from cli.test_send import AT, SendCase
 
 PID = re.compile(r"^(\S+) relay \d+: ", re.M)
@@ -187,7 +187,6 @@ class TickTest(RelayCase):
         self.assertEqual([m["text"] for m in self.mailbox()],
                          ["from the log", "from the outbox"])
 
-    @python_differs("relay-outbox-shape")
     def test_json_that_isnt_a_message(self):
         self.tab()
         os.makedirs(self.box(), exist_ok=True)
@@ -278,7 +277,6 @@ class RecrewPendingTest(RelayCase):
         self.assertIn(self.b["dev"], self.fake_rex().blocks)
         self.assertNotIn("gone", self.state("demo")["crew"])
 
-    @python_differs("relay-recrew-pending-shape")
     def test_pending_work_of_another_shape(self):
         self.tab()
         self.edit_state("demo", lambda s: s.update(recrew_pending=["dev"]))
@@ -452,8 +450,6 @@ class CodeWatchTest(RelayCase):
     def test_a_new_native_binary(self):
         # `install-native` replaces only libexec/rex-crew-native: a native
         # relay watches it too, and runs it before it restarts on it.
-        if not self.runs_natively("relay"):
-            self.skipTest("a Python relay watches only its own file")
         binary = os.path.join(os.path.dirname(os.path.dirname(self.staged)), "libexec",
                               "rex-crew-native")
         p = self.start_cli("-p", "demo", "relay", cwd=self.root)
@@ -482,8 +478,6 @@ class CodeWatchTest(RelayCase):
                                 "relay PID: stopping: `rex-crew close` asked"])
 
     def native_binary(self):
-        if not self.runs_natively("relay"):
-            self.skipTest("a Python relay watches only its own file")
         return os.path.join(os.path.dirname(os.path.dirname(self.staged)), "libexec",
                             "rex-crew-native")
 

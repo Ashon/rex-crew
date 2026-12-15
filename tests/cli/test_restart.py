@@ -8,7 +8,7 @@ import os
 import shlex
 import unittest
 
-from cli.harness import python_differs, target, usage_error_key
+from cli.harness import target, usage_error_key
 from cli.test_write_commands import FakeTabCase
 
 CODEX = ["--approve-for-me", "-c", "sandbox_workspace_write.network_access=true"]
@@ -227,7 +227,6 @@ class PresetsTest(RestartCase):
         self.agent(start=["mine"] + odd, prompt="none")
         self.assertEqual(self.restart("dev", "--fresh"), ["mine"] + odd)
 
-    @python_differs("restart-preset-format-spec")
     def test_braces_with_more_than_a_name(self):
         odd = ["{name!r}", "{name:>8}", "{name[0]}", "{name.x}", "a{name}b{name!s}"]
         self.agent(start=["mine"] + odd, prompt="none")

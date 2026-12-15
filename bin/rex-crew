@@ -5,9 +5,6 @@
 # path. Run as a command, /bin/sh reads these lines; run as `python3 rex-crew`
 # (an init.lua with python =, a 0.4.x relay restarting itself) they are a
 # string, and the Python below does the same.
-#
-# REX_CREW_IMPL=python runs the frozen Python implementation instead,
-# ../libexec/rex-crew.py, for this release only.
 rex_crew_self=$0
 case $rex_crew_self in */*) ;; *) rex_crew_self=./$rex_crew_self ;; esac
 while [ -h "$rex_crew_self" ]; do
@@ -17,45 +14,31 @@ while [ -h "$rex_crew_self" ]; do
         *) rex_crew_self=${rex_crew_self%/*}/$rex_crew_link ;;
     esac
 done
-if [ "${REX_CREW_IMPL:-}" = python ]; then
-    exec "${REX_CREW_PYTHON:-python3}" -X utf8 "$0" "$@"
-fi
 rex_crew_native=${rex_crew_self%/*}/../libexec/rex-crew-native
 if [ -x "$rex_crew_native" ]; then
     exec "$rex_crew_native" "$@"
 fi
-echo "rex-crew: no native build at $rex_crew_native; build it with rust/install-native (a checkout) or brew reinstall rex-crew (Homebrew); REX_CREW_IMPL=python runs the Python meanwhile" >&2
+echo "rex-crew: no native build at $rex_crew_native; build it with rust/install-native (a checkout) or brew reinstall rex-crew (Homebrew)" >&2
 exit 127
 '''
 VERSION = "0.6.0"
 
 
 def _rexcrew_front():
-    """The native build's argv exec'd, or under REX_CREW_IMPL=python the
-    frozen Python's code, to run with this file as its __file__ (its paths,
-    stable_script() and the relay's code watch, stay bin/rex-crew's)."""
+    """Exec the native build beside this file's real path, as the sh part
+    does; one line and exit 127 when there is none."""
     import os
     import sys
     root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-    if os.environ.get("REX_CREW_IMPL") == "python":
-        if not sys.flags.utf8_mode:  # -X utf8, as the sh part runs it
-            try:
-                os.execv(sys.executable, [sys.executable, "-X", "utf8"] + sys.argv)
-            except OSError:
-                pass
-        body = os.path.join(root, "libexec", "rex-crew.py")
-        with open(body, "rb") as f:
-            return compile(f.read(), body, "exec")
     native = os.path.join(root, "libexec", "rex-crew-native")
     try:
         os.execv(native, [native] + sys.argv[1:])
     except OSError:
         pass
     sys.stderr.write("rex-crew: no native build at %s; build it with rust/install-native "
-                     "(a checkout) or brew reinstall rex-crew (Homebrew); REX_CREW_IMPL=python "
-                     "runs the Python meanwhile\n" % native)
+                     "(a checkout) or brew reinstall rex-crew (Homebrew)\n" % native)
     sys.exit(127)
 
 
 if __name__ == "__main__":
-    exec(_rexcrew_front(), {"__name__": "__main__", "__file__": __file__})
+    _rexcrew_front()

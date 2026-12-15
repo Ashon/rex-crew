@@ -39,11 +39,9 @@ files) and rex_calls()/ps_calls(); never import bin/rex-crew here.
 """
 
 import atexit
-import functools
 import hashlib
 import json
 import os
-import re
 import shlex
 import shutil
 import subprocess
@@ -52,12 +50,10 @@ import tempfile
 import time
 import unittest
 
-from cli import fakerex, known_differences, native
+from cli import fakerex, native
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DEFAULT_BIN = os.path.join(ROOT, "bin", "rex-crew")
-# The frozen Python, which bin/rex-crew runs under REX_CREW_IMPL=python.
-BODY = os.path.join(ROOT, "libexec", "rex-crew.py")
 
 GUARD_EXIT = 97  # the guard rex's exit status
 
@@ -142,7 +138,6 @@ def target():
     return build
 
 
-_PORTED = {}
 _CHECKED = set()
 
 
@@ -156,20 +151,6 @@ def checked_native(build):
     why = native.stale(os.path.join(ROOT, "libexec", "rex-crew-native"))
     if why:
         raise SystemExit("rex-crew tests: %s: run rust/install-native" % why)
-
-
-def ported_commands(build):
-    """The commands build runs natively: None for all of them (a native
-    binary, or a stub from phase 8 on), else an older stub's REX_CREW_PORTED
-    list (an older release given as REX_CREW_TEST_BIN or a parity side)."""
-    if build not in _PORTED:
-        _PORTED[build] = None
-        if python_runnable(build):
-            with open(build, encoding="utf-8", errors="replace") as f:
-                m = re.search(r'^REX_CREW_PORTED="([^"]*)"$', f.read(), re.M)
-            if m:
-                _PORTED[build] = set(m.group(1).split())
-    return _PORTED[build]
 
 
 def python_runnable(path):
@@ -361,14 +342,6 @@ class CliCase(unittest.TestCase):
         argv = list(entry["argv"]) + list(extra)
         return self.run_cli(*argv, cwd=entry.get("cwd") or self.work, **kw)
 
-    def detached_pythons(self):
-        """The REX_CREW_PYTHON each background start was given, oldest first."""
-        path = self.env.get("REX_CREW_TEST_NO_DETACH")
-        if not path or not os.path.exists(path):
-            return []
-        with open(path) as f:
-            return [json.loads(line).get("python") for line in f if line.strip()]
-
     def detached(self):
         """What the runs would have started in the background, oldest first:
         [{"argv": [...], "cwd": ...}], with argv cut after the build itself,
@@ -381,11 +354,6 @@ class CliCase(unittest.TestCase):
             found = [json.loads(line) for line in f if line.strip()]
         me = os.path.realpath(self.build())
         for d in found:
-            # REX_CREW_PYTHON handed to the start (self_env): an interpreter
-            # that exists. Tests that care read it from detached_pythons().
-            python = d.pop("python", None)
-            if not (python and os.path.isabs(python) and os.access(python, os.X_OK)):
-                self.fail("a detached run isn't given a usable REX_CREW_PYTHON: %r" % (d,))
             # Run as a command (self_command), so its prelude dispatches:
             # never `python3 FILE` while the build is executable.
             if not d["argv"] or os.path.realpath(d["argv"][0]) != me:
@@ -594,37 +562,3 @@ class CliCase(unittest.TestCase):
         root = self.project_dir(name)
         self.ok("init", "--name", name, "--crew", *crew, *extra, cwd=root)
         return root
-
-    # -- known Python differences (cli/known_differences.py) -----------------
-
-    def runs_natively(self, command):
-        """True when the build under test runs command natively (both entry
-        paths do: `python3 bin/rex-crew` execs the native build too), not the
-        Python: REX_CREW_IMPL=python, or an older build's PORTED list."""
-        if (getattr(self, "env", None) or {}).get("REX_CREW_IMPL") == "python":
-            return False
-        ported = ported_commands(self.build())
-        return ported is None or command in ported
-
-    def python_differs(self, key):
-        """True when the command key is about runs on Python here, where the
-        known difference key applies: a case only native passes is skipped
-        (`if self.python_differs(KEY): continue`)."""
-        command, _ = known_differences.entry(key)
-        return not self.runs_natively(command)
-
-
-def python_differs(key):
-    """A test only the native build passes, for the reason in
-    cli/known_differences.py: skipped where the command runs on Python. A
-    key the list doesn't have fails when the module is imported."""
-    command, why = known_differences.entry(key)
-
-    def wrap(test):
-        @functools.wraps(test)
-        def run(self, *args, **kw):
-            if self.python_differs(key):
-                self.skipTest("known Python difference (%s): %s" % (key, why))
-            return test(self, *args, **kw)
-        return run
-    return wrap

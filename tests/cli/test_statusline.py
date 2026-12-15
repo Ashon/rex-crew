@@ -8,7 +8,7 @@ import hashlib
 import json
 import os
 
-from cli.harness import CliCase, python_differs
+from cli.harness import CliCase
 
 NOW = 1767323045.0
 BASE = "printf 'one\\n'; printf 'two\\n'; echo \"$REX_CREW_STATUSLINE\"; cat >/dev/null"
@@ -278,7 +278,6 @@ class BaseRefreshTest(CliCase):
         with open(self.cache + ".in", "rb") as f:
             self.assertEqual(f.read(), data.encode())
 
-    @python_differs("statusline-stdin-not-utf8")
     def test_input_that_isnt_utf8_is_no_input(self):
         data = b'{"session_id": "s 1", "model": {"display_name": "M\xff"}}'
         r = self.ok("statusline", "--claude", "--base", "show", stdin=data,
@@ -291,7 +290,6 @@ class BaseRefreshTest(CliCase):
         with open(cache + ".in", "rb") as f:
             self.assertEqual(f.read(), b"")
 
-    @python_differs("statusline-transcript-not-str")
     def test_a_transcript_path_that_isnt_text_is_none(self):
         # Python's os.path.getsize() takes an int as a file descriptor.
         for path in (0, 1, True, [1], {"a": 1}, 1.5):
@@ -303,7 +301,6 @@ class BaseRefreshTest(CliCase):
                 self.assertEqual(self.refreshes()[before][4],
                                  base_key(BASE, "100", dict(self.INFO, transcript_path="")))
 
-    @python_differs("statusline-base-output-not-utf8")
     def test_output_that_isnt_utf8_is_shown_with_replacement_characters(self):
         os.makedirs(os.path.dirname(self.cache))
         r = self.ok("statusline", "--claude-refresh", self.cache, "--key", "k",

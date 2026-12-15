@@ -13,7 +13,7 @@ use crate::proc::{self, RunError};
 use crate::project::{Locked, Project};
 use crate::pyrepr::{is_space, strip};
 use crate::rex::find_rex;
-use crate::selfstart::{environ, outliving_env, self_command, self_env};
+use crate::selfstart::{environ, outliving_env, self_command};
 use crate::timefmt::{mono, nap};
 
 /// A relay that rejected new code keeps running its old code (CodeWatch).
@@ -165,7 +165,7 @@ fn start_relay(project: &Project, rex_bin: Option<&str>) -> Result<bool> {
         .open(&path)
         .map_err(failed)?;
     let argv = self_command(&["-p", project.selector(), "relay"]);
-    proc::detach(&argv, Some(&project.root), &self_env(env), &log).map_err(|err| FsError {
+    proc::detach(&argv, Some(&project.root), &env, &log).map_err(|err| FsError {
         path: argv[0].clone(),
         err,
     })?;
@@ -374,7 +374,7 @@ pub fn smoke_test() -> Option<String> {
 /// smoke_test() for the command argv (ending in `version`).
 pub fn smoke_run(argv: &[String]) -> Option<String> {
     let mut cmd = Command::new(&argv[0]);
-    cmd.args(&argv[1..]).env_clear().envs(self_env(environ()));
+    cmd.args(&argv[1..]).env_clear().envs(environ());
     // input: empty, so stdin is at its end at once (the Python's DEVNULL).
     match proc::run(cmd, Some(b""), Duration::from_secs(RELAY_CODE_SMOKE)) {
         Err(RunError::Timeout) => Some(format!("`version` took over {}s", RELAY_CODE_SMOKE)),

@@ -55,8 +55,7 @@ use crate::relay::{self, RELAY_TERM_WAIT};
 use crate::rex::{check_pinned_server, find_rex, first_line, run_rex, Rex, World};
 use crate::rows::{member_rows, row_state, QUIET_STATES};
 use crate::selfstart::{
-    environ, own_stub, package_root, self_command, self_env, shlex_quote, update_self,
-    BREW_PREFIXES,
+    environ, own_stub, package_root, self_command, shlex_quote, update_self, BREW_PREFIXES,
 };
 use crate::start::{background_tasks, restart_member};
 use crate::timefmt::{mono, nap, now_iso, wall};
@@ -890,7 +889,7 @@ fn schedule_reload() -> Result<()> {
             path: "/dev/null".into(),
             err,
         })?;
-    proc::detach(&argv, None, &self_env(environ()), &null).map_err(|err| FsError {
+    proc::detach(&argv, None, &environ(), &null).map_err(|err| FsError {
         path: argv[0].clone(),
         err,
     })?;

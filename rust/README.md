@@ -6,11 +6,11 @@ read sections 2 to 5 before changing anything. This file is the working guide: w
 the rules, and how to check your work.
 
 `bin/rex-crew` is a small stub that execs this binary, `libexec/rex-crew-native`, for every command
-(phase 8). The Python it replaced is frozen in `libexec/rex-crew.py` for one release: the stub runs
-it instead under `REX_CREW_IMPL=python`, and the tests and `tests/parity.py` compare the two. Both
-may work on the same files at the same time (a relay of one, a command of the other), so the
-native side still produces the **same bytes** as the Python, except for the decided differences in
-`tests/cli/known_differences.py`.
+(phase 8). The Python it replaced shipped beside it for one release (0.6.0, `REX_CREW_IMPL=python`)
+and is gone since; what it answered lives on in the goldens and fixtures the tests replay. Two
+releases may still work on the same files at once (a relay of one, a command of the other), so
+the native side keeps its file formats byte for byte, and `tests/parity.py` checks a release
+against the one before it.
 
 ## Module map
 
@@ -49,7 +49,7 @@ you send the chunk for review. Don't copy it into a command file.
 | `rexconf.rs` | Rex's init.lua: `rex_config_path`, `rex_loader_problem` (our lines there load a module that is gone) | porter |
 | `ids.rs` | `token(nbytes)` (secrets.token_hex), with the tests' seeded ids (`REX_CREW_TEST_SEED`) | porter |
 | `rex.rs` | `find_rex` (`REX_CREW_TEST_REX_CANDIDATES`, `:`-separated, stands for the places Rex installs to: unset changes nothing, empty is none); `run_rex`, `check_pinned_server`, `Rex::new`/`run`/`close_block`, `block_target`; `Rex::api`, `block_call`, `blocks_index`, `process`, `program_state`, `screen_vt`, `resume_command`, `paste`, `type_text`, `key`; `World` (what Rex has, looked up once per command); `is_shell_process` | dev (`find_rex`), porter (the calls) |
-| `selfstart.rs` | starting rex-crew again through the stub (rule 14): `stable_script`, `self_python`, `self_command`, `self_env`, `outliving_env`; `package_root` (where rex/, skills/ and the plugin manifests are) and `lasting_python` (a Python path that outlives Homebrew upgrades, for init.lua); `cli_name` and `shlex_quote` (what `agents::cli(project)` prints for other agents to run) | dev |
+| `selfstart.rs` | starting rex-crew again through the stub (rule 14): `stable_script`, `self_command`, `outliving_env`; `package_root` (where rex/, skills/ and the plugin manifests are) and `lasting_python` (a Python path that outlives Homebrew upgrades, for init.lua); `cli_name` and `shlex_quote` (what `agents::cli(project)` prints for other agents to run) | dev |
 | `relay.rs` | the relay's files, `relay_running`, `ensure_relay(project, rex_bin, fix_stuck)` and `ensure_relay_locked` (under the project lock, for `close`), `stop_stuck_relay` with the relay log readers, `relay_pid` and `process_command`, `smoke_test`, `request_relay_stop` (`close`'s stop request and wait) (the relay itself is `cmd/relay.rs`: the loop, the outbox, `CodeWatch` and the restart) | porter (dev until phase 4) |
 | `recrew.rs` | what a re-crew leaves for later: `apply_recrew_pending` (the relay's restarts and closes, once each member is idle), `recrew_state`, `recrew_restart`, `old_agent_in_pane`, `role_message`/`tell_role`, `recrew_done_text`; native `recrew`'s plan (`plan_config`, `with_config`), `recrew_diff`, `recrew_lines`, `recrew_pending_label` and `apply_recrew` with `open_new_members` (`cmd/recrew.rs` reads the plan and prints) | porter |
 | `claudeline.rs` | `statusline --claude`'s own parts: `claude_info`, `info_variants`, `base_mode`, the user's own statusLine command (`claude_base_command`), its cache and key (`claude_base_lines`) and the background `claude_base_refresh` | dev |
@@ -63,17 +63,14 @@ Two people never write the same module at the same time.
 
 ## Rules
 
-1. **Parity first.** Each command's behaviour is pinned by black-box tests (`tests/cli/`, golden
-   fixtures in `tests/fixtures/cli/`, pure fixtures in `tests/fixtures/pure/`) **before** it is
-   ported. If something you're about to port isn't pinned, pin it in Python first, as its own
-   chunk.
-2. **Every command is native.** A new command goes in `cmd::TABLE`; the gate test
-   (`tests/cli/test_dispatch.py`) checks the native build has every command the frozen Python's
-   argparse knows.
-3. **The Python is frozen** (the leader, 2026-12-15). `libexec/rex-crew.py` gets no fixes or
-   refactors: the native side defines the behaviour, and where it now differs from the Python on
-   purpose, the difference goes in `tests/cli/known_differences.py` with a test that pins the
-   native side (`@python_differs(KEY)`). The only exceptions are harm to live crews.
+1. **Pinned first.** Each command's behaviour is pinned by black-box tests (`tests/cli/`, golden
+   fixtures in `tests/fixtures/cli/`, pure fixtures in `tests/fixtures/pure/`) **before** it
+   changes. If what you're about to change isn't pinned, pin it first, as its own chunk.
+2. **Every command is native.** A new command goes in `cmd::TABLE`; the gate tests check the
+   native build runs every command its parser takes (`tests/cli/test_dispatch.py`) and keeps
+   every one the Python had (`tests/cli/test_native.py`).
+3. **The native side defines the behaviour** (the leader, 2026-12-15). The Python is gone; a
+   golden or fixture that pinned what it did changes only with a decision, named in the change.
 4. **Never panic.** Every failure is a message and an exit code, as in the Python. No
    `unwrap()` on anything from outside the process (files, env, rex, argv), nor on thread joins
    or locks whose result depends on outside data (`unwrap_or_default()` or a real error instead);
@@ -108,10 +105,8 @@ Two people never write the same module at the same time.
     UTF-8: do what the Python does with such an argument at that call site (an error, or a
     decision recorded in design 4.5), never `to_string_lossy()` on your own.
 14. **Starting rex-crew again goes through the stub.** A relay, a background refresh or a
-    re-exec runs `bin/rex-crew` (`self_command()`/`stable_script()`, with `REX_CREW_PYTHON` set
-    as `self_env()` sets it), never `rex-crew-native` directly: under Homebrew the stub's path
-    outlives an upgrade, and `REX_CREW_IMPL=python` keeps a whole run on the frozen Python.
-    Background starts also honour the `REX_CREW_TEST_NO_DETACH` hook.
+    re-exec runs `bin/rex-crew` (`self_command()`/`stable_script()`), never `rex-crew-native`
+    directly: under Homebrew the stub's path outlives an upgrade. Background starts also honour the `REX_CREW_TEST_NO_DETACH` hook.
 15. **One bad member field never blocks messaging** (the leader, 2026-12-14). Validate a field
     where it is used, not when crew.json is read. `read_member_fields()` (project.rs, and the same
     in the Python) reads a bad "agent", "cwd" or "role" leniently. Only the commands that start a
@@ -130,14 +125,15 @@ rust/install-native                    # release build into libexec/rex-crew-nat
 (cd rust && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test)
 
 python3 tests/run.py                   # the whole suite, against bin/rex-crew (the native build)
-python3 tests/parity.py                # the frozen Python vs the native build, scenario by scenario
+python3 tests/parity.py                # the last release vs this checkout, scenario by scenario
+python3 tests/parity.py --a-ref v0.6.0 # against a given release (built once, with cargo)
 python3 tests/parity.py -k statusline  # one scenario
-/usr/bin/python3 tests/run.py          # also on Apple's 3.9 (the frozen Python's oldest)
+/usr/bin/python3 tests/run.py          # also on Apple's 3.9 (the stub's Python part, the oldest)
 ```
 
 `cargo test` also replays the pure fixtures it has a port for (`json_dumps`, `now_iso`,
-`parse_iso`, `text_width`, `cut_to_width`, `posixpath`, `py_repr`, `short`, `argparse`, ...). A new pure function's fixture goes in `tests/fixtures/pure/NAME.json`, with an
-adapter in `tests/test_fixtures.py` if it isn't a plain function of the frozen Python.
+`parse_iso`, `text_width`, `cut_to_width`, `posixpath`, `py_repr`, `short`, `argparse`, ...). A new pure function's fixture goes in `tests/fixtures/pure/NAME.json`, read by its
+module's cargo test (`tests/test_fixtures.py` checks every table has one).
 
 The Unicode tables come from Python's `unicodedata`, whose version follows the Python (3.9 has
 Unicode 13, 3.12 has 15). They are generated with the pinned 3.12; a character whose width
@@ -162,7 +158,7 @@ The crew that builds rex-crew runs on rex-crew, so a slip here breaks the tools 
   real home up). Anything you run by hand must do it too: the guard isn't there.
 - **End-to-end tests (`tests/e2e/`) use a throwaway Rex server.** Run them with
   `env -u REX_SERVER -u REX_BLOCK -u REX_SESSION -u REX_CREW_PROJECT -u REX_CREW_NAME` and
-  every other `REX_CREW_*` your shell has (`REX_CREW_HOME`, `REX_CREW_IMPL`, `REX_CREW_PYTHON`...:
+  every other `REX_CREW_*` your shell has (`REX_CREW_HOME`, `REX_CREW_CONFIG_HOME`...:
   `for v in $(env | grep -o '^REX_CREW_[A-Z_]*'); do unset $v; done`), check `rex whoami` answers from the throwaway server before anything writes, put the stub's directory
   first on PATH in the panes' shells, and close the tabs, relays and agent sessions a test starts.
 - Never type into another pane; stop only the programs you started.
@@ -172,6 +168,6 @@ The crew that builds rex-crew runs on rex-crew, so a slip here breaks the tools 
 1. Read its Rust and its tests. If the change isn't pinned yet, pin it first (rule 1).
 2. A command's options are an `args::Spec`, with its usage lines and help as `rex-crew NAME -h`
    prints them. Find the crew with `cmd::resolve(inv)` and end with `cmd::ended(result)`.
-3. `tests/run.py` and `parity.py` green. A change that makes the native side differ from the
-   frozen Python on purpose names its known difference (rule 3).
+3. `tests/run.py` and `parity.py` green. A change to what a golden pinned names its decision
+   (rule 3); parity against the last release shows every other difference.
 4. Send the chunk for review.

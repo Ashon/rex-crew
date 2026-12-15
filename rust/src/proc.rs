@@ -64,9 +64,7 @@ pub fn text(bytes: &[u8]) -> String {
 /// OSError Popen raises (no such program, a cwd that's gone).
 ///
 /// With REX_CREW_TEST_NO_DETACH=FILE nothing starts: a line
-/// {"argv", "cwd", "python"} (python: env's REX_CREW_PYTHON) goes to FILE,
-/// as the Python's detach() writes it. A FILE that can't be written ends
-/// the run (the Python raises RuntimeError).
+/// {"argv", "cwd"} goes to FILE. A FILE that can't be written ends the run.
 pub fn detach(
     argv: &[String],
     cwd: Option<&str>,
@@ -74,13 +72,9 @@ pub fn detach(
     log: &File,
 ) -> std::io::Result<()> {
     if let Some(path) = crate::paths::var_set("REX_CREW_TEST_NO_DETACH") {
-        let python = env
-            .get(&OsString::from("REX_CREW_PYTHON"))
-            .map(|p| p.to_string_lossy().into_owned());
         let mut record = serde_json::Map::new();
         record.insert("argv".into(), argv.iter().cloned().collect());
         record.insert("cwd".into(), cwd.map(str::to_string).into());
-        record.insert("python".into(), python.into());
         let line = crate::jsonfmt::dumps(
             &serde_json::Value::Object(record),
             crate::jsonfmt::Shape::CompactAscii,

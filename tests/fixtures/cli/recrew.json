@@ -574,8 +574,7 @@
    },
    "code": 0,
    "out": "re-crew demo (dry run; nothing changed):\n  ~ dev          effort xhigh (from {claude}/settings.json) -> max; restart now, session resumed\n  ~ rev          effort - -> max; restart pending (now working), session resumed\n  = oc           unchanged\n  = sh           unchanged\n  leader effort xhigh (from {claude}/settings.json) -> high: applies when the leader restarts (re-crew doesn't restart it)\n  leader model - -> opus: applies when the leader restarts (re-crew doesn't restart it)\n  note: dev runs at effort max, the costliest; keep it only if asked\n  note: rev runs at effort max, the costliest; keep it only if asked\n",
-   "err": "",
-   "known": "recrew-effort-note-no-effort-agent"
+   "err": ""
   },
   {
    "name": "the defaults and the leader (--json)",
@@ -611,8 +610,7 @@
    },
    "code": 0,
    "out": "{\n  \"diff\": {\n    \"added\": [],\n    \"removed\": [],\n    \"changed\": [\n      {\n        \"name\": \"dev\",\n        \"fields\": {\n          \"effort\": [\n            \"xhigh (from {claude}/settings.json)\",\n            \"max\"\n          ]\n        },\n        \"fresh\": false,\n        \"cd\": null\n      },\n      {\n        \"name\": \"rev\",\n        \"fields\": {\n          \"effort\": [\n            null,\n            \"max\"\n          ]\n        },\n        \"fresh\": false,\n        \"cd\": null\n      }\n    ],\n    \"role\": [],\n    \"same\": [\n      \"oc\",\n      \"sh\"\n    ],\n    \"leader\": {\n      \"effort\": [\n        \"xhigh (from {claude}/settings.json)\",\n        \"high\"\n      ],\n      \"model\": [\n        null,\n        \"opus\"\n      ]\n    }\n  },\n  \"states\": {\n    \"dev\": \"idle\",\n    \"rev\": \"working\"\n  },\n  \"notes\": [\n    \"dev runs at effort max, the costliest; keep it only if asked\",\n    \"rev runs at effort max, the costliest; keep it only if asked\"\n  ],\n  \"dry_run\": true\n}\n",
-   "err": "",
-   "known": "recrew-effort-note-no-effort-agent"
+   "err": ""
   },
   {
    "name": "args",
@@ -646,8 +644,7 @@
    },
    "code": 0,
    "out": "re-crew demo (dry run; nothing changed):\n  ~ dev          args - -> --model haiku --append-system-prompt 'be brief'; restart now, session resumed\n  = rev          unchanged\n  = oc           unchanged\n  = sh           unchanged\n",
-   "err": "",
-   "known": "recrew-args-shell-words"
+   "err": ""
   },
   {
    "name": "a name that isn't a string",
@@ -666,8 +663,7 @@
    },
    "code": 1,
    "out": "",
-   "err": "rex-crew: plan: each member is a JSON object with a \"name\" (a string)\n",
-   "known": "recrew-member-name-not-str"
+   "err": "rex-crew: plan: each member is a JSON object with a \"name\" (a string)\n"
   },
   {
    "name": "a role that isn't a string",
@@ -688,8 +684,7 @@
    },
    "code": 1,
    "out": "",
-   "err": "rex-crew: plan: dev's role must be a string\n",
-   "known": "recrew-role-not-str"
+   "err": "rex-crew: plan: dev's role must be a string\n"
   }
  ]
 }

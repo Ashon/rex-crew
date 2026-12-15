@@ -24,7 +24,7 @@ use crate::out;
 use crate::paths::{join, state_home, var};
 use crate::proc;
 use crate::rex::{find_rex, Rex};
-use crate::selfstart::{outliving_env, self_command, self_env};
+use crate::selfstart::{outliving_env, self_command};
 use crate::timefmt::{mono, nap, wall};
 
 const USAGE: &str = "usage: rex-crew cycle [-h] [--block BLOCK] [--session SESSION] [--no-hosts]
@@ -132,7 +132,7 @@ fn refresh_in_background() {
     let _ = proc::detach(
         &self_command(&["cycle", "--refresh"]),
         None,
-        &self_env(outliving_env()),
+        &outliving_env(),
         &devnull,
     );
 }

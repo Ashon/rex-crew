@@ -37,7 +37,7 @@ use crate::recrew::{apply_recrew_pending, recrew_done_text};
 use crate::relay::{drop_relay_stop, relay_lock_path, relay_stop_path, smoke_run, smoke_test};
 use crate::rex::{Rex, World};
 use crate::rows::{member_rows, remember_launched};
-use crate::selfstart::{environ, self_command, self_env, stable_script};
+use crate::selfstart::{environ, self_command, stable_script};
 use crate::sessions::sync_sessions;
 use crate::snapshot::write_snapshot;
 use crate::tabs::project_window;
@@ -323,7 +323,7 @@ fn restart_relay(lock: File) -> Result<()> {
     let err = Command::new(&argv[0])
         .args(&argv[1..])
         .env_clear()
-        .envs(self_env(environ()))
+        .envs(environ())
         .exec();
     Err(FsError {
         path: argv[0].clone(),

@@ -9,10 +9,8 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
-from importlib.machinery import SourceFileLoader
 
 # Never this pane's Rex: no REX_* reaches rex or rex-crew from here.
 for _k in [k for k in os.environ if k.startswith("REX_")]:
@@ -20,21 +18,46 @@ for _k in [k for k in os.environ if k.startswith("REX_")]:
 os.environ["REX_CREW_HOSTS"] = ""
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-# The frozen Python beside the build (bin/rex-crew runs it under REX_CREW_IMPL=python).
 BUILD = os.path.realpath(os.environ.get("REX_CREW_TEST_BIN")
                          or os.path.join(ROOT, "bin", "rex-crew"))
-rc = SourceFileLoader("rexcrew_e2e", os.path.join(os.path.dirname(os.path.dirname(BUILD)),
-                                                  "libexec", "rex-crew.py")).load_module()
+LUA_DIR = os.path.join(os.path.dirname(os.path.dirname(BUILD)), "rex")  # rex_lua_dir()
+with open(BUILD) as _f:
+    VERSION = re.search(r'^VERSION = "([^"]+)"$', _f.read(), re.M).group(1)
+MARKER = "-- rex-crew: managed line"
+APP_CLI = "Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"  # rex.rs
 
 
 def rex_cli():
-    """The Rex CLI that rex-crew would use, or None."""
+    """The Rex CLI where rex-crew's find_rex() looks (REX_BIN aside: no REX_*
+    is set here), or None."""
+    for found in (shutil.which("rex"), "/Applications/" + APP_CLI,
+                  os.path.expanduser("~/Applications/" + APP_CLI)):
+        if found and os.access(found, os.X_OK):
+            return found
+    return None
+
+
+def lua_quote(text):
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+
+
+def written_loader_lines(rex):
+    """The lines `install-rex --no-reload` writes into an init.lua (REX_CONFIG,
+    in a temporary home): the build's own loader for LUA_DIR."""
+    home = tempfile.mkdtemp(prefix="rex-crew-lua-home-")
     try:
-        found = rc.find_rex()
-    except rc.CrewError:
-        return None
-    found = shutil.which(found) or found
-    return found if os.access(found, os.X_OK) else None
+        init = os.path.join(home, "init.lua")
+        env = {"PATH": "/usr/bin:/bin", "HOME": home, "REX_CONFIG": init, "REX_BIN": rex,
+               "REX_CREW_HOME": os.path.join(home, "state"),
+               "REX_CREW_CONFIG_HOME": os.path.join(home, "config"), "REX_CREW_HOSTS": ""}
+        p = subprocess.run([BUILD, "install-rex", "--no-reload"], capture_output=True,
+                           text=True, env=env, timeout=60)
+        if p.returncode != 0:
+            raise AssertionError("install-rex: %s%s" % (p.stdout, p.stderr))
+        with open(init) as f:
+            return [line for line in f.read().splitlines() if line.endswith(MARKER)]
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
 
 
 @unittest.skipUnless(rex_cli(), "no Rex CLI found")
@@ -43,9 +66,14 @@ class RexConfigCheckTest(unittest.TestCase):
 
     USER = 'rex.action{ name = "user_%s", title = "User %s", run = function() end }\n'
 
+    @classmethod
+    def setUpClass(cls):
+        cls.rex = rex_cli()
+        cls.lines = written_loader_lines(cls.rex)
+        assert any(lua_quote(LUA_DIR + "/?.lua;") in l for l in cls.lines), cls.lines
+
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="rex-crew-lua-")
-        self.rex = rex_cli()
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -67,10 +95,12 @@ class RexConfigCheckTest(unittest.TestCase):
         return report, rules
 
     def loader(self, lua_dir):
-        return "\n".join(rc.rex_loader_lines(lua_dir, sys.executable, self.rex)) + "\n"
+        """The build's loader lines, pointed at lua_dir."""
+        here, there = lua_quote(LUA_DIR + "/?.lua;"), lua_quote(lua_dir + "/?.lua;")
+        return "\n".join(l.replace(here, there) for l in self.lines) + "\n"
 
     def test_loads_in_place(self):
-        report, rules = self.check(self.loader(rc.rex_lua_dir()))
+        report, rules = self.check(self.loader(LUA_DIR))
         self.assertEqual(rules, ["rexcrew_codex", "rexcrew_opencode"])
         self.assertEqual(report["diagnostics"], [])
 
@@ -92,9 +122,9 @@ class RexConfigCheckTest(unittest.TestCase):
         """What rexd's index does for the plugin, with this checkout as its folder."""
         return ('rexd = { plugin = { id = "ashon.rex-crew", version = %s, dir = %s, '
                 'options = %s } }\ndofile(%s)\n' % (
-                    rc.lua_quote(rc.VERSION), rc.lua_quote(os.path.dirname(rc.rex_lua_dir())),
+                    lua_quote(VERSION), lua_quote(os.path.dirname(LUA_DIR)),
                     options,
-                    rc.lua_quote(os.path.join(rc.rex_lua_dir(), "config.lua"))))
+                    lua_quote(os.path.join(LUA_DIR, "config.lua"))))
 
     def crew_open_source(self, report):
         return [a["source"] for a in report["actions"] if a["name"] == "crew_open"][0]
@@ -108,14 +138,14 @@ class RexConfigCheckTest(unittest.TestCase):
 
     def test_rexd_and_init_lua_both(self):
         rexd = self.rexd()
-        for body in (rexd + self.loader(rc.rex_lua_dir()), self.loader(rc.rex_lua_dir()) + rexd):
+        for body in (rexd + self.loader(LUA_DIR), self.loader(LUA_DIR) + rexd):
             report, rules = self.check(body)
             self.assertEqual(rules, ["rexcrew_codex", "rexcrew_opencode"])
             self.assertEqual(report["diagnostics"], [])  # no "already defined" warning
 
 
     def test_defines_list_action_and_binds_the_picker(self):
-        report, _ = self.check(self.loader(rc.rex_lua_dir()))
+        report, _ = self.check(self.loader(LUA_DIR))
         names = [a["name"] for a in report["actions"]]
         for name in ("crew_projects", "crew_overview", "crew_next", "crew_prev"):
             self.assertIn(name, names)
@@ -154,17 +184,17 @@ class RexConfigCheckTest(unittest.TestCase):
     def test_leaves_a_key_the_user_bound_alone(self):
         # The default key, written another way, already bound by the user.
         user = 'rex.bind("Cmd+Shift+K", "pane.split", { direction = "down" })\n'
-        report, _ = self.check(user + self.loader(rc.rex_lua_dir()))
+        report, _ = self.check(user + self.loader(LUA_DIR))
         self.assertEqual(report["bindings"], 1)  # only the user's
         self.assertIn("already bound to pane.split", self.crew_open_description(report))
         self.assertIn("key = ...", self.crew_open_description(report))
         # A sequence that starts with the key counts too.
         report, _ = self.check('rex.bind("shift+cmd+k>x", "pane.zoom")\n'
-                               + self.loader(rc.rex_lua_dir()))
+                               + self.loader(LUA_DIR))
         self.assertEqual(report["bindings"], 1)
         # The user's alt+cmd+o (the old default) leaves the new default free.
         report, _ = self.check('rex.bind("alt+cmd+o", "pane.split", { direction = "down" })\n'
-                               + self.loader(rc.rex_lua_dir()))
+                               + self.loader(LUA_DIR))
         self.assertEqual(report["bindings"], 2)
         self.assertNotIn("already bound", self.crew_open_description(report))
 

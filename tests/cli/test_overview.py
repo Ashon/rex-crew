@@ -8,7 +8,7 @@ import json
 import os
 import time
 
-from cli.harness import CliCase, python_differs
+from cli.harness import CliCase
 
 NOW = 1767323045.0  # the virtual clock
 DAY = 86400
@@ -92,7 +92,6 @@ class LocalOverviewTest(OverviewCase):
             line("eps", "local", "1 working · 2 idle"), crew_line(crew),
             line("delta", "local", "closed"), crew_line(crew)])
 
-    @python_differs("overview-mailbox-unreadable")
     def test_a_mailbox_it_cant_read_is_no_mail(self):
         # It was a traceback (IsADirectoryError from unread_mail_count).
         self.init_crew("alpha")

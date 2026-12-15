@@ -10,7 +10,7 @@ import os
 import subprocess
 
 from cli import test_write_commands as w
-from cli.harness import Result, python_differs
+from cli.harness import Result
 
 
 class RecrewCase(w.FakeTabCase):
@@ -75,8 +75,6 @@ class PlanRefusalTest(RecrewCase):
                                    "plan: bad member name %s %s" % (shown, bad))
         self.assertRefused({"crew": [{"name": "dev"}, {"name": "dev"}]},
                            "plan: dev appears twice")
-        if self.python_differs("recrew-member-name-not-str"):
-            return  # the rest is native only
         shape = "plan: each member is a JSON object with a \"name\" (a string)"
         for spec in ({"name": 5}, {"name": ["dev"]}, {"name": None}, {"agent": "codex"}, "dev",
                      ["dev"]):
@@ -95,7 +93,6 @@ class PlanRefusalTest(RecrewCase):
             self.assertRefused({"crew": [{"name": "dev", "args": args}]},
                                "plan: dev's args must be a list of strings")
 
-    @python_differs("recrew-role-not-str")
     def test_a_role_must_be_a_string(self):
         # It was written to crew.json as it came (5, a list, an object).
         for role in (5, ["a", "b"], {"x": 1}, True):
@@ -132,7 +129,6 @@ class PlanRefusalTest(RecrewCase):
         self.assertTrue(r.err.startswith("rex-crew: the plan is not valid JSON: "), r.err)
         self.assertEqual(r.err.count("\n"), 1)
 
-    @python_differs("recrew-plan-not-utf8")
     def test_a_plan_that_isnt_utf8(self):
         # From a file it was a UnicodeDecodeError traceback (the locale's
         # encoding); from stdin it got as far as the name check.
@@ -226,7 +222,6 @@ class PlanToConfigTest(RecrewCase):
                       r.out)
         self.assertEqual(self.member("dev"), {"name": "dev", "agent": "shell", "role": ""})
 
-    @python_differs("recrew-args-shell-words")
     def test_args_crew_json_holds_that_arent_strings(self):
         # A crew.json edited by hand: shown as JSON (shell words were a traceback).
         self.edit_crew("demo", lambda c: c["crew"][0].update(args=[1, "--x"]))
