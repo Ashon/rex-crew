@@ -318,8 +318,9 @@ fn mail(inv: &Invocation, args: &args::Args) -> Result<()> {
     Ok(())
 }
 
-pub fn run(inv: &Invocation) {
-    let spec = Spec::new(USAGE, HELP)
+/// The command's parser (tests/fixtures/pure/argparse.json pins it).
+pub fn spec() -> Spec {
+    Spec::new(USAGE, HELP)
         .arg(
             Arg::pos("action")
                 .maybe()
@@ -327,8 +328,11 @@ pub fn run(inv: &Invocation) {
         )
         .arg(Arg::pos("id").maybe())
         .arg(Arg::opt(&["-n", "--lines"]).int().default(Val::Int(50)))
-        .arg(Arg::flag(&["--json"]));
-    let args = args::parse_or_exit(&spec, &inv.rest);
+        .arg(Arg::flag(&["--json"]))
+}
+
+pub fn run(inv: &Invocation) {
+    let args = args::parse_or_exit(&spec(), &inv.rest);
     super::ended(mail(inv, &args));
 }
 

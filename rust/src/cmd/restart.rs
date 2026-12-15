@@ -62,12 +62,16 @@ fn restart(inv: &Invocation, name: &OsStr, fresh: bool, force: bool) -> Result<(
     Ok(())
 }
 
-pub fn run(inv: &Invocation) {
-    let spec = Spec::new(USAGE, HELP)
+/// The command's parser (tests/fixtures/pure/argparse.json pins it).
+pub fn spec() -> Spec {
+    Spec::new(USAGE, HELP)
         .arg(Arg::pos("name"))
         .arg(Arg::flag(&["--fresh"]))
-        .arg(Arg::flag(&["--force"]));
-    let args = args::parse_or_exit(&spec, &inv.rest);
+        .arg(Arg::flag(&["--force"]))
+}
+
+pub fn run(inv: &Invocation) {
+    let args = args::parse_or_exit(&spec(), &inv.rest);
     let name = args.text("name").unwrap_or_default().to_os_string();
     super::ended(restart(inv, &name, args.flag("fresh"), args.flag("force")));
 }

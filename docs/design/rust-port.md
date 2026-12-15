@@ -678,7 +678,10 @@ implementation**. Today 137 test lines go through `cli()` or `main()`; the rest 
    its own `rust/install-native`; by default the newest `v*` tag before HEAD) and B this
    checkout. What the Python answered stays pinned in the goldens, the pure fixtures (cargo
    tests; `tests/test_fixtures.py` checks each has one, and still checks `argparse.json`
-   against real argparse with the Python's parser classes), and
+   against real argparse with the Python's parser classes; its specs are the commands' own,
+   `rex-crew-native --specs`, which `tests/gen_argparse.py` reads and `cmd::tests` checks it
+   holds exactly, so a command added, dropped or given new options without the fixture fails,
+   and `test_dispatch` checks the command list against it), and
    `tests/fixtures/frozen_python_argv.json` (its exit codes and usage errors for odd command
    lines, captured on 3.9 when it went). `tests/cli/native.py` `stage()` copies a build with
    its native binary and `rex/`, for tests that change one of them. Tests about the stub

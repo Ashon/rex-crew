@@ -65,11 +65,15 @@ fn remove(inv: &Invocation, name: &OsStr, close: bool) -> Result<()> {
     }
 }
 
-pub fn run(inv: &Invocation) {
-    let spec = Spec::new(USAGE, HELP)
+/// The command's parser (tests/fixtures/pure/argparse.json pins it).
+pub fn spec() -> Spec {
+    Spec::new(USAGE, HELP)
         .arg(Arg::pos("name"))
-        .arg(Arg::flag(&["--close"]));
-    let args = args::parse_or_exit(&spec, &inv.rest);
+        .arg(Arg::flag(&["--close"]))
+}
+
+pub fn run(inv: &Invocation) {
+    let args = args::parse_or_exit(&spec(), &inv.rest);
     let name = args.text("name").unwrap_or_default().to_os_string();
     super::ended(remove(inv, &name, args.flag("close")));
 }

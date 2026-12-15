@@ -122,12 +122,16 @@ fn set(inv: &Invocation, args: &Args) -> Result<()> {
     Ok(())
 }
 
-pub fn run(inv: &Invocation) {
-    let spec = Spec::new(USAGE, HELP)
+/// The command's parser (tests/fixtures/pure/argparse.json pins it).
+pub fn spec() -> Spec {
+    Spec::new(USAGE, HELP)
         .arg(Arg::pos("key").choices(&["effort", "model"]))
         .arg(Arg::pos("value"))
         .arg(Arg::opt(&["--for"]).dest("target").metavar("NAME"))
-        .arg(Arg::opt(&["--agent"]));
-    let args = args::parse_or_exit(&spec, &inv.rest);
+        .arg(Arg::opt(&["--agent"]))
+}
+
+pub fn run(inv: &Invocation) {
+    let args = args::parse_or_exit(&spec(), &inv.rest);
     super::ended(set(inv, &args));
 }

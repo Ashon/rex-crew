@@ -34,8 +34,12 @@ fn config(inv: &Invocation, path: bool) -> Result<()> {
     Ok(())
 }
 
+/// The command's parser (tests/fixtures/pure/argparse.json pins it).
+pub fn spec() -> Spec {
+    Spec::new(USAGE, HELP).arg(Arg::flag(&["--path"]))
+}
+
 pub fn run(inv: &Invocation) {
-    let spec = Spec::new(USAGE, HELP).arg(Arg::flag(&["--path"]));
-    let args = args::parse_or_exit(&spec, &inv.rest);
+    let args = args::parse_or_exit(&spec(), &inv.rest);
     super::ended(config(inv, args.flag("path")));
 }

@@ -85,6 +85,9 @@ pub struct Arg {
     choices: Vec<String>,
     default: Val,
     help: bool,
+    /// help=argparse.SUPPRESS: left out of the usage (which the command's
+    /// USAGE text already is); kept so the spec says all its parser did.
+    hidden: bool,
 }
 
 impl Arg {
@@ -99,6 +102,7 @@ impl Arg {
             choices: Vec::new(),
             default,
             help: false,
+            hidden: false,
         }
     }
 
@@ -175,7 +179,14 @@ impl Arg {
         self
     }
 
-    /// The name an error gives a positional.
+    /// help=argparse.SUPPRESS: an option the usage doesn't show.
+    pub fn hidden(mut self) -> Arg {
+        self.hidden = true;
+        self
+    }
+
+    /// The name an error gives a positional (an option's shows only in the
+    /// usage, which the command's USAGE text already is).
     pub fn metavar(mut self, metavar: &str) -> Arg {
         self.metavar = Some(metavar.to_string());
         self
@@ -254,6 +265,93 @@ impl Spec {
     pub fn intermixed(mut self) -> Spec {
         self.intermixed = true;
         self
+    }
+
+    /// The spec as tests/fixtures/pure/argparse.json holds it, close to the
+    /// add_argument calls of the parser it stands for: {"command", "usage",
+    /// "args", "exclusive"?, "intermixed"?}, each arg {"pos"|"opt", "flag"?,
+    /// "append"?, "nargs"?, "choices"?, "type"?, "default"?, "dest"?,
+    /// "metavar"?, "hidden"?}, with only what differs from argparse's own
+    /// default. `rex-crew-native --specs` prints every command's, which
+    /// tests/gen_argparse.py turns into the fixture's argparse answers.
+    pub fn fixture(&self, command: &str) -> serde_json::Value {
+        use serde_json::{json, Map, Value};
+        let mut args = Vec::new();
+        for a in self.args.iter().filter(|a| !a.help) {
+            let mut m = Map::new();
+            let flags: Vec<&str> = a.flags.iter().map(String::as_str).collect();
+            if a.positional() {
+                m.insert("pos".into(), json!(a.dest));
+            } else {
+                m.insert("opt".into(), json!(flags));
+            }
+            if a.nargs == Nargs::Zero {
+                m.insert("flag".into(), json!(true));
+            }
+            if a.append {
+                m.insert("append".into(), json!(true));
+            }
+            let nargs = match a.nargs {
+                Nargs::Maybe => Some("?"),
+                Nargs::Star => Some("*"),
+                Nargs::Plus => Some("+"),
+                Nargs::Zero | Nargs::One => None,
+            };
+            if let Some(n) = nargs {
+                m.insert("nargs".into(), json!(n));
+            }
+            if !a.choices.is_empty() {
+                m.insert("choices".into(), json!(a.choices));
+            }
+            let kind = match a.kind {
+                Type::Int => Some("int"),
+                Type::Seconds => Some("positive_seconds"),
+                Type::Text => None,
+            };
+            if let Some(k) = kind {
+                m.insert("type".into(), json!(k));
+            }
+            let default = match &a.default {
+                Val::Text(t) => Some(json!(t.to_string_lossy())),
+                Val::Int(n) => Some(json!(n)),
+                Val::Num(n) => Some(json!(n)),
+                Val::List(l) => Some(json!(l
+                    .iter()
+                    .map(|w| w.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>())),
+                Val::None | Val::Flag(_) => None,
+            };
+            if let Some(d) = default {
+                m.insert("default".into(), d);
+            }
+            // A positional's dest is its name ("pos" above).
+            if !a.positional() && a.dest != Arg::dest_of(&flags) {
+                m.insert("dest".into(), json!(a.dest));
+            }
+            if let Some(mv) = &a.metavar {
+                m.insert("metavar".into(), json!(mv));
+            }
+            if a.hidden {
+                m.insert("hidden".into(), json!(true));
+            }
+            args.push(Value::Object(m));
+        }
+        let mut spec = Map::new();
+        spec.insert("command".into(), json!(command));
+        spec.insert("usage".into(), json!(self.usage));
+        spec.insert("args".into(), Value::Array(args));
+        if !self.exclusive.is_empty() {
+            let groups: Vec<Vec<&str>> = self
+                .exclusive
+                .iter()
+                .map(|g| g.iter().map(|&i| self.args[i].flags[0].as_str()).collect())
+                .collect();
+            spec.insert("exclusive".into(), json!(groups));
+        }
+        if self.intermixed {
+            spec.insert("intermixed".into(), json!(true));
+        }
+        Value::Object(spec)
     }
 
     fn find_flag(&self, flag: &[u8]) -> Option<usize> {

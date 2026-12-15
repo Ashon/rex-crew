@@ -5,9 +5,10 @@ native build's pure functions and what the frozen Python gave for them, checked
 against both until the Python was removed (0.6.x). vt/*.vt are raw `format vt`
 screens. What is left here is the fixtures' own bookkeeping (each table names
 its function, a cargo test reads it, every screen is used) and argparse.json,
-whose oracle is real argparse rather than the Python: the specs, the frozen
-Python's parsers as they were, built with its own parser classes (copied
-below), must still give each case's answer.
+whose oracle is real argparse rather than the Python: the specs, the native
+commands' own parsers (`rex-crew-native --specs`; cargo test checks the fixture
+holds exactly those), built with the frozen Python's parser classes (copied
+below), must still give each case's answer and each spec's usage.
 """
 
 import argparse

@@ -240,8 +240,9 @@ fn init(args: &Args) -> Result<()> {
     Ok(())
 }
 
-pub fn run(inv: &Invocation) {
-    let spec = Spec::new(USAGE, HELP)
+/// The command's parser (tests/fixtures/pure/argparse.json pins it).
+pub fn spec() -> Spec {
+    Spec::new(USAGE, HELP)
         .arg(Arg::flag(&["--in-repo"]))
         .arg(Arg::opt(&["--name"]))
         .arg(Arg::opt(&["--leader"]).default(Val::Text("claude".into())))
@@ -249,7 +250,10 @@ pub fn run(inv: &Invocation) {
         .arg(Arg::opt(&["--root"]))
         .arg(Arg::flag(&["--force"]))
         .arg(Arg::opt(&["--effort"]))
-        .arg(Arg::opt(&["--model"]));
-    let args = args::parse_or_exit(&spec, &inv.rest);
+        .arg(Arg::opt(&["--model"]))
+}
+
+pub fn run(inv: &Invocation) {
+    let args = args::parse_or_exit(&spec(), &inv.rest);
     super::ended(init(&args));
 }

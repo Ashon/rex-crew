@@ -349,8 +349,9 @@ fn cmd_projects(
     Ok(())
 }
 
-pub fn run(inv: &Invocation) {
-    let spec = Spec::new(USAGE, HELP)
+/// The command's parser (tests/fixtures/pure/argparse.json pins it).
+pub fn spec() -> Spec {
+    Spec::new(USAGE, HELP)
         .arg(Arg::flag(&["--all-hosts"]))
         .arg(Arg::opt(&["--host"]).append().metavar("HOST"))
         .arg(
@@ -359,8 +360,11 @@ pub fn run(inv: &Invocation) {
                 .default(Val::Num(HOST_TIMEOUT)),
         )
         .arg(Arg::flag(&["--tabs"]))
-        .arg(Arg::flag(&["--json"]));
-    let args = args::parse_or_exit(&spec, &inv.rest);
+        .arg(Arg::flag(&["--json"]))
+}
+
+pub fn run(inv: &Invocation) {
+    let args = args::parse_or_exit(&spec(), &inv.rest);
     let result = (|| {
         let mut named = Vec::new();
         for h in args.list("host").unwrap_or_default() {

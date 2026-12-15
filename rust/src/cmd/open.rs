@@ -242,8 +242,9 @@ fn open_remote(inv: &Invocation, ask: &Ask, host: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn run(inv: &Invocation) {
-    let spec = Spec::new(USAGE, HELP)
+/// The command's parser (tests/fixtures/pure/argparse.json pins it).
+pub fn spec() -> Spec {
+    Spec::new(USAGE, HELP)
         .arg(Arg::pos("name").maybe())
         .arg(Arg::opt(&["--session"]))
         .arg(Arg::opt(&["--client"]))
@@ -251,8 +252,11 @@ pub fn run(inv: &Invocation) {
         .arg(Arg::flag(&["--fresh"]))
         .arg(Arg::opt(&["--host"]))
         .arg(Arg::opt(&["--timeout"]).seconds())
-        .arg(Arg::flag(&["--json"]));
-    let args = args::parse_or_exit(&spec, &inv.rest);
+        .arg(Arg::flag(&["--json"]))
+}
+
+pub fn run(inv: &Invocation) {
+    let args = args::parse_or_exit(&spec(), &inv.rest);
     let result = (|| {
         let ask = Ask {
             name: utf8(args.text("name"), "the project's name")?,

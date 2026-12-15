@@ -112,12 +112,16 @@ fn log(inv: &Invocation, lines: i64, pending: bool, json: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn run(inv: &Invocation) {
-    let spec = Spec::new(USAGE, HELP)
+/// The command's parser (tests/fixtures/pure/argparse.json pins it).
+pub fn spec() -> Spec {
+    Spec::new(USAGE, HELP)
         .arg(Arg::opt(&["-n", "--lines"]).int().default(Val::Int(20)))
         .arg(Arg::flag(&["--pending"]))
-        .arg(Arg::flag(&["--json"]));
-    let args = args::parse_or_exit(&spec, &inv.rest);
+        .arg(Arg::flag(&["--json"]))
+}
+
+pub fn run(inv: &Invocation) {
+    let args = args::parse_or_exit(&spec(), &inv.rest);
     super::ended(log(
         inv,
         args.int("lines").unwrap_or(20),

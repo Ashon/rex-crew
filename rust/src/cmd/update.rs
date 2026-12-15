@@ -2780,8 +2780,9 @@ fn update(
     Ok(())
 }
 
-pub fn run(inv: &Invocation) {
-    let spec = Spec::new(USAGE, HELP)
+/// The command's parser (tests/fixtures/pure/argparse.json pins it).
+pub fn spec() -> Spec {
+    Spec::new(USAGE, HELP)
         .arg(Arg::flag(&["--check"]))
         .arg(Arg::flag(&["--restart-idle"]))
         .arg(Arg::flag(&["--all-projects"]))
@@ -2794,10 +2795,13 @@ pub fn run(inv: &Invocation) {
                 .default(args::Val::Num(UPDATE_HOST_TIMEOUT)),
         )
         .arg(Arg::flag(&["--json"]))
-        .arg(Arg::flag(&["--reload-later"]))
-        .arg(Arg::flag(&["--reload-now"]))
-        .arg(Arg::flag(&["--reload-report"]));
-    let args = args::parse_or_exit(&spec, &inv.rest);
+        .arg(Arg::flag(&["--reload-later"]).hidden())
+        .arg(Arg::flag(&["--reload-now"]).hidden())
+        .arg(Arg::flag(&["--reload-report"]).hidden())
+}
+
+pub fn run(inv: &Invocation) {
+    let args = args::parse_or_exit(&spec(), &inv.rest);
     // -p matters only to --restart-idle (its project).
     let project = super::project_arg(inv)
         .map(|p| p.map(str::to_string))

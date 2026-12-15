@@ -8,10 +8,11 @@ every Python.
 
 Run it with Python 3.9 (the native side follows 3.9's reading); --other is a
 later Python. Cases both read alike go to "cases", the rest to "cases_3_9".
-A command's spec is the frozen Python's parser for it as argparse.json holds
-it (the Python, and with it build_parser(), went in 0.6.x): a command that
-takes new options needs its spec edited there by hand, to what its native
-Spec (rust/src/args.rs) says.
+A command's spec is its native parser, its file's spec() (rust/src/cmd/), as
+`libexec/rex-crew-native --specs` prints it: build first (rust/install-native).
+cargo test (cmd::tests) checks that the fixture holds exactly these, so a
+command added, removed or given new options needs this run again, and command
+lines for it in ARGV below.
 
     /usr/bin/python3 tests/gen_argparse.py --fuzz OUT.json N SEED
     REX_CREW_ARGPARSE_FIXTURE=OUT.json cargo test args::tests::fixture
@@ -45,9 +46,19 @@ def spec(command, args, exclusive=None):
     SPECS[command] = s
     return s
 
-# The commands' parsers, as the fixture holds them (once read from the frozen
-# Python's build_parser()).
-SPECS.update((k, v) for k, v in tf.load("argparse")["specs"].items() if k != "many")
+# The commands' parsers, from the native build itself.
+from cli import native  # noqa: E402
+NATIVE = native.native_bin()
+_why = native.stale(NATIVE)
+if _why:
+    sys.exit("%s: run rust/install-native first" % _why)
+# --specs reads nothing, but it runs as tests/guard.py wants every start: with
+# a home of its own, a rex that isn't the real one and no real REX_* variables.
+import tempfile  # noqa: E402
+with tempfile.TemporaryDirectory(prefix="rex-crew-specs-") as _home:
+    SPECS.update(json.loads(subprocess.run(
+        [NATIVE, "--specs"], capture_output=True, check=True, text=True,
+        env={"HOME": _home, "PATH": "/usr/bin:/bin", "REX_BIN": "/usr/bin/false"}).stdout))
 # Made-up parsers, for the shapes those lack.
 spec("many", [{"pos": "first"}, {"pos": "rest", "nargs": "+"}, {"opt": ["--x"], "flag": True},
               {"opt": ["-1", "--one"], "flag": True}, {"opt": ["-v"], "flag": True},
@@ -227,6 +238,24 @@ ARGV["open"] = [[], ["p"], ["--host", "h", "p", "--no-focus"], ["p", "--host=loc
                 ["--host", "h", "p", "--timeout", ""], ["--timeout"], ["--timeout=--"],
                 ["--session", "s", "--client", "c", "--fresh", "--json", "p"], ["p", "q"],
                 ["--host"], ["--host", BAD, "p"], ["--", "-p"], ["-h"]]
+# The commands whose parsers came after build_parser() was read (porter2).
+ARGV["install-rex"] = [[], ["--uninstall"], ["--no-reload", "--skip-without-rex"],
+                       ["--uninstall", "--uninstall"], ["--uninst"], ["--uninstall=1"], ["x"],
+                       ["--no-reload", "x"], ["-h"], ["--nope"]]
+ARGV["status"] = [[], ["--json"], ["--js"], ["--json=1"], ["x"], ["--json", "x"], ["-h"],
+                  ["--", "--json"]]
+ARGV["restart"] = [[], ["dev"], ["dev", "--fresh"], ["--force", "dev"], ["--fresh", "--force",
+                   "dev"], ["dev", "rev"], ["--", "--fresh"], ["--fresh"], ["dev", "--fre"],
+                   ["-h", "dev"], [BAD], ["--", "--"]]
+ARGV["up"] = [[], ["--force", "--fresh", "--lead", "--json"], ["--lead"], ["x"], ["--le"],
+              ["--json=1"], ["-h"], ["--lead", "--lead"]]
+ARGV["update"] = [[], ["--check"], ["--host", "a", "--host", "b"], ["--host=a"], ["--host"],
+                  ["--host", BAD], ["--all-hosts", "--timeout", "30"], ["--timeout", "0"],
+                  ["--timeout", "-1"], ["--timeout", "x"], ["--timeout=1.5"], ["--timeout", ""],
+                  ["--timeout", "inf"], ["--timeout", "nan"], ["--timeout=--"],
+                  ["--reload-later", "--json"], ["--reload-now"], ["--reload-report"],
+                  ["--reload"], ["--restart-idle", "--all-projects"], ["x"], ["-h"],
+                  ["--check", "--", "x"]]
 
 ABOUT = (
     "argparse_case(spec name, argv) in tests/test_fixtures.py: what the parsers bin/rex-crew "
@@ -239,8 +268,9 @@ ABOUT = (
     "intermixed parser, \"send\" and \"report\", is given): the native side "
     "follows 3.9 (rust/src/args.rs), so cargo test replays both lists, and the Python test "
     "checks cases_3_9 only on 3.9. Generated from real argparse. A spec named after a command "
-    "is that command's own parser, as the frozen Python's build_parser() made it; "
-    "\"many\" is made up, for the shapes those lack.")
+    "is that command's own parser as the native build makes it (`rex-crew-native --specs`; "
+    "cargo test checks the fixture holds exactly those); \"many\" is made up, for the shapes "
+    "those lack.")
 
 
 def shown(argv):

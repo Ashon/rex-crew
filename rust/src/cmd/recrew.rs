@@ -442,14 +442,18 @@ fn cmd_recrew(inv: &Invocation, ask: &Ask) -> Result<()> {
     Ok(())
 }
 
-pub fn run(inv: &Invocation) {
-    let spec = Spec::new(USAGE, HELP)
+/// The command's parser (tests/fixtures/pure/argparse.json pins it).
+pub fn spec() -> Spec {
+    Spec::new(USAGE, HELP)
         .arg(Arg::opt(&["--plan"]).metavar("FILE"))
         .arg(Arg::flag(&["--dry-run"]))
         .arg(Arg::flag(&["--close"]))
         .arg(Arg::flag(&["--apply-pending"]))
-        .arg(Arg::flag(&["--json"]));
-    let args = args::parse_or_exit(&spec, &inv.rest);
+        .arg(Arg::flag(&["--json"]))
+}
+
+pub fn run(inv: &Invocation) {
+    let args = args::parse_or_exit(&spec(), &inv.rest);
     let ask = Ask {
         plan: args.text("plan").map(OsStr::to_os_string),
         dry_run: args.flag("dry_run"),

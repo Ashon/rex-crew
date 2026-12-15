@@ -338,14 +338,18 @@ pub fn send(
     Ok(())
 }
 
-pub fn run(inv: &Invocation) {
-    let spec = Spec::new(USAGE, HELP)
+/// The command's parser (tests/fixtures/pure/argparse.json pins it).
+pub fn spec() -> Spec {
+    Spec::new(USAGE, HELP)
         .arg(Arg::pos("to"))
         .arg(Arg::pos("message").star())
         .arg(Arg::opt(&["--from"]).dest("sender"))
         .arg(Arg::flag(&["--force"]))
-        .intermixed();
-    let args = args::parse_or_exit(&spec, &inv.rest);
+        .intermixed()
+}
+
+pub fn run(inv: &Invocation) {
+    let args = args::parse_or_exit(&spec(), &inv.rest);
     let to = args.text("to").unwrap_or_default().to_os_string();
     super::ended(send(
         inv,

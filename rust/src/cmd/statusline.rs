@@ -52,9 +52,9 @@ options:
                         .claude/settings.local.json
 ";
 
-/// statusline's parser, as bin/rex-crew builds it (the hidden options are
-/// help=SUPPRESS there: in neither the usage nor the help).
-fn spec() -> Spec {
+/// statusline's parser (the hidden options are in neither the usage nor the
+/// help; tests/fixtures/pure/argparse.json pins it).
+pub fn spec() -> Spec {
     Spec::new(USAGE, HELP)
         .arg(Arg::pos("name").maybe())
         .arg(Arg::flag(&["--claude"]))
@@ -64,9 +64,9 @@ fn spec() -> Spec {
         .arg(Arg::opt(&["--width"]).int())
         .arg(Arg::flag(&["--color"]))
         .arg(Arg::flag(&["--remove"]))
-        .arg(Arg::opt(&["--claude-refresh"]))
-        .arg(Arg::opt(&["--key"]))
-        .arg(Arg::opt(&["--base-command"]))
+        .arg(Arg::opt(&["--claude-refresh"]).hidden())
+        .arg(Arg::opt(&["--key"]).hidden())
+        .arg(Arg::opt(&["--base-command"]).hidden())
 }
 
 pub fn run(inv: &Invocation) {

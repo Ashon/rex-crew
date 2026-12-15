@@ -66,6 +66,16 @@ fn main() {
         out::print(&format!("{}\n", cmd::names()));
         return;
     }
+    // Every command's parser, as tests/fixtures/pure/argparse.json holds it
+    // (tests/gen_argparse.py reads it from here).
+    if args.len() == 1 && args[0] == "--specs" {
+        let specs = cmd::specs_fixture();
+        out::print(&format!(
+            "{}\n",
+            jsonfmt::dumps(&specs, jsonfmt::Shape::Pretty, false)
+        ));
+        return;
+    }
     let inv = match cli::parse(&args) {
         Parsed::Run(inv) => inv,
         Parsed::Help => {

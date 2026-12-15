@@ -51,7 +51,7 @@ const OVERVIEW_GROUPS: [&str; 6] = ["attention", "working", "idle", "open", "clo
 
 type Row = Map<String, Value>;
 
-fn spec() -> Spec {
+pub fn spec() -> Spec {
     Spec::new(USAGE, HELP)
         .arg(Arg::flag(&["--json"]))
         .arg(Arg::flag(&["--all-hosts"]))

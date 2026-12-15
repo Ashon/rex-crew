@@ -482,12 +482,16 @@ fn move_crew(inv: &Invocation, to_home: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn run(inv: &Invocation) {
-    let spec = Spec::new(USAGE, HELP)
+/// The command's parser (tests/fixtures/pure/argparse.json pins it).
+pub fn spec() -> Spec {
+    Spec::new(USAGE, HELP)
         .arg(Arg::flag(&["--to-home"]))
         .arg(Arg::flag(&["--to-repo"]))
-        .exclusive(&["--to-home", "--to-repo"]);
-    let args = args::parse_or_exit(&spec, &inv.rest);
+        .exclusive(&["--to-home", "--to-repo"])
+}
+
+pub fn run(inv: &Invocation) {
+    let args = args::parse_or_exit(&spec(), &inv.rest);
     super::ended(move_crew(inv, args.flag("to_home")));
 }
 

@@ -727,12 +727,16 @@ fn install_rex(opts: &Opts) -> Result<()> {
     Ok(())
 }
 
-pub fn run(inv: &Invocation) {
-    let spec = Spec::new(USAGE, HELP)
+/// The command's parser (tests/fixtures/pure/argparse.json pins it).
+pub fn spec() -> Spec {
+    Spec::new(USAGE, HELP)
         .arg(Arg::flag(&["--uninstall"]))
         .arg(Arg::flag(&["--no-reload"]))
-        .arg(Arg::flag(&["--skip-without-rex"]));
-    let args = args::parse_or_exit(&spec, &inv.rest);
+        .arg(Arg::flag(&["--skip-without-rex"]))
+}
+
+pub fn run(inv: &Invocation) {
+    let args = args::parse_or_exit(&spec(), &inv.rest);
     super::ended(install_rex(&Opts {
         uninstall: args.flag("uninstall"),
         no_reload: args.flag("no_reload"),

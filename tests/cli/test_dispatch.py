@@ -6,6 +6,7 @@ With no native build it says how to get one, on one line. Most of these
 tests run a copy of the stub beside a stand-in native binary that says what
 it got."""
 
+import json
 import os
 import re
 import shutil
@@ -80,7 +81,10 @@ class DispatchTest(CliCase):
 
     def test_the_native_build_runs_every_command_it_takes(self):
         # What it runs (--native, its command table) is what its parser takes
-        # (the commands an unknown one's usage error lists).
+        # (the commands an unknown one's usage error lists), and what
+        # tests/fixtures/pure/argparse.json holds a spec for (all but version,
+        # which takes no arguments): a command added to the build alone shows
+        # here, as cargo test's cmd::tests shows one whose options changed.
         unknown = subprocess.run([native.native_bin(), "no-such-command"],
                                  capture_output=True, text=True, cwd=self.work, env=self.env)
         self.assertEqual(unknown.returncode, 2, unknown.stderr)
@@ -88,6 +92,13 @@ class DispatchTest(CliCase):
                                text=True, env=self.env).stdout.split()
         self.assertEqual(sorted(built), choices(unknown.stderr))
         self.assertIn("relay", built)
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                               "fixtures", "pure", "argparse.json")) as f:
+            held = set(json.load(f)["specs"]) - {"many"}  # "many" is made up
+        self.assertEqual(sorted(built), sorted(held | {"version"}))
+        specs = json.loads(subprocess.run([native.native_bin(), "--specs"], capture_output=True,
+                                          text=True, env=self.env).stdout)
+        self.assertEqual(sorted(specs), sorted(held))
 
     def test_the_stub_and_the_native_build_are_one_version(self):
         # bin/release, build.rs and install-native read the stub's VERSION;

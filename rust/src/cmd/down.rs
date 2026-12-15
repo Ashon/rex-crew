@@ -75,8 +75,12 @@ fn down(inv: &Invocation, names: &[OsString]) -> Result<()> {
     }
 }
 
+/// The command's parser (tests/fixtures/pure/argparse.json pins it).
+pub fn spec() -> Spec {
+    Spec::new(USAGE, HELP).arg(Arg::pos("names").star())
+}
+
 pub fn run(inv: &Invocation) {
-    let spec = Spec::new(USAGE, HELP).arg(Arg::pos("names").star());
-    let args = args::parse_or_exit(&spec, &inv.rest);
+    let args = args::parse_or_exit(&spec(), &inv.rest);
     super::ended(down(inv, args.list("names").unwrap_or_default()));
 }

@@ -552,8 +552,9 @@ fn text<'a>(arg: Option<&'a std::ffi::OsStr>, what: &str) -> Result<Option<&'a s
     }
 }
 
-pub fn run(inv: &Invocation) {
-    let spec = Spec::new(USAGE, HELP)
+/// The command's parser (tests/fixtures/pure/argparse.json pins it).
+pub fn spec() -> Spec {
+    Spec::new(USAGE, HELP)
         .arg(Arg::pos("direction").maybe().choices(&["next", "prev"]))
         .arg(Arg::opt(&["--block"]))
         .arg(Arg::opt(&["--session"]))
@@ -562,8 +563,11 @@ pub fn run(inv: &Invocation) {
         .arg(Arg::opt(&["--client"]))
         .arg(Arg::flag(&["--app"]))
         .arg(Arg::flag(&["--refresh"]))
-        .arg(Arg::flag(&["--json"]));
-    let args = args::parse_or_exit(&spec, &inv.rest);
+        .arg(Arg::flag(&["--json"]))
+}
+
+pub fn run(inv: &Invocation) {
+    let args = args::parse_or_exit(&spec(), &inv.rest);
     let result = (|| {
         let rex_bin = find_rex()?;
         if args.flag("refresh") {

@@ -551,8 +551,9 @@ fn cmd_close(ask: &Ask) -> Result<()> {
     Ok(())
 }
 
-pub fn run(inv: &Invocation) {
-    let spec = Spec::new(USAGE, HELP)
+/// The command's parser (tests/fixtures/pure/argparse.json pins it).
+pub fn spec() -> Spec {
+    Spec::new(USAGE, HELP)
         .arg(Arg::pos("names").star().metavar("PROJECT"))
         .arg(Arg::flag(&["--force"]))
         .arg(Arg::flag(&["--idle"]))
@@ -563,8 +564,11 @@ pub fn run(inv: &Invocation) {
             Arg::opt(&["--timeout"])
                 .seconds()
                 .default(Val::Num(CLOSE_HOST_TIMEOUT)),
-        );
-    let args = args::parse_or_exit(&spec, &inv.rest);
+        )
+}
+
+pub fn run(inv: &Invocation) {
+    let args = args::parse_or_exit(&spec(), &inv.rest);
     let result = (|| {
         let mut names = Vec::new();
         for name in args.list("names").unwrap_or(&[]) {
