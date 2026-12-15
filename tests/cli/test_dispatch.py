@@ -88,6 +88,21 @@ class DispatchTest(CliCase):
         self.assertEqual(sorted(set(shipped[0].split()) - set(ask("--native").split())), [])
         self.assertEqual(ask("--ported"), shipped[0] + "\n")
 
+    def test_every_command_is_native(self):
+        # Phase 8's gate (rust-port.md 8): the shipped list names every
+        # command argparse knows, and the native build runs each of them.
+        # Until PORTED itself goes with the Python body.
+        shipped = sorted(PORTED_RE.search(read(source_build())).group(1).split())
+        python = subprocess.run([sys.executable, source_build(), "no-such-command"],
+                                capture_output=True, text=True,
+                                env=dict(self.env, REX_CREW_IMPL="python"), cwd=self.work)
+        self.assertEqual(python.returncode, 2, python.stderr)
+        argparse = sorted(re.findall(r"[a-z-]+", python.stderr.split("choose from", 1)[1]))
+        built = subprocess.run([native.native_bin(), "--native"], capture_output=True,
+                               text=True, env=self.env).stdout.split()
+        self.assertEqual(shipped, argparse)
+        self.assertEqual(sorted(built), argparse)
+
     def test_the_shipped_list_dispatches(self):
         # The real build beside a native binary: its listed commands go there,
         # and since every command is listed (update was the last), a name
