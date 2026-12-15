@@ -147,7 +147,7 @@ import unicodedata
 import urllib.parse
 import zlib
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 
 CONFIG_DIR = ".rex-crew"
 CONFIG_FILE = "crew.json"

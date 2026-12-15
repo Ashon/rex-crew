@@ -4,7 +4,7 @@
 # come from install.sh --bin --skills --claude.
 id = "ashon.rex-crew"
 name = "rex-crew"
-version = "0.5.0"
+version = "0.6.0"
 description = "Open rex-crew projects from the Rex command palette, cycle through open ones with Crew: Next/Previous Project, and resume OpenCode and Codex crew members after Rex restarts."
 homepage = "https://github.com/Ashon/rex-crew"
 license = "MIT"
