@@ -6,10 +6,9 @@ setting, never an error."""
 import os
 import unittest
 
-from cli.harness import CliCase, both_paths
+from cli.harness import CliCase
 
 
-@both_paths
 class OwnSettingsTest(CliCase):
 
     def setUp(self):

@@ -7,7 +7,7 @@ import json
 import os
 import unittest
 
-from cli.harness import both_paths, usage_error_key
+from cli.harness import usage_error_key
 from cli.test_up import FLAVOR, UpCase, split
 
 APP = {"client_id": "client:local-1234", "info": {"kind": "app", "label": "Mac"},
@@ -28,7 +28,6 @@ class OpenCase(UpCase):
         return self.ok("open", *args, cwd=self.root, **kw)
 
 
-@both_paths
 class OpenHereTest(OpenCase):
 
     def setUp(self):
@@ -158,7 +157,6 @@ class RemoteCase(OpenCase):
         return self.fake_rex().extra.get("remote_do")
 
 
-@both_paths
 class OpenThereTest(RemoteCase):
 
     def test_opened_and_shown(self):
@@ -288,7 +286,6 @@ class OpenThereTest(RemoteCase):
         self.assertEqual(argv[:4], ["crew_open", "--origin", "api", "--json"])
 
 
-@both_paths
 class ArgumentsTest(OpenCase):
 
     def test_help(self):

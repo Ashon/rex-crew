@@ -8,7 +8,7 @@ line file (the log, a mailbox) skips that line."""
 import json
 import os
 
-from cli.harness import CliCase, both_paths
+from cli.harness import CliCase
 
 REFUSED = {
     "NaN": '{"n": NaN}',
@@ -26,7 +26,6 @@ REFUSED = {
 }
 
 
-@both_paths
 class StrictJsonTest(CliCase):
 
     def setUp(self):

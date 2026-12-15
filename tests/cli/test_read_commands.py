@@ -3,12 +3,11 @@
 import os
 import unittest
 
-from cli.harness import CliCase, both_paths
+from cli.harness import CliCase
 
 HEADER = ("NAME         AGENT     PANE     STATE     EFFORT           MODEL          DETAIL")
 
 
-@both_paths
 class StatusTest(CliCase):
 
     def setUp(self):

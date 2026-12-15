@@ -4,10 +4,9 @@
 import os
 import unittest
 
-from cli.harness import CliCase, both_paths
+from cli.harness import CliCase
 
 
-@both_paths
 class ValidateConfigTest(CliCase):
     def setUp(self):
         super().setUp()

@@ -11,7 +11,7 @@ import stat
 import subprocess
 import unittest
 
-from cli.harness import CliCase, Result, both_paths, target
+from cli.harness import CliCase, Result, target
 
 AT = "2026-01-02T03:04:05Z"
 
@@ -71,7 +71,6 @@ class SendCase(CliCase):
         return '\n(Reply with: %s send --from %s %s "<message>")' % (self.cli_name, to, sender)
 
 
-@both_paths
 class SendToMembersTest(SendCase):
 
     def test_pasted_then_entered_and_logged(self):
@@ -174,7 +173,6 @@ class SendToMembersTest(SendCase):
             "[from leader] first line\nsecond\nthird" + self.hint_from_leader("dev")])
 
 
-@both_paths
 class NotDeliveredYetTest(SendCase):
     RETRY = "the project's relay retries it every few seconds (`rex-crew log --pending`)\n"
 
@@ -274,7 +272,6 @@ class NotDeliveredYetTest(SendCase):
         self.assertEqual(len(asked), 1, asked)
 
 
-@both_paths
 class ReportTest(SendCase):
 
     def test_filed_in_the_mailbox_and_the_leader_is_told(self):
@@ -400,7 +397,6 @@ class ReportTest(SendCase):
         self.assertIsNone(self.queued())
 
 
-@both_paths
 class OutboxTest(SendCase):
     """With no Rex to reach (an agent's sandbox), a message waits as a file in
     the project for the relay."""
@@ -459,7 +455,6 @@ class OutboxTest(SendCase):
                          [("dev", "leader", "second")])
 
 
-@both_paths
 class NotUtf8Test(SendCase):
     """A message or a sender with bytes that aren't UTF-8 is refused in one
     line, before anything is written (this was a traceback, with a
@@ -509,7 +504,6 @@ class NotUtf8Test(SendCase):
         return Result(argv, p.returncode, p.stdout.decode(), p.stderr.decode())
 
 
-@both_paths
 class NotAsRexCrewWritesThemTest(SendCase):
     """A closed stdin, and files and settings changed by hand into what
     rex-crew never writes: each of these was a traceback."""

@@ -8,7 +8,6 @@ import json
 import os
 
 from cli import test_write_commands as w
-from cli.harness import both_paths
 
 VT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                   "fixtures", "vt")
@@ -27,7 +26,6 @@ def claude(root_state, root_msg, *tasks):
           "updated_at": "2026-01-02T03:04:05Z"} for i, st in enumerate(tasks)]
 
 
-@both_paths
 class BackgroundTasksTest(w.FakeTabCase):
 
     def setUp(self):

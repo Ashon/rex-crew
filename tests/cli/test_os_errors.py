@@ -8,10 +8,9 @@ import os
 import subprocess
 import unittest
 
-from cli.harness import CliCase, both_paths
+from cli.harness import CliCase
 
 
-@both_paths
 class OsErrorTest(CliCase):
 
     def read_only(self, path):

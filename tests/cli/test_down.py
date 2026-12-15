@@ -5,11 +5,10 @@ import fcntl
 import os
 import unittest
 
-from cli.harness import both_paths, usage_error_key
+from cli.harness import usage_error_key
 from cli.test_status_rows import RowsCase
 
 
-@both_paths
 class DownTest(RowsCase):
     CREW = ("dev:claude", "rev:codex", "sh:shell")
 

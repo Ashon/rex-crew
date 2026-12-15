@@ -5,14 +5,12 @@ line reads (whole, on one virtual clock)."""
 import os
 import unittest
 
-from cli.harness import both_paths
 from cli.test_send import AT, SendCase
 
 HEADER = "%-12s %-9s %-8s %-9s %-16s %-14s %s" % ("NAME", "AGENT", "PANE", "STATE", "EFFORT",
                                                  "MODEL", "DETAIL")
 
 
-@both_paths
 class StatusFilesTest(SendCase):
 
     def status(self, *args):

@@ -6,11 +6,9 @@ import json
 import os
 import unittest
 
-from cli.harness import both_paths
 from cli.test_close import CloseCase
 
 
-@both_paths
 class CloseArgumentsTest(CloseCase):
 
     def test_one_project_unless_idle(self):
@@ -22,7 +20,6 @@ class CloseArgumentsTest(CloseCase):
         self.assertEqual(self.closed_windows(), [])
 
 
-@both_paths
 class QuietReasonsTest(CloseCase):
 
     def reasons(self, *args):
@@ -73,7 +70,6 @@ class QuietReasonsTest(CloseCase):
         self.assertEqual(r.out, "closed demo; `rex-crew open demo` brings it back\n")
 
 
-@both_paths
 class CloseJsonTest(CloseCase):
 
     def test_closed(self):
@@ -102,7 +98,6 @@ class CloseJsonTest(CloseCase):
         self.assertEqual(self.closed_windows(), [wid])
 
 
-@both_paths
 class CloseFailsTest(CloseCase):
 
     def older_rex(self, *refusing):
@@ -150,7 +145,6 @@ class CloseFailsTest(CloseCase):
         self.assertEqual(r.err, "rex-crew: 1 tab(s) not closed\n")
 
 
-@both_paths
 class CloseOtherHostsTest(CloseCase):
 
     def test_answers_that_arent_a_result(self):

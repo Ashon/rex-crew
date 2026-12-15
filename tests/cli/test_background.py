@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import unittest
 
-from cli.harness import CliCase, both_paths, session_dir
+from cli.harness import CliCase, session_dir
 
 APP = {"client_id": "client:app-1", "connection_state": "connected",
        "info": {"kind": "app", "label": "Mac"}, "session_ids": []}
@@ -43,7 +43,6 @@ class FakeCommandsTest(CliCase):
             self.fake_command("osascript")
 
 
-@both_paths
 class StatuslineRefreshTest(CliCase):
 
     def test_the_users_own_line_comes_from_a_background_refresh(self):
@@ -68,7 +67,6 @@ class StatuslineRefreshTest(CliCase):
         self.assertEqual(self.rex_calls(), [])
 
 
-@both_paths
 class CycleTest(CliCase):
 
     def test_cycle_switches_the_app_and_refreshes_in_the_background(self):
@@ -111,13 +109,12 @@ FAR = {"name": "far", "root": "/w/far", "crew": ["a"], "config": True,
        "tab": {"session_id": "rs", "window_id": "rw", "blocks": ["rb"]}}
 
 
-@both_paths
 class CycleCacheTest(CliCase):
     """How `cycle` uses the other hosts' cached tab list: as is while it's
     fresh (15 s), with a background refresh while it's old (600 s), and with
     a capped wait (2 s) for a refresh when there is none or it's too old. A
-    refresh that lands during the wait is tested in-process, in
-    test_rex_crew.CycleCacheTest."""
+    refresh that lands during the wait has no test here (the in-process one
+    went with tests/test_rex_crew.py)."""
 
     NOW = 1767323045.0
 

@@ -8,7 +8,7 @@ import json
 import os
 import time
 
-from cli.harness import CliCase, both_paths, python_differs
+from cli.harness import CliCase, python_differs
 
 NOW = 1767323045.0  # the virtual clock
 DAY = 86400
@@ -58,7 +58,6 @@ class OverviewCase(CliCase):
         return os.path.join(self.state_home, "overview-hosts.json")
 
 
-@both_paths
 class LocalOverviewTest(OverviewCase):
 
     def test_no_projects(self):
@@ -139,7 +138,6 @@ class LocalOverviewTest(OverviewCase):
                 self.assertEqual(r.lines()[0], line("alpha", "local", "closed"))
 
 
-@both_paths
 class RexThatCantRunTest(CliCase):
     """Commands that need Rex say so in one line when REX_BIN can't run."""
 
@@ -155,7 +153,6 @@ class RexThatCantRunTest(CliCase):
         self.assertEqual(r.err, "rex-crew: can't run rex at %s: Permission denied\n" % self.work)
 
 
-@both_paths
 class HostsOverviewTest(OverviewCase):
     """--all-hosts, the hosts from REX_CREW_HOSTS."""
 

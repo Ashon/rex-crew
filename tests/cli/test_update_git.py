@@ -13,7 +13,7 @@ import subprocess
 import sys
 import zlib
 
-from cli.harness import both_paths, python_differs
+from cli.harness import python_differs
 from cli.test_relay_stop import HOLDER
 from cli.test_update import UpdatePluginCase
 
@@ -120,7 +120,6 @@ class UpdateGitCase(UpdatePluginCase):
 
 
 
-@both_paths
 class UpdateGitTest(UpdateGitCase):
 
     # -- refused -------------------------------------------------------------

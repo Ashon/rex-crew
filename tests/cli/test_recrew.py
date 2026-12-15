@@ -10,7 +10,7 @@ import os
 import subprocess
 
 from cli import test_write_commands as w
-from cli.harness import Result, both_paths, python_differs
+from cli.harness import Result, python_differs
 
 
 class RecrewCase(w.FakeTabCase):
@@ -53,7 +53,6 @@ class RecrewCase(w.FakeTabCase):
         return Result(argv, p.returncode, p.stdout.decode(), p.stderr.decode())
 
 
-@both_paths
 class PlanRefusalTest(RecrewCase):
     """A bad plan is refused in one line, and nothing changes: not crew.json,
     not the state, not a pane."""
@@ -177,7 +176,6 @@ class PlanRefusalTest(RecrewCase):
                         r.err)
 
 
-@both_paths
 class PlanToConfigTest(RecrewCase):
     """What the plan writes to crew.json."""
 
@@ -248,7 +246,6 @@ class PlanToConfigTest(RecrewCase):
         self.assertEqual([len(self.pane(n)["ran"]) for n in ("dev", "rev", "oc")], [1, 1, 1])
 
 
-@both_paths
 class ApplyTest(RecrewCase):
     """Bringing the running crew in line."""
 

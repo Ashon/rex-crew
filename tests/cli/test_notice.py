@@ -9,7 +9,6 @@ import json
 import os
 import unittest
 
-from cli.harness import both_paths
 from cli.test_send import AT, SendCase
 
 FIXTURES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "fixtures")
@@ -45,7 +44,6 @@ class NoticeCase(SendCase):
         self.write_json(self.env["REX_CREW_TEST_CLOCK"], clock)
 
 
-@both_paths
 class LeaderTypingTest(NoticeCase):
 
     def test_every_screen(self):
@@ -102,7 +100,6 @@ class LeaderTypingTest(NoticeCase):
         self.assertEqual(len(self.told()), 1)
 
 
-@both_paths
 class WhenTest(NoticeCase):
 
     def test_not_into_a_shell_or_a_closed_pane(self):
@@ -171,7 +168,6 @@ class WhenTest(NoticeCase):
         self.assertEqual(self.told(), [])
 
 
-@both_paths
 class OlderPendingReportsTest(NoticeCase):
     """An older rex-crew kept reports to the leader as pending log entries and
     typed them in. The next send files them in the mailbox, once each."""
@@ -239,7 +235,6 @@ class OlderPendingReportsTest(NoticeCase):
         self.assertEqual([m["text"] for m in self.mailbox()], ["old", "new"])
 
 
-@both_paths
 class NotAsRexCrewWritesThemTest(NoticeCase):
     """A notice record, an agent's time or an input marker of another shape
     than rex-crew and Rex write: each of these was a traceback."""

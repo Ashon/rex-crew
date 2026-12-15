@@ -5,7 +5,7 @@ SettingsModelPerAgentTest (the parts visible through the CLI)."""
 import os
 import unittest
 
-from cli.harness import CliCase, both_paths
+from cli.harness import CliCase
 
 
 class SettingsCliCase(CliCase):
@@ -148,7 +148,6 @@ class SettingsModelPerAgentTest(SettingsCliCase):
         self.ok("-p", shell, "set", "effort", "anything")
 
 
-@both_paths
 class SettingsCliTest(SettingsCliCase):
     def setUp(self):
         super().setUp()

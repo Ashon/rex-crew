@@ -9,7 +9,7 @@ import json
 import os
 import unittest
 
-from cli.harness import CliCase, both_paths
+from cli.harness import CliCase
 
 
 def message(seq, text="text", sender="dev", **more):
@@ -52,7 +52,6 @@ class MailCase(CliCase):
         return [m["seq"] for m in self.mail("--json").json()["messages"]]
 
 
-@both_paths
 class MarksTest(MailCase):
 
     def test_next_marks_one_at_a_time(self):
@@ -142,7 +141,6 @@ class MarksTest(MailCase):
                 self.assertEqual(self.marks(), '{\n  "upto": 1,\n  "extra": [],\n  "reads": 1\n}\n')
 
 
-@both_paths
 class MailboxShapesTest(MailCase):
 
     def test_lines_that_arent_messages(self):

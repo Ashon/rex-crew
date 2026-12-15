@@ -8,7 +8,7 @@ import hashlib
 import json
 import os
 
-from cli.harness import CliCase, both_paths, python_differs
+from cli.harness import CliCase, python_differs
 
 NOW = 1767323045.0
 BASE = "printf 'one\\n'; printf 'two\\n'; echo \"$REX_CREW_STATUSLINE\"; cat >/dev/null"
@@ -23,7 +23,6 @@ def base_key(command, columns, info, size=0):
         sort_keys=True, default=str).encode()).hexdigest()
 
 
-@both_paths
 class CrewLineRelayTest(CliCase):
     """A status line with no current snapshot starts the project's relay
     (Rex restarted, nothing started it), and never waits on one."""
@@ -77,7 +76,6 @@ class CrewLineRelayTest(CliCase):
         self.assertEqual(self.relay_starts(), [])
 
 
-@both_paths
 class CrewLineOddFilesTest(CliCase):
     """The crew line from files of another shape than rex-crew writes: a
     snapshot's parts read as absent (no traceback), and a mailbox it can't
@@ -138,7 +136,6 @@ class CrewLineOddFilesTest(CliCase):
         self.assertEqual(leader, "◆ demo · leader · home crew │ dev  rev │ ✉ 3 unread\n")
 
 
-@both_paths
 class BaseRefreshTest(CliCase):
     """--claude with the user's own status line: the cache, its key and the
     background refresh (rust-port.md 4.5: the key hashes Claude's floats as
@@ -325,7 +322,6 @@ class BaseRefreshTest(CliCase):
                 self.assertEqual(self.read_json(self.cache)["lines"], want)
 
 
-@both_paths
 class SetBaseTest(CliCase):
 
     def setUp(self):

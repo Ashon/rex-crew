@@ -9,7 +9,7 @@ import subprocess
 import sys
 import unittest
 
-from cli.harness import CliCase, both_paths, target
+from cli.harness import CliCase, target
 
 
 class FakeTabCase(CliCase):
@@ -83,9 +83,6 @@ def native_python(path):
     return "python3"
 
 
-# Both ways on every run: what only the stub's start path computes (the hints'
-# cli_name(), the detached argv) is checked here against the python3 path.
-@both_paths(always=True)
 class UpTest(FakeTabCase):
 
     def test_up_from_a_shell_pane(self):

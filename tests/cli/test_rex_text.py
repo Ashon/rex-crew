@@ -8,7 +8,7 @@ JSON text."""
 import os
 import unittest
 
-from cli.harness import CliCase, both_paths
+from cli.harness import CliCase
 
 STUB = r"""#!/bin/sh
 case " $* " in
@@ -27,7 +27,6 @@ esac
 """
 
 
-@both_paths
 class RexTextTest(CliCase):
 
     def setUp(self):

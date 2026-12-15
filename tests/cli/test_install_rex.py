@@ -11,7 +11,7 @@ import os
 import re
 import shlex
 
-from cli.harness import CliCase, both_paths, python_differs, target
+from cli.harness import CliCase, python_differs, target
 
 MARKER = "-- rex-crew: managed line"
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(target())))
@@ -28,7 +28,6 @@ def ours(text):
     return [ln for ln in text.splitlines() if MARKER in ln]
 
 
-@both_paths
 class InstallRexTest(CliCase):
 
     def setUp(self):

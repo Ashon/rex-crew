@@ -8,7 +8,7 @@ import os
 import subprocess
 import unittest
 
-from cli.harness import both_paths, python_differs, target, usage_error_key
+from cli.harness import python_differs, target, usage_error_key
 from cli.test_write_commands import FakeTabCase
 
 FLAVOR = "com.superlogical.terminal.shell"
@@ -74,7 +74,6 @@ def split(direction, ratio, before, after):
     return {"split": {"direction": direction, "ratio": ratio, "before": before, "after": after}}
 
 
-@both_paths
 class LayoutTest(UpCase):
 
     def test_the_crew_splits_in_beside_this_pane(self):
@@ -172,7 +171,6 @@ class LayoutTest(UpCase):
         self.assertEqual(self.api("session.new_split", calls), [])
 
 
-@both_paths
 class LeadFromHereTest(UpCase):
 
     def test_the_state_this_pane_gets(self):
@@ -264,7 +262,6 @@ class LeadFromHereTest(UpCase):
             "added": ["dev", "rev"], "moved": [], "started": []}, indent=2) + "\n")
 
 
-@both_paths
 class StartedAgainTest(UpCase):
     CREW = ("dev:claude", "rev:shell")
 
@@ -283,7 +280,6 @@ class StartedAgainTest(UpCase):
         self.assertEqual(self.fake_rex().blocks[self.here]["ran"], [])  # never the leader
 
 
-@both_paths
 class StatusLineTest(UpCase):
     CREW = ("dev:claude",)
 
@@ -366,7 +362,6 @@ class StatusLineTest(UpCase):
         self.assertFalse(os.path.exists(self.settings_path()))
 
 
-@both_paths
 class LeadTest(UpCase):
 
     def test_the_leader_starts_in_this_terminal(self):
@@ -401,7 +396,6 @@ class LeadTest(UpCase):
         self.assertEqual(r.lines()[1:], ["  added panes: dev, rev"])
 
 
-@both_paths
 class ArgumentsTest(UpCase):
 
     def test_help_and_usage(self):

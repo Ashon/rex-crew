@@ -7,7 +7,7 @@ import json
 import os
 import unittest
 
-from cli.harness import CliCase, both_paths
+from cli.harness import CliCase
 
 NEW_CREW = """{
   "version": 1,
@@ -35,7 +35,6 @@ def read(path):
         return f.read()
 
 
-@both_paths
 class WrittenFilesTest(CliCase):
 
     def registry_text(self):
@@ -117,7 +116,6 @@ class WrittenFilesTest(CliCase):
                 self.assertUnchanged(before)
 
 
-@both_paths
 class NonUtf8ValuesTest(CliCase):
     """An option value with bytes that aren't UTF-8 can't go into crew.json
     (each was a traceback, some after half the work): refused in one line

@@ -8,7 +8,7 @@ import os
 import shlex
 import unittest
 
-from cli.harness import both_paths, python_differs, target, usage_error_key
+from cli.harness import python_differs, target, usage_error_key
 from cli.test_write_commands import FakeTabCase
 
 CODEX = ["--approve-for-me", "-c", "sandbox_workspace_write.network_access=true"]
@@ -80,7 +80,6 @@ class RestartCase(FakeTabCase):
             return [json.loads(line) for line in f]
 
 
-@both_paths
 class WhatIsTypedTest(RestartCase):
 
     def test_claude_code(self):
@@ -203,7 +202,6 @@ class WhatIsTypedTest(RestartCase):
                                      self.prompt("dev")])
 
 
-@both_paths
 class PresetsTest(RestartCase):
     CREW = ("dev:claude",)
 
@@ -295,7 +293,6 @@ class PresetsTest(RestartCase):
                                 "%s\n" % self.home_crew_path("demo"))
 
 
-@both_paths
 class RefusalsTest(RestartCase):
 
     def test_nobody_of_that_name(self):

@@ -8,10 +8,9 @@ import os
 import shlex
 import unittest
 
-from cli.harness import CliCase, both_paths
+from cli.harness import CliCase
 
 
-@both_paths
 class SendOrderTest(CliCase):
     def setUp(self):
         super().setUp()

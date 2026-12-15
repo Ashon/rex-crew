@@ -8,10 +8,9 @@ import json
 import os
 import unittest
 
-from cli.harness import CliCase, both_paths
+from cli.harness import CliCase
 
 
-@both_paths
 class BriefNotesTest(CliCase):
 
     def setUp(self):
@@ -133,7 +132,6 @@ class BriefNotesTest(CliCase):
         self.assertTrue(r.out.endswith("then end your turn.\n"), r)
 
 
-@both_paths
 class LogFilesTest(CliCase):
 
     def setUp(self):
@@ -214,7 +212,6 @@ class LogFilesTest(CliCase):
         self.assertEqual(self.rex_calls(), [])
 
 
-@both_paths
 class PeekScreenTest(CliCase):
 
     def setUp(self):
@@ -278,7 +275,6 @@ class PeekScreenTest(CliCase):
                 self.assertTrue(r.err.startswith("usage: rex-crew"), r)
 
 
-@both_paths
 class ArgumentsThatArentUtf8Test(CliCase):
     """A name or number with bytes that aren't UTF-8: the usual error, the
     bytes shown as \\udcXX (how Python's argv keeps them)."""

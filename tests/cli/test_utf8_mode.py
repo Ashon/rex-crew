@@ -10,14 +10,13 @@ import json
 import os
 import subprocess
 
-from cli.harness import DEFAULT_BIN, CliCase, both_paths
+from cli.harness import DEFAULT_BIN, CliCase
 
 LOCALES = ("en_US.ISO8859-1", "ko_KR.eucKR")
 TEXT = "완료: tests ✓ — 테스트 통과"
 ROLE = "검토자: 코드 리뷰 ✓"
 
 
-@both_paths
 class Utf8ModeTest(CliCase):
 
     def setUp(self):

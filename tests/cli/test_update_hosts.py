@@ -7,7 +7,7 @@ runs on test_update_git.py's throwaway clone, never this checkout."""
 import json
 
 from cli import test_write_commands as w
-from cli.harness import CliCase, both_paths
+from cli.harness import CliCase
 from cli.test_background_tasks import claude
 from cli.test_update_git import RELOADED, UpdateGitCase
 
@@ -34,7 +34,6 @@ def asked(check=False, restart_idle=False, all_projects=False):
                        "all_projects": all_projects})
 
 
-@both_paths
 class UpdateHostTest(CliCase):
     """--host alone: nothing is updated here, so no checkout is needed."""
 
@@ -180,7 +179,6 @@ class UpdateHostTest(CliCase):
         self.assertEqual(r.err, "rex-crew: the native build failed on 1 of 2\n")
 
 
-@both_paths
 class UpdateHereAndThereTest(UpdateGitCase):
     """--all-hosts, and --host local: this machine's update (the clone) with
     the others'."""
@@ -221,7 +219,6 @@ class UpdateHereAndThereTest(UpdateGitCase):
         self.assertEqual(r.err, "rex-crew: 1 of 2 update(s) didn't go through\n")
 
 
-@both_paths
 class RestartIdleTest(UpdateGitCase, w.FakeTabCase):
     """--restart-idle after new skills came in: the crew members that are
     idle or done are restarted; the leader, busy members, plain shells and

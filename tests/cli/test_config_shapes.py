@@ -6,14 +6,13 @@ pane's start), not every command that loads the crew."""
 
 import unittest
 
-from cli.harness import CliCase, both_paths
+from cli.harness import CliCase
 
 
 def row(name, agent, effort="-", model="-"):
     return "%-12s %-9s effort %s, model %s" % (name, agent, effort, model)
 
 
-@both_paths
 class ConfigShapesTest(CliCase):
 
     def setUp(self):

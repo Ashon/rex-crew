@@ -8,7 +8,7 @@ import json
 import os
 import unittest
 
-from cli.harness import both_paths, python_differs, usage_error_key
+from cli.harness import python_differs, usage_error_key
 from cli.test_send import SendCase
 
 VT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -66,7 +66,6 @@ class RowsCase(SendCase):
                 os.unlink(os.path.join(folder, name))
 
 
-@both_paths
 class SessionsTest(RowsCase):
 
     def test_claude_codes_session_is_the_resume_record_rex_chose(self):
@@ -167,7 +166,6 @@ class SessionsTest(RowsCase):
         self.assertEqual(self.rows()["rev"]["session"], "A")
 
 
-@both_paths
 class LaunchRecordsTest(RowsCase):
 
     def ps(self, member, command):
@@ -260,7 +258,6 @@ class LaunchRecordsTest(RowsCase):
                                                 "from": user, "running": "sonnet"})
 
 
-@both_paths
 class CellsTest(RowsCase):
 
     def test_where_a_setting_comes_from(self):
@@ -385,7 +382,6 @@ class CellsTest(RowsCase):
         self.assertEqual(data["window_id"], other)
 
 
-@both_paths
 class LoaderWarningTest(RowsCase):
 
     def setUp(self):
@@ -487,7 +483,6 @@ class LoaderWarningTest(RowsCase):
         self.assertIsNone(self.warnings("print(1)\n", REX_CONFIG=""))
 
 
-@both_paths
 class NotAsRexCrewWritesThemTest(RowsCase):
     """State, log and Codex files changed by hand, and presets of another
     shape: each was a traceback."""
@@ -607,7 +602,6 @@ class NotAsRexCrewWritesThemTest(RowsCase):
                 self.assertEqual(rec["model"], "opus")
 
 
-@both_paths
 class LeaderFolderTest(RowsCase):
 
     @python_differs("status-leader-cwd-not-text")
@@ -623,7 +617,6 @@ class LeaderFolderTest(RowsCase):
                                  ["leader"]["cwd"], cwd)
 
 
-@both_paths
 class ArgumentsTest(RowsCase):
 
     USAGE = "usage: rex-crew status [-h] [--json]"

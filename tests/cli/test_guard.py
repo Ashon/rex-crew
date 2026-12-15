@@ -63,7 +63,7 @@ class GuardTest(GuardCase):
         # tests/cli/ has it from its package; every module beside it must
         # import it itself (a new one is found here by its name).
         beside = sorted(n for n in os.listdir(TESTS) if re.match(r"test_\w+\.py$", n))
-        self.assertIn("test_rex_crew.py", beside)
+        self.assertIn("test_fixtures.py", beside)
         for name in beside + ["parity.py"]:
             with open(os.path.join(TESTS, name)) as f:
                 source = f.read()
@@ -191,8 +191,8 @@ class GuardTest(GuardCase):
             self.assertNotEqual(guard.REAL_VARS.get("REX_BLOCK"), "block:of-a-test")
 
     def test_a_worker_is_told_what_the_run_started_from(self):
-        # tests/run.py lists the tests by importing them, test_rex_crew.py
-        # changes HOME and REX_SERVER when imported, and the workers inherit
+        # tests/run.py lists the tests by importing them, a module may
+        # change HOME and REX_SERVER when imported, and the workers inherit
         # that: what was real comes with it.
         probe = ("import guard, json; print(json.dumps([sorted(guard.REAL_HOMES), "
                  "guard.REAL_VARS, guard.REAL_REX]))")

@@ -11,10 +11,9 @@ everywhere, so the text is one text for the Python and the native build."""
 
 import unittest
 
-from cli.harness import SLOW, CliCase, both_paths, usage_error_key
+from cli.harness import SLOW, CliCase, usage_error_key
 
 
-@both_paths
 class GuardedArgumentsTest(CliCase):
 
     def test_help_with_an_equals_sign(self):
@@ -65,7 +64,6 @@ if __name__ == "__main__":
     unittest.main()
 
 
-@both_paths
 class HelpWidthTest(CliCase):
     """Usage and help read the same in a pane of any width."""
 

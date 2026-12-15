@@ -11,7 +11,7 @@ import json
 import os
 import unittest
 
-from cli.harness import CliCase, both_paths
+from cli.harness import CliCase
 
 NOW = 1767323045.0
 APP = {"client_id": "client:app-1", "info": {"kind": "app", "label": "Mac"},
@@ -62,7 +62,6 @@ class CycleCase(CliCase):
         return world.get("selected") or []
 
 
-@both_paths
 class OrderTest(CycleCase):
 
     def test_round_the_open_tabs(self):
@@ -131,7 +130,6 @@ class OrderTest(CycleCase):
         self.assertIn("argument direction: invalid choice: 'up'", r.err)
 
 
-@both_paths
 class ShowTest(CycleCase):
 
     def test_a_tab_here_is_focused_and_the_app_switched(self):
@@ -173,7 +171,6 @@ class ShowTest(CycleCase):
         self.assertEqual(self.selected("pro.ts.net"), [])
 
 
-@both_paths
 class AppKeysTest(CycleCase):
     """--app, as the Next/Previous keys run it (with --no-focus: the action
     shows a tab here itself)."""

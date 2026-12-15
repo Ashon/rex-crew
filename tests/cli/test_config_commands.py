@@ -3,10 +3,9 @@
 import os
 import unittest
 
-from cli.harness import CliCase, both_paths
+from cli.harness import CliCase
 
 
-@both_paths
 class InitTest(CliCase):
 
     def test_a_home_crew(self):
@@ -123,7 +122,6 @@ class MembersTest(CliCase):  # command path only: InitTest covers python3 FILE
         self.assertNotIn("- dev (claude): -", r.lines())
 
 
-@both_paths
 class UsageTest(CliCase):
 
     def test_unknown_command_and_missing_arguments(self):

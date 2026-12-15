@@ -8,7 +8,7 @@ answers. The plugin record's own steps are in test_update.py."""
 import json
 import os
 
-from cli.harness import both_paths, python_differs
+from cli.harness import python_differs
 from cli.test_update import UpdatePluginCase
 
 NOT_THROUGH = "rex-crew: 1 of 1 update(s) didn't go through\n"
@@ -26,7 +26,6 @@ def outdated(installed=("0.4.4",), current="0.4.5", name="rex-crew"):
 NOTHING_NEWER = json.dumps({"formulae": [], "casks": []}) + "\n"
 
 
-@both_paths
 class UpdateHomebrewTest(UpdatePluginCase):
 
     def setUp(self):

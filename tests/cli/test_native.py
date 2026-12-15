@@ -10,7 +10,7 @@ import sys
 import unittest
 
 from cli import native
-from cli.harness import DEFAULT_BIN, CliCase, both_paths, usage_error_key
+from cli.harness import DEFAULT_BIN, CliCase, usage_error_key
 
 NATIVE = native.native_bin()
 
@@ -129,7 +129,6 @@ class NativeBinaryTest(unittest.TestCase):
 
 
 @unittest.skipUnless(os.access(NATIVE, os.X_OK), "no native build (rust/install-native)")
-@both_paths
 class NativeVersionTest(CliCase):
     """`version` on the native side, through a staged stub that ports it,
     next to the same commands on the Python side."""

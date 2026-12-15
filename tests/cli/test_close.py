@@ -7,7 +7,6 @@ import subprocess
 import sys
 import unittest
 
-from cli.harness import both_paths
 from cli.test_write_commands import FakeTabCase
 
 
@@ -45,7 +44,6 @@ class CloseCase(FakeTabCase):
                                                  "updated_at": "2026-01-02T03:04:05Z"}]
 
 
-@both_paths
 class CloseTest(CloseCase):
 
     def test_a_quiet_project_closes_and_keeps_its_sessions(self):

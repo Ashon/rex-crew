@@ -5,10 +5,9 @@ import os
 import subprocess
 import unittest
 
-from cli.harness import CliCase, GUARD_EXIT, both_paths, target
+from cli.harness import CliCase, GUARD_EXIT, target
 
 
-@both_paths
 class IsolationTest(CliCase):
 
     def test_no_real_environment_reaches_the_child(self):

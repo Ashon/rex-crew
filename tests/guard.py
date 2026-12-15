@@ -3,7 +3,7 @@
 Importing this module wraps every way a Python process starts another one:
 subprocess (Popen, and so run, call, check_output, os.popen), os.system,
 os.posix_spawn*, os.exec* and os.spawn*. tests/cli/__init__.py imports it,
-and so do test_rex_crew.py, test_fixtures.py and parity.py themselves, so
+and so do test_fixtures.py and parity.py themselves, so
 every test process under tests/ has it (tests/e2e/ doesn't: see below).
 
 A command line that names a build (bin/rex-crew or a copy or link of it,
@@ -113,8 +113,8 @@ def _started_from():
     """_real() of the environment the whole run started from. The first
     test process to import this reads its own and hands it on in
     REX_CREW_TEST_STARTED_FROM: tests/run.py imports every test module to
-    list the tests, test_rex_crew.py gives its process a home of its own
-    there, and the workers inherit that, not what the user started."""
+    list the tests, a module may give its process a home of its own there,
+    and the workers inherit that, not what the user started."""
     try:
         homes, names, rex = json.loads(os.environ[HANDED])
         return set(homes), dict(names), rex

@@ -8,7 +8,7 @@ import tokenize
 import time
 import unittest
 
-from cli.harness import CliCase, both_paths, python_runnable, source_build, target
+from cli.harness import CliCase, python_runnable, source_build, target
 
 
 def mailbox(case, name="demo"):
@@ -17,7 +17,6 @@ def mailbox(case, name="demo"):
         return [json.loads(line) for line in f if line.strip()]
 
 
-@both_paths
 class HooksTest(CliCase):
 
     def setUp(self):

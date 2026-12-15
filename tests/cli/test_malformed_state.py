@@ -6,10 +6,9 @@ rule: a crash is a bug, fixed in Python, matched by the native side)."""
 import json
 import os
 
-from cli.harness import SLOW, CliCase, both_paths
+from cli.harness import SLOW, CliCase
 
 
-@both_paths
 class MalformedStateTest(CliCase):
 
     def setUp(self):

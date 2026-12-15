@@ -10,7 +10,7 @@ import os
 import time
 import unittest
 
-from cli.harness import CliCase, both_paths
+from cli.harness import CliCase
 
 NONE_YET = "no projects yet; run `rex-crew init` in a project root\n"
 
@@ -43,7 +43,6 @@ class ProjectsCase(CliCase):
         return sorted(c["argv"] for c in self.rex_calls())
 
 
-@both_paths
 class LocalProjectsTest(ProjectsCase):
 
     def test_no_projects(self):
@@ -183,7 +182,6 @@ esac
 """
 
 
-@both_paths
 class RexAnswersTest(ProjectsCase):
     """--tabs with a rex that exits 0 and prints something that is no answer
     (a JSONDecodeError traceback before 2-1a): as when rex is out of reach,
@@ -238,7 +236,6 @@ class RexAnswersTest(ProjectsCase):
                 + ("not JSON " * 20)[:72] + "…\n"))
 
 
-@both_paths
 class HostProjectsTest(ProjectsCase):
 
     ROWS = [{"name": "api", "root": "/srv/api", "config": True, "crew": ["dev", "rev"],

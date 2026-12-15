@@ -7,10 +7,9 @@ import subprocess
 import sys
 import unittest
 
-from cli.harness import CliCase, both_paths
+from cli.harness import CliCase
 
 
-@both_paths
 class ProjectLockTest(CliCase):
 
     def setUp(self):

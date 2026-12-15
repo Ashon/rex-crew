@@ -13,7 +13,7 @@ import shutil
 import unittest
 
 from cli import native
-from cli.harness import both_paths, ported_commands, python_differs, source_build, target
+from cli.harness import ported_commands, python_differs, source_build, target
 from cli.test_send import AT, SendCase
 
 PID = re.compile(r"^(\S+) relay \d+: ", re.M)
@@ -59,7 +59,6 @@ class RelayCase(SendCase):
                 for e in self.log() or []]
 
 
-@both_paths
 class OutboxTest(RelayCase):
 
     def test_a_message_for_a_member_is_typed_and_logged(self):
@@ -161,7 +160,6 @@ class OutboxTest(RelayCase):
         self.assertEqual((os.path.exists(old), os.path.exists(far)), (False, False))
 
 
-@both_paths
 class TickTest(RelayCase):
 
     def test_the_status_snapshot(self):
@@ -204,7 +202,6 @@ class TickTest(RelayCase):
         self.assertEqual(os.listdir(self.box()), [])
 
 
-@both_paths
 class RecrewPendingTest(RelayCase):
     """What a re-crew left for later (state "recrew_pending"), applied by the
     relay once each member is idle: restarts, closes, the role note, and
@@ -312,7 +309,6 @@ class RecrewPendingTest(RelayCase):
         self.assertEqual(self.pane("dev")["ran"], [])
 
 
-@both_paths
 class LoopTest(RelayCase):
 
     def stop_path(self):
@@ -379,7 +375,6 @@ class LoopTest(RelayCase):
 BROKEN = '#!/bin/sh\n"exec" "sh" "-c" "echo boom >&2; exit 1"\n'
 
 
-@both_paths
 class CodeWatchTest(RelayCase):
     """A relay sees its rex-crew replaced on disk (an upgrade): once the file
     has settled, it runs the new `version`, then restarts itself with the new

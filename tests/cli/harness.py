@@ -16,9 +16,8 @@ Run: `python3 -m unittest discover -s tests` (everything), or from tests/,
 `python3 -m unittest cli.test_config_commands`.
 
 Writing a test:
-    from cli.harness import CliCase, both_paths
+    from cli.harness import CliCase
 
-    @both_paths    # also through `python3 FILE`: only for a few representative classes
     class ThingTest(CliCase):
         def test_it(self):
             root = self.init_crew()                  # home crew "demo": dev, rev
@@ -230,8 +229,7 @@ class CliCase(unittest.TestCase):
     """A test with its own homes. `self.run_cli(...)` runs the build under test.
 
     mode is "command" (run the file itself, as Claude Code, Rex and the agents
-    do) or "python" (`python3 FILE`, as relays, old Lua and the smoke test do);
-    see both_paths()."""
+    do) or "python" (`python3 FILE`: tests/parity.py's PYTHON:BUILD sides)."""
 
     mode = "command"
     interpreter = None  # the Python for mode "python" (default: this one)
@@ -242,8 +240,6 @@ class CliCase(unittest.TestCase):
         return os.path.realpath(tempfile.mkdtemp(prefix="rex-crew-test-"))
 
     def setUp(self):
-        if type(self) in SKIPPED_TWINS:
-            self.skipTest(SKIPPED_TWINS[type(self)])
         self.base = self.make_base()
         self.addCleanup(shutil.rmtree, self.base, True)
         for d in ("home", "state", "config", "claude", "codex", "xdg-config", "work"):
@@ -639,49 +635,3 @@ def python_differs(key):
             return test(self, *args, **kw)
         return run
     return wrap
-
-
-# Twins skipped on this run: {class: why}. CliCase.setUp skips them first thing.
-SKIPPED_TWINS = {}
-
-
-def twin_plan():
-    """(run the command, run the python3 twin) for a both_paths class: each
-    behaviour once per build. While REX_CREW_PORTED is empty, a plain run's
-    command is the stub running the same Python as the twin, so only the twin
-    runs (the stub's own path: test_dispatch, test_utf8_mode, LauncherTest and
-    the always=True classes). Once it isn't, or with --native, the command is
-    the shipped path and the twin (Python only) is skipped.
-    REX_CREW_TEST_BOTH=1 runs both: the daily run on main, and a batch that
-    touches the stub, the loader, cli_name/stable_script/self_command/
-    self_python/self_env or harness.argv()."""
-    if os.environ.get("REX_CREW_TEST_BOTH") == "1":
-        return True, True
-    if os.environ.get("REX_CREW_TEST_NATIVE"):
-        return True, False
-    ported = ported_commands(source_build())
-    if ported is None:  # not the stub: as before
-        return True, True
-    return (True, False) if ported else (False, True)
-
-
-def both_paths(cls=None, *, always=False):
-    """Run a CliCase class both as a command and through python3: adds a
-    "<Name>Python" twin to the module that defines cls. Which of the two runs
-    is twin_plan()'s call; always=True runs both on every run (a class that
-    checks what only the stub's start path computes: cli_name() in the hints,
-    the detached argv)."""
-    if cls is None:
-        return lambda c: both_paths(c, always=always)
-    twin = type(cls.__name__ + "Python", (cls,), {"mode": "python",
-                                                  "__module__": cls.__module__})
-    sys.modules[cls.__module__].__dict__[twin.__name__] = twin
-    if not always:
-        command, python = twin_plan()
-        if not command:
-            SKIPPED_TWINS[cls] = ("REX_CREW_PORTED is empty: on a plain run %s covers it "
-                                  "(REX_CREW_TEST_BOTH=1 runs both)" % twin.__name__)
-        if not python:
-            SKIPPED_TWINS[twin] = ("the command path covers it on this run "
-                                   "(REX_CREW_TEST_BOTH=1 runs both)")
-    return cls

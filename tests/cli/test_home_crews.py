@@ -9,7 +9,7 @@ import re
 import shutil
 import unittest
 
-from cli.harness import CliCase, both_paths
+from cli.harness import CliCase
 
 SAMPLE_CREW = [
     {"name": "alpha", "agent": "opencode", "role": "r1"},
@@ -221,7 +221,6 @@ class CrewsDirPathTest(HomeCrewCliCase):
                          path)
 
 
-@both_paths
 class HomeInitTest(HomeCrewCliCase):
     def test_init_makes_a_home_crew_by_default(self):
         root = self.dir("newproj")

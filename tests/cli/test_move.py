@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import unittest
 
-from cli.harness import CliCase, both_paths
+from cli.harness import CliCase
 
 SAMPLE_CREW = [
     {"name": "alpha", "agent": "opencode", "role": "r1"},
@@ -51,7 +51,6 @@ class MoveCase(CliCase):
         return self.ok("-p", project, "config").err.splitlines()[0].split(",")[0]
 
 
-@both_paths
 class MoveTest(MoveCase):
     def setUp(self):
         super().setUp()
@@ -147,7 +146,6 @@ class MoveTest(MoveCase):
         self.assertEqual(self.rex_calls(), [])
 
 
-@both_paths
 class MoveTakenBackTest(MoveCase):
     """A step that fails after the new copy was checked: what was done is
     taken back, and one line says nothing was moved. Before, the crew was

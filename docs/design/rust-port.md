@@ -678,12 +678,9 @@ implementation**. Today 137 test lines go through `cli()` or `main()`; the rest 
    - `python3 tests/run.py --native "version statusline"` (`REX_CREW_TEST_NATIVE`): the CLI
      suite against it. Tests about the stub itself read `source_build()`, never the staged
      copy, and `CliCase.build()` is the one place a test's build is chosen.
-   - A `@both_paths` class runs each behaviour once per build (`harness.twin_plan()`). While
-     `REX_CREW_PORTED` is empty, a plain run runs only its `...Python` twin; with `--native`,
-     or once PORTED names a command, only the command path runs. `REX_CREW_TEST_BOTH=1` runs
-     both (the daily run on main, and a batch that touches the stub's prelude or loader,
-     `cli_name`/`stable_script`/`self_command`/`self_python`/`self_env`, or `harness.argv()`).
-     `@both_paths(always=True)` (UpTest) runs both on every run. `run.py --slow`
+   - Each behaviour runs once per build, through the command path (phase 8 removed the
+     `@both_paths` twins that also ran it through `python3 bin/rex-crew`, and
+     `tests/test_rex_crew.py`, the in-process tests of the Python). `run.py --slow`
      (`REX_CREW_TEST_SLOW=1`) adds the exhaustive sweeps a plain run samples.
    - `tests/cli/test_native.py` (skipped without a native build) checks that the binary was
      built from this stub (`version`, `--ported`), runs every command its stub's PORTED names

@@ -5,10 +5,9 @@ with one line when it doesn't, whatever `rex whoami` answers."""
 import os
 import unittest
 
-from cli.harness import CliCase, both_paths
+from cli.harness import CliCase
 
 
-@both_paths
 class PinnedServerTest(CliCase):
 
     def setUp(self):
