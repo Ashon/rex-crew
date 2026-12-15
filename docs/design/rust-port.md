@@ -976,12 +976,19 @@ cost.
     build, when it is stale: the update touched `rust/`, it is older than `bin/rex-crew`,
     `rust/build.rs`, `rust/Cargo.toml`, `Cargo.lock` or a `rust/src` file (the tests'
     `stale()` rule), or it reports another version (the leader, 2026-12-15; in the frozen
-    Python too, as the switch needs it). Until phase 8 a build that fails removes the stale
-    binary, so the stub runs everything in Python, leaves `libexec/rex-crew-native.wanted`
-    (a missing binary is built again only with it, so a checkout that never had one needs no
-    cargo), and `update` exits 1; after phase 8 it keeps the old one and fails loudly. A Rex
-    action (`--reload-later`) removes the stale binary at once and builds detached, its output
-    in `native-build.log` in the state folder; the build removes the marker when it installs. `libexec/rex-crew-native` goes in the
+    Python too, as the switch needs it). The native `update` never removes a working binary
+    (the leader, 2026-12-15, for 0.5.0): only `rust/install-native`'s rename replaces it. A
+    build that fails keeps the old one in use and `update` exits 1, the error in its summary;
+    the next update, finding it still stale, tries again. The update that pulls the next
+    release runs the old release's code, and from 0.6.0 the stub has no Python to fall back on
+    for a missing binary, so a removed binary would leave every command failing. An old binary
+    runs a newer stub's commands (nothing refuses another version; `test_dispatch` pins it). A
+    Rex action (`--reload-later`) builds detached while the old binary stays in use, its output
+    in `native-build.log` in the state folder. `libexec/rex-crew-native.wanted` is only for a
+    checkout whose binary is missing: the frozen Python's update (and the native one before
+    this change) removed a stale binary and left it; a missing binary is built again only with it,
+    so a checkout that never had one needs no cargo; the build removes the marker when it
+    installs. `libexec/rex-crew-native` goes in the
     repository's `.gitignore`, so a built binary never shows up as a change in a checkout.
   - Measured with `/usr/bin/true` as the native side:
     - a direct exec: 2.0 ms;

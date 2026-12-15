@@ -969,9 +969,10 @@ fn rust_sources(folder: &str, found: &mut Vec<String>) {
 }
 
 /// Why the checkout's native build must be built again, or None. Only a
-/// checkout that has one, or whose build update removed (it left
-/// libexec/rex-crew-native.wanted): one that never had one runs everything
-/// in Python and needs no cargo (rust-port.md 6.1).
+/// checkout that has one, or whose build is missing with
+/// libexec/rex-crew-native.wanted beside it (left by an older update, which
+/// removed a stale build): one that never had one runs everything in Python
+/// and needs no cargo (rust-port.md 6.1).
 fn native_stale(root: &str, files: &[String], version: Option<&str>) -> Option<String> {
     let path = checkout_native(root);
     if !lexists(&path) {
@@ -1019,26 +1020,16 @@ fn native_build_env() -> BTreeMap<OsString, OsString> {
     env
 }
 
-/// Take the checkout's stale native build away, so the stub runs every
-/// command in Python, which matches the pulled code; .wanted beside it says
-/// to build it again. Fills out's "removed" (or "remove_error").
-fn remove_native(root: &str, mut out: Res) -> Res {
+/// A stale or failed build never takes a working one away: the stub may
+/// have no Python to fall back on (rust-port.md 6.1, phase 8), and an old
+/// build runs a newer stub's commands. Only rust/install-native's rename
+/// replaces it. Fills out's "kept" with the build that stays in use, when
+/// there is one; without one, .wanted (already there) says to build it.
+fn keep_native(root: &str, mut out: Res) -> Res {
     let path = checkout_native(root);
-    let _ = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(format!("{}.wanted", path));
-    match std::fs::remove_file(&path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            out.insert(
-                "remove_error".into(),
-                format!("{}: {}", path, strerror(&e)).into(),
-            );
-            return out;
-        }
-        _ => {}
+    if lexists(&path) {
+        out.insert("kept".into(), path.into());
     }
-    out.insert("removed".into(), path.into());
     out
 }
 
@@ -1139,8 +1130,8 @@ fn run_in_group(
 
 /// rust/install-native in the checkout (cargo build, the version check,
 /// libexec/rex-crew-native replaced by rename). {"built": true, "why"}, or
-/// {"why", "error": its first error line}: then the stale build is removed
-/// (remove_native) until the switch; the next update tries again.
+/// {"why", "error": its first error line, "kept"}: the old build stays in
+/// use (keep_native) and the next update tries again.
 fn build_native(root: &str, why: &str, timeout: f64) -> Res {
     let mut failed = Res::new();
     failed.insert("why".into(), why.into());
@@ -1148,14 +1139,14 @@ fn build_native(root: &str, why: &str, timeout: f64) -> Res {
     let (code, out, err) = match run_in_group(&script, root, &native_build_env(), timeout) {
         Err(e) => {
             failed.insert("error".into(), os_error_text(&e, &script).into());
-            return remove_native(root, failed);
+            return keep_native(root, failed);
         }
         Ok(None) => {
             failed.insert(
                 "error".into(),
                 format!("no build within {}s", secs(timeout)).into(),
             );
-            return remove_native(root, failed);
+            return keep_native(root, failed);
         }
         Ok(Some(ran)) => ran,
     };
@@ -1180,24 +1171,24 @@ fn build_native(root: &str, why: &str, timeout: f64) -> Res {
         .or(lines.last())
         .map_or(format!("exit status {}", code), |l| l.to_string());
     failed.insert("error".into(), error.into());
-    remove_native(root, failed)
+    keep_native(root, failed)
 }
 
 fn native_build_log() -> String {
     join(&state_home(), "native-build.log")
 }
 
-/// For a Rex action, which can't wait for cargo: the stale build is removed
-/// at once (the stub runs Python meanwhile) and rust/install-native runs
-/// detached, its output in native-build.log. It installs by rename when
-/// done and then removes the .wanted marker; if it fails, the marker stays
-/// and the next update builds it again.
+/// For a Rex action, which can't wait for cargo: rust/install-native runs
+/// detached, its output in native-build.log, while the old build stays in
+/// use. It installs by rename when done and then removes any .wanted
+/// marker; if it fails, the old build stays and the next update, finding it
+/// still stale, builds it again.
 fn build_native_later(root: &str, why: &str) -> Res {
     let mut out = Res::new();
     out.insert("why".into(), why.into());
     out.insert("background".into(), true.into());
     out.insert("log".into(), native_build_log().into());
-    let mut out = remove_native(root, out);
+    let mut out = keep_native(root, out);
     let script = "\"$1/rust/install-native\" && rm -f \"$1/libexec/rex-crew-native.wanted\"";
     let argv: Vec<String> = ["/bin/sh", "-c", script, "sh", root]
         .iter()
@@ -2388,13 +2379,10 @@ fn native_lines(res: &Res) -> Vec<String> {
     if is_true(nb, "built") {
         return vec![format!("  native build: built again{}", why)];
     }
-    let gone = if is_true(nb, "removed") {
-        "every command runs in Python until it is built".to_string()
+    let gone = if truthy(nb.get("kept").unwrap_or(&Value::Null)) {
+        "the old one stays in use until it is built"
     } else {
-        format!(
-            "couldn't remove the old one ({})",
-            py_str(nb.get("remove_error").unwrap_or(&Value::Null))
-        )
+        "every command runs in Python until it is built"
     };
     if is_true(nb, "background") {
         return vec![format!(

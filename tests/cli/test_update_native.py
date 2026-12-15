@@ -1,10 +1,12 @@
 """`rex-crew update` in a git checkout builds its native side again
 (rust/install-native) when it is stale: the update touched rust/, it is
-older than a file it is built from, it reports another version, or update
-removed it before (libexec/rex-crew-native.wanted). A checkout that never had
-one is left all-Python. A build that fails takes the stale one away, so the
-stub runs every command in Python, and the update exits 1; from a Rex action
-(--reload-later) the build runs in the background instead. Against a
+older than a file it is built from, it reports another version, or an older
+update removed it (libexec/rex-crew-native.wanted). A checkout that never had
+one is left all-Python. A build that fails keeps the old one in use (a newer
+stub may have no Python to fall back on, and an old build runs its commands;
+only rust/install-native's rename replaces it), and the update exits 1; from a
+Rex action (--reload-later) the build runs in the background instead, the old
+one in use until it is done. Against a
 throwaway clone (REX_CREW_TEST_SELF) whose rust/install-native is a fake
 that records it ran."""
 
@@ -160,26 +162,45 @@ class UpdateNativeTest(UpdatePluginCase):
 
     # -- a build that fails, and heals ----------------------------------------------
 
-    def test_a_failed_build_removes_the_stale_one_and_the_next_update_builds_it(self):
+    def test_a_failed_build_keeps_the_old_one_and_the_next_update_builds_it(self):
         self.install_native()
-        self.upstream_rust_change(build=BUILD_FAILS)
+        self.upstream_rust_change(build=BUILD_FAILS, version="0.4.5")
         r = self.fails("update")
         self.assertIn("rex-crew updated:", r.out)  # the merge went through
         self.assertIn("  native build failed (the update changed rust/): error[E0425]: cannot "
-                      "find value `x` in this scope; every command runs in Python until it is "
+                      "find value `x` in this scope; the old one stays in use until it is "
                       "built (the next update tries again, or run rust/install-native)\n",
                       r.out)
         self.assertEqual(r.err, "rex-crew: the native build failed\n")
-        self.assertFalse(os.path.lexists(self.native))
-        self.assertTrue(os.path.exists(self.wanted))
-        # The build is fixed upstream: the next update builds it, the marker goes.
+        # The old build, untouched, under the newer stub; no marker.
+        self.assertEqual(self.native_version(), "rex-crew 0.4.4")
+        self.assertFalse(os.path.lexists(self.wanted))
+        # Nothing new comes in, but it is still stale: the next update tries again.
+        r = self.fails("update")
+        self.assertIn("rex-crew is up to date", r.out)
+        self.assertIn("  native build failed (it ", r.out)
+        self.assertEqual(self.native_version(), "rex-crew 0.4.4")
+        # The build is fixed upstream: the next update builds it.
         self.write(self.seed, "rust/install-native", BUILD_OK)
         self.commit("fixed")
         r = self.ok("update")
-        self.assertIn("  native build: built again (it was missing)\n", r.out)
-        self.assertEqual(self.native_version(), "rex-crew 0.4.4")
+        self.assertIn("  native build: built again (the update changed rust/)\n", r.out)
+        self.assertEqual(self.native_version(), "rex-crew 0.4.5")
         self.assertFalse(os.path.lexists(self.wanted))
-        self.assertEqual(self.builds(), 2)
+        self.assertEqual(self.builds(), 3)
+
+    def test_a_failed_build_without_an_old_one_keeps_the_marker(self):
+        # An older update removed the stale build and left the marker.
+        self.install_native()
+        os.remove(self.native)
+        open(self.wanted, "w").close()
+        self.upstream_rust_change(build=BUILD_FAILS)
+        r = self.fails("update")
+        self.assertIn("  native build failed (it was missing): error[E0425]: cannot find value "
+                      "`x` in this scope; every command runs in Python until it is built (the "
+                      "next update tries again, or run rust/install-native)\n", r.out)
+        self.assertFalse(os.path.lexists(self.native))
+        self.assertTrue(os.path.exists(self.wanted))
 
     def test_a_missing_build_with_the_marker_is_built_when_up_to_date(self):
         self.install_native()
@@ -194,7 +215,7 @@ class UpdateNativeTest(UpdatePluginCase):
         self.upstream_rust_change(build="#!/bin/sh\necho 'rust/install-native: 3: cargo: not "
                                         "found' >&2\nexit 127\n")
         r = self.fails("update")
-        self.assertIn(": rust/install-native: 3: cargo: not found; every command runs", r.out)
+        self.assertIn(": rust/install-native: 3: cargo: not found; the old one stays", r.out)
 
     def test_json(self):
         self.install_native()
@@ -204,7 +225,7 @@ class UpdateNativeTest(UpdatePluginCase):
         self.assertEqual(res["status"], "updated")
         self.assertEqual(res["native"], {"why": "the update changed rust/",
                                          "error": "error[E0425]: cannot find value `x` in this "
-                                                  "scope", "removed": self.native})
+                                                  "scope", "kept": self.native})
 
     # -- from a Rex action: in the background ---------------------------------------
 
@@ -214,9 +235,9 @@ class UpdateNativeTest(UpdatePluginCase):
         r = self.ok("update", "--reload-later")
         log = os.path.join(self.env["REX_CREW_HOME"], "native-build.log")
         self.assertIn("  native build: building in the background (the update changed rust/), "
-                      "log in %s; every command runs in Python until it is built\n" % log, r.out)
-        self.assertFalse(os.path.lexists(self.native))  # gone at once
-        self.assertTrue(os.path.exists(self.wanted))
+                      "log in %s; the old one stays in use until it is built\n" % log, r.out)
+        self.assertEqual(self.native_version(), "rex-crew 0.4.4")  # still there meanwhile
+        self.assertFalse(os.path.lexists(self.wanted))
         self.assertEqual(self.builds(), 0)
         # Not rex-crew starting itself (detached() checks those), so read
         # the record as it was written.

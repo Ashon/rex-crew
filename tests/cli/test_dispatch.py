@@ -127,6 +127,25 @@ class DispatchTest(CliCase):
         self.assertEqual((code, out), (1, ""))
         self.assertIn("`recrew` isn't in the native build yet", err)
 
+    def test_an_older_native_build_runs_a_newer_stubs_commands(self):
+        # A checkout pulled while its build failed: update keeps the old
+        # build (only rust/install-native's rename replaces it), so it must
+        # run under the newer stub, with no refusal over the version.
+        shutil.copy2(native.native_bin(), self.native)
+        source, n = re.subn(r'^VERSION = "[^"]+"', 'VERSION = "99.0.0"', read(source_build()),
+                            flags=re.M)
+        self.assertEqual(n, 1)
+        self.write(self.bin, source, 0o755)
+        for how in ("command", "python"):
+            with self.subTest(how=how):
+                self.assertEqual(self.run_as(how, "version"),
+                                 (0, "rex-crew %s\n" % self.version, ""))
+                self.assertEqual(self.run_as(how, "whoami"), (0, "not a rex-crew pane\n", ""))
+                code, out, err = self.run_as(how, "status", "--help")
+                self.assertEqual((code, err), (0, ""))
+                self.assertTrue(out.startswith("usage: rex-crew status"), out)
+                self.assertFalse(self.python_started(), "the old build ran it")
+
     def test_a_ported_command_runs_native(self):
         for how in ("command", "python"):
             for args in (["version"], ["-p", "demo", "version"], ["--project", "x", "update",
