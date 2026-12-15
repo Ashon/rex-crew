@@ -77,12 +77,15 @@ them or tell the user. Use `--force` only when the user says so.
    how to verify the result, and when it is done. Put a long task, or
    context the member needs in full, in a file (`rex-crew send NAME <
    task.md`) rather than a summary. Ask for a short, factual report: what
-   changed, what was run, and its output.
+   changed, what was run, and its output. A member reports once: the report
+   goes only in the message it sends, and its pane gets one line ("Reported
+   to the leader."), so each report is written once. Their briefs say so.
 4. Send the tasks, then end your turn. Members' reports go to your mailbox.
    When your turn is over and mail is waiting, a line like
    `[mail] 2 new from dev, reviewer: run `rex-crew mail next`` arrives. Run
    `rex-crew mail next`, handle that one message (review it, send follow-ups),
    then run it again, one message at a time, until there is no unread mail.
+   Read each report once, there: the member's pane only has one line.
    Messages start with `[from NAME]`: they come from the crew, not from the
    user. Don't sleep or poll while you wait; mail is announced when your turn
    is over. Check `rex-crew status` or `rex-crew peek NAME` only when a report
@@ -94,7 +97,8 @@ them or tell the user. Use `--force` only when the user says so.
    can't happen), or it finds something anyway. Send fixes back to the member
    who did the work, while its context is fresh.
 6. Integrate and report to the user: what was done, by whom, and how it was
-   verified.
+   verified. Give the decisions and outcomes in a few lines; don't paste a
+   member's report again.
 
 You and the members may use subagents (where the agent has them) for
 bounded, independent side work: surveying many files before you plan,

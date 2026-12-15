@@ -137,6 +137,9 @@ fn leader_lines(project: &Project, lines: &mut Vec<String>) {
          from the user). Handle it (review it, send follow-ups) before you run `{cli} mail next` \
          again for the next one, one message at a time, until it says there is no unread mail. \
          `{cli} mail` lists what is unread.",
+        "- Read each report once, there. When you tell the user, give the decisions and \
+         outcomes in a few lines; don't paste the member's report again. Members report once \
+         too: the report is only in their message, and their pane shows one line.",
         "- After sending tasks, end your turn: mail is only announced when your turn is over, so \
          never sleep or poll while you wait for it.",
         "- A task that can't be delivered yet (the agent waits on a permission prompt, or isn't \
@@ -207,6 +210,10 @@ fn member_lines(project: &Project, name: &str, member: &Value, lines: &mut Vec<S
          open questions>\"",
         "  Always report when a task is done or blocked: the leader waits for it and can't see \
          your work otherwise. Keep it short and concrete, one report per task.",
+        "- Report once. The report goes only in the message you send, not in your pane as \
+         well; for a long one, write it to a file and send that: `{cli} report --from {name} < \
+         FILE`. In your pane, reply with one line, such as \"Reported to the leader.\", and \
+         keep progress notes short. The same goes for messages to other members.",
         "- To ask another member directly:",
         "    {cli} send --from {name} NAME \"<message>\"",
         "- If the command says the message was queued in the outbox, that is fine: the relay \

@@ -445,8 +445,11 @@ ashon.rex-crew key=none next_key=none prev_key=none hosts=false`.
 The leader is an orchestrator. It talks with you, plans, hands every piece of
 work to the crew member whose role fits, follows up, and reviews the results.
 It does not edit files or run the work itself, even for small changes. The
-crew members do the hands-on work and report back. Both sides get this rule
-from their briefs, and the leader also from the **crew-lead** skill.
+crew members do the hands-on work and report back, once: the report goes only
+in the message they send (`rex-crew report`), and their pane shows one line, so
+each report is written once. The leader reads it with `rex-crew mail next` and
+tells you the outcome in a few lines. Both sides get these rules from their
+briefs, and the leader also from the **crew-lead** skill.
 
 The commands:
 
