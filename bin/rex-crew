@@ -22,7 +22,7 @@ fi
 echo "rex-crew: no native build at $rex_crew_native; build it with rust/install-native (a checkout) or brew reinstall rex-crew (Homebrew)" >&2
 exit 127
 '''
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 
 
 def _rexcrew_front():
