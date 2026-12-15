@@ -1709,6 +1709,19 @@ fn update_brew(
         res.insert("status".into(), "would update".into());
         return Ok(res);
     }
+    if reload_later {
+        // The formula builds the native part with cargo: a minute or more,
+        // past what a Rex action waits (90 s for brew). Killed mid-build,
+        // brew leaves the old keg unlinked, so no rex-crew on PATH.
+        res.insert("status".into(), "failed".into());
+        res.insert(
+            "reason".into(),
+            "the new version builds from source (a minute or more), longer than a Rex action \
+             waits; run `rex-crew update` in a terminal on that Mac"
+                .into(),
+        );
+        return Ok(res);
+    }
     if deadline - mono() < BREW_UPGRADE_MIN {
         res.insert("status".into(), "failed".into());
         res.insert(

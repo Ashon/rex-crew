@@ -64,6 +64,12 @@ PYTHON_KNOWN_DIFFERENCES = {
         "a `brew outdated --json=v2` answer whose formulae isn't a list of objects: native "
         "refuses the update (\"`brew outdated rex-crew`'s answer isn't understood\"); Python "
         "crashes with an AttributeError traceback"),
+    "update-brew-action-build": (
+        "update",
+        "from a Rex action (--reload-later, crew_update), a Homebrew install with a newer "
+        "version isn't upgraded: native fails with \"the new version builds from source ...; "
+        "run `rex-crew update` in a terminal on that Mac\", since the formula compiles and brew "
+        "killed at the action's deadline leaves no rex-crew on PATH; Python runs `brew upgrade`"),
     "install-rex-crlf-kept": (
         "install-rex",
         "the user's own lines in init.lua stay byte for byte (\\r\\n, a lone \\r), also when "

@@ -8,10 +8,18 @@ class RexCrew < Formula
   sha256 "REPLACE_SHA256_TARBALL"
   license "MIT"
 
-  # Nothing to build and no dependencies: bin/rex-crew is a single Python 3.8+ script that uses
-  # only the standard library; its launcher runs python3 from PATH.
+  # bin/rex-crew is the stub: it runs each command with libexec/rex-crew-native, built here from
+  # the tag's rust/ (docs/design/rust-port.md 6.1 and 7), and anything else with python3 from
+  # PATH (the stdlib only; REX_CREW_IMPL=python runs everything there). Bottles come later; this
+  # source build stays as their fallback.
+  depends_on "rust" => :build
+  depends_on arch: :arm64
 
   def install
+    # cargo build --release --locked, then a check that the binary's `version` is bin/rex-crew's
+    # VERSION, and libexec/rex-crew-native by rename (rust/install-native).
+    system "rust/install-native"
+    libexec.install "libexec/rex-crew-native"
     bin.install "bin/rex-crew"
     # What `rex-crew install-rex` wires into Rex and what the agents load as plugins.
     pkgshare.install "rex", "skills", ".claude-plugin", ".codex-plugin", ".agents",
@@ -27,8 +35,9 @@ class RexCrew < Formula
         claude plugin marketplace add #{opt_pkgshare}
         claude plugin install rex-crew@rex-crew
 
-      Update with `rex-crew update`: it runs `brew upgrade rex-crew`, then
-      reloads Rex and the plugin (after a plain `brew upgrade`, run it once).
+      Update with `rex-crew update`: it runs `brew upgrade rex-crew` (which
+      builds the native part with cargo, about a minute), then reloads Rex
+      and the plugin (after a plain `brew upgrade`, run it once).
 
       Then, in a project, ask Claude Code to set up a crew, or see
         #{opt_pkgshare}/README.md
@@ -36,6 +45,9 @@ class RexCrew < Formula
   end
 
   test do
-    assert_match "rex-crew #{version}", shell_output("#{bin}/rex-crew version")
+    assert_equal "rex-crew #{version}\n", shell_output("#{libexec}/rex-crew-native version")
+    # The stub hands `version` to the keg's native build: with no Python to run, it still answers.
+    assert_equal "rex-crew #{version}\n",
+                 shell_output("REX_CREW_PYTHON=/usr/bin/false #{bin}/rex-crew version")
   end
 end

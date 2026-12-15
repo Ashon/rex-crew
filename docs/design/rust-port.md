@@ -1071,7 +1071,8 @@ layout and every recorded path unchanged through the whole transition.
 
 - **Phases 0c–7:**
   - The formula installs `bin/rex-crew` (the stub with the Python), and
-    `libexec/rex-crew-native` from a bottle (section 7).
+    `libexec/rex-crew-native`, built from the tag's source at install for now and from a bottle
+    later (section 7).
   - No Python dependency is declared, since macOS's or Homebrew's Python runs the Python part as
     today.
 - **Phase 8, one release (decision 8):** the Python body stays reachable through
@@ -1143,6 +1144,28 @@ Two rules remain:
   - `MACOSX_DEPLOYMENT_TARGET` is set to the oldest macOS Rex supports (decision 6).
   - `rust-version = "1.89"`.
 - **Formula:**
+  - **The first native release (0.5.0) builds at install** (the user, 2026-12-15):
+    - `depends_on "rust" => :build` and `depends_on arch: :arm64`;
+    - `install` runs `rust/install-native` (cargo build `--locked`, the `version` check, the
+      rename), then `libexec.install`s the binary;
+    - `test do` runs the binary's `version`, and the stub's with `REX_CREW_PYTHON=/usr/bin/false`,
+      so a stub that fell back to Python fails it.
+    - `update-tap.sh` and `bin/release` are unchanged: the url and sha256 are still the
+      tarball's.
+    - The cost: each `brew upgrade` compiles (about 20 s here, 100 s at load 48), and the first
+      one also installs Homebrew's rust.
+    - cargo downloads crates in `install`, which Homebrew 7 allows by default. Should Homebrew
+      make `install` offline, a `fetch` method (`cargo fetch --locked`) does the downloading.
+    - `brew upgrade` unlinks the old keg before it builds and links it back only from its own
+      `ensure`, which a SIGKILL skips. It acts on a SIGTERM only once the build step returns
+      (measured in a throwaway prefix). So a deadline that falls mid-build leaves no `rex-crew`
+      on `PATH` (`brew link rex-crew` brings it back). From a Rex action (`--reload-later`:
+      `crew_update`, `update --host`), whose brew deadline is 90 s, `update` therefore doesn't
+      start the upgrade: it fails with "the new version builds from source ...; run
+      `rex-crew update` in a terminal on that Mac" (known difference
+      `update-brew-action-build`). A terminal `update` gives brew 900 s.
+  - **Next:** bottles, with the source build as their fallback. The rest of this list is that
+    plan.
   - It ships bottles (arm64 only), built by rex-crew's own CI on the tag push, the way
     supragnosis's `release.yml` does.
   - `homebrew-release`'s `bin/release rex-crew vX.Y.Z` waits for them and renders the formula

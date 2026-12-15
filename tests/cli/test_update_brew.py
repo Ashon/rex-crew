@@ -151,6 +151,21 @@ class UpdateHomebrewTest(UpdatePluginCase):
                                         "failed: %s\n" % why)
                 self.assertEqual(r.err, NOT_THROUGH)
 
+    @python_differs("update-brew-action-build")
+    def test_an_action_leaves_the_build_to_a_terminal(self):
+        # The formula compiles at install: past a Rex action's deadline, and
+        # brew killed mid-build leaves no rex-crew on PATH.
+        self.brew()
+        r = self.fails("update", "--reload-later", code=1)
+        self.assertEqual(r.out, "rex-crew not updated: the new version builds from source (a "
+                                "minute or more), longer than a Rex action waits; run "
+                                "`rex-crew update` in a terminal on that Mac\n")
+        self.assertEqual(r.err, NOT_THROUGH)
+        self.assertEqual(self.brew_calls(), [["update", "--quiet"],
+                                             ["outdated", "--json=v2", "rex-crew"]])
+        r = self.ok("update", "--reload-later", "--check")
+        self.assertEqual(r.out, "rex-crew would update (Homebrew): 0.4.4 -> 0.4.5\n")
+
     def test_a_rex_crew_before_homebrews_on_path(self):
         self.brew(answer={"out": NOTHING_NEWER})
         early = self.path("early-bin")
