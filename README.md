@@ -78,7 +78,7 @@ in `~/.cargo/bin`).
 | Option | What it does |
 | --- | --- |
 | `--native` | Builds the native `rex-crew` into `libexec/rex-crew-native` with `cargo` (`--rex` does it first when it is missing) |
-| `--bin` | Links `rex-crew` into `~/.local/bin` (set `REX_CREW_BIN_DIR` to change it) |
+| `--bin` | Links `rex-crew` into `~/.local/bin` (set `REX_CREW_BIN_DIR` to change it): to the native build when there is one, which starts faster, else to `bin/rex-crew` (run `--bin` again after a build) |
 | `--skills` | Links the skills into `~/.agents/skills`, where Codex and OpenCode find them |
 | `--claude` | Adds this folder as a Claude Code plugin marketplace and installs `rex-crew@rex-crew` |
 | `--rex` | Adds the **Crew: Open Project…** picker (shift+cmd+k), **Crew: Next/Previous Project** (no key unless you set one) and session resume rules to Rex's `init.lua` |
@@ -921,7 +921,10 @@ add it to OpenCode's config, for the reason above.
   read and the last notice in `projects/NAME.mail.json` and its lock in
   `projects/NAME.mail.lock`.
 - **The command.** `bin/rex-crew` is a short `sh` front that runs the native
-  build beside it, `libexec/rex-crew-native`, for every command; nothing
+  build beside it, `libexec/rex-crew-native`, for every command. What
+  `install.sh --bin` links, Rex's actions in a checkout, and Homebrew's
+  `bin/rex-crew` (from 0.9.1) are the native build itself, which saves the
+  front's `sh` start (about 7 ms a command). Nothing
   runs in Python (0.6.0's `REX_CREW_IMPL=python` is gone, and setting it
   changes nothing). Versions before 0.6.0 kept compiled Python code in
   `~/Library/Caches/rex-crew/code`; the command no longer uses that folder,

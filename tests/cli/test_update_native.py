@@ -84,6 +84,16 @@ class UpdateNativeTest(UpdatePluginCase):
         return subprocess.run([self.native, "version"], capture_output=True, text=True,
                               env=self.env).stdout.strip()
 
+    def linked_version(self):
+        """version through a link to the build, as install.sh --bin makes
+        one: update replaces the build by rename only, so it never dangles."""
+        link = self.path("local-bin", "rex-crew")
+        if not os.path.lexists(link):
+            os.makedirs(os.path.dirname(link), exist_ok=True)
+            os.symlink(self.native, link)
+        return subprocess.run([link, "version"], capture_output=True, text=True,
+                              env=self.env).stdout.strip()
+
     def upstream_rust_change(self, build=None, version="0.4.4"):
         self.write(self.seed, "rust/src/x.rs", "// new\n", 0o644)
         if build:
@@ -101,6 +111,7 @@ class UpdateNativeTest(UpdatePluginCase):
         self.assertIn("  native build: built again (the update changed rust/)\n", r.out)
         self.assertEqual(self.builds(), 1)
         self.assertEqual(self.native_version(), "rex-crew 0.4.5")
+        self.assertEqual(self.linked_version(), "rex-crew 0.4.5")
         r = self.ok("update")  # nothing new now, and the build matches
         self.assertNotIn("native build", r.out)
         self.assertEqual(self.builds(), 1)
@@ -164,6 +175,7 @@ class UpdateNativeTest(UpdatePluginCase):
 
     def test_a_failed_build_keeps_the_old_one_and_the_next_update_builds_it(self):
         self.install_native()
+        self.assertEqual(self.linked_version(), "rex-crew 0.4.4")
         self.upstream_rust_change(build=BUILD_FAILS, version="0.4.5")
         r = self.fails("update")
         self.assertIn("rex-crew updated:", r.out)  # the merge went through
@@ -174,6 +186,7 @@ class UpdateNativeTest(UpdatePluginCase):
         self.assertEqual(r.err, "rex-crew: the native build failed\n")
         # The old build, untouched, under the newer stub; no marker.
         self.assertEqual(self.native_version(), "rex-crew 0.4.4")
+        self.assertEqual(self.linked_version(), "rex-crew 0.4.4")
         self.assertFalse(os.path.lexists(self.wanted))
         # Nothing new comes in, but it is still stale: the next update tries again.
         r = self.fails("update")
@@ -186,6 +199,7 @@ class UpdateNativeTest(UpdatePluginCase):
         r = self.ok("update")
         self.assertIn("  native build: built again (the update changed rust/)\n", r.out)
         self.assertEqual(self.native_version(), "rex-crew 0.4.5")
+        self.assertEqual(self.linked_version(), "rex-crew 0.4.5")
         self.assertFalse(os.path.lexists(self.wanted))
         self.assertEqual(self.builds(), 3)
 

@@ -94,11 +94,18 @@ install_bin() {
     if [ -n "$brewed" ]; then
         say "  note: Homebrew's rex-crew is installed too; the link below comes first on PATH and shadows it. To use Homebrew's instead: ./install.sh --uninstall, then rex-crew install-rex"
     fi
-    if ! { mkdir -p "$BIN_DIR" && ln -sfn "$ROOT/bin/rex-crew" "$BIN_DIR/rex-crew"; }; then
+    # The native build itself when there is one: every command starts
+    # without the stub's sh and readlink (~7 ms). Without one, the stub,
+    # which says how to build it; run --bin again after a build.
+    target=$ROOT/bin/rex-crew
+    if [ -x "$ROOT/libexec/rex-crew-native" ]; then
+        target=$ROOT/libexec/rex-crew-native
+    fi
+    if ! { mkdir -p "$BIN_DIR" && ln -sfn "$target" "$BIN_DIR/rex-crew"; }; then
         fail "bin: could not link $BIN_DIR/rex-crew; continuing"
         return
     fi
-    say "bin: $BIN_DIR/rex-crew -> $ROOT/bin/rex-crew"
+    say "bin: $BIN_DIR/rex-crew -> $target"
     case ":$PATH:" in
         *":$BIN_DIR:"*) ;;
         *) say "  note: $BIN_DIR is not on PATH; add it so agents can run rex-crew" ;;
@@ -195,9 +202,20 @@ install_rex() {
 
 # unlink LINK TARGET: remove LINK if it points at TARGET in this checkout, or
 # at nothing any more. A link to another checkout stays.
+# unlink_ours LINK TARGET...: remove LINK if it is a link to one of the
+# TARGETs, or leads nowhere.
 unlink_ours() {
     [ -L "$1" ] || return 0
-    if [ "$(readlink "$1")" = "$2" ] || [ ! -e "$1" ]; then
+    ours=
+    [ -e "$1" ] || ours=1
+    link_to=$(readlink "$1")
+    l=$1
+    shift
+    for t in "$@"; do
+        [ "$link_to" = "$t" ] && ours=1
+    done
+    set -- "$l"
+    if [ -n "$ours" ]; then
         if rm -f "$1"; then
             say "removed $1"
         else
@@ -229,7 +247,7 @@ mcp_hints() {
 }
 
 uninstall() {
-    unlink_ours "$BIN_DIR/rex-crew" "$ROOT/bin/rex-crew"
+    unlink_ours "$BIN_DIR/rex-crew" "$ROOT/bin/rex-crew" "$ROOT/libexec/rex-crew-native"
     for s in $SKILLS; do
         unlink_ours "$AGENTS_SKILLS/$s" "$ROOT/skills/$s"
     done

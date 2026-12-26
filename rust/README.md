@@ -6,7 +6,9 @@ read sections 2 to 5 before changing anything. This file is the working guide: w
 the rules, and how to check your work.
 
 `bin/rex-crew` is a small stub that execs this binary, `libexec/rex-crew-native`, for every command
-(phase 8). The Python it replaced shipped beside it for one release (0.6.0, `REX_CREW_IMPL=python`)
+(phase 8). install.sh --bin's link and Rex's actions run the checkout's binary directly when it
+is built, and Homebrew installs the binary itself as `bin/rex-crew` (0.9.1): the binary takes
+`../bin/rex-crew` from its own resolved path as its stub, which there is itself. The Python it replaced shipped beside it for one release (0.6.0, `REX_CREW_IMPL=python`)
 and is gone since; what it answered lives on in the goldens and fixtures the tests replay. Two
 releases may still work on the same files at once (a relay of one, a command of the other), so
 the native side keeps its file formats byte for byte, and `tests/parity.py` checks a release
@@ -106,7 +108,8 @@ Two people never write the same module at the same time.
     decision recorded in design 4.5), never `to_string_lossy()` on your own.
 14. **Starting rex-crew again goes through the stub.** A relay, a background refresh or a
     re-exec runs `bin/rex-crew` (`self_command()`/`stable_script()`), never `rex-crew-native`
-    directly: under Homebrew the stub's path outlives an upgrade. Background starts also honour the `REX_CREW_TEST_NO_DETACH` hook.
+    directly: under Homebrew the stub's path outlives an upgrade (there the stub is the binary
+    itself, since 0.9.1). Background starts also honour the `REX_CREW_TEST_NO_DETACH` hook.
 15. **One bad member field never blocks messaging** (the leader, 2026-12-14). Validate a field
     where it is used, not when crew.json is read. `read_member_fields()` (project.rs, and the same
     in the Python) reads a bad "agent", "cwd" or "role" leniently. Only the commands that start a

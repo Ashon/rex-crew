@@ -525,6 +525,29 @@ class CodeWatchTest(RelayCase):
                       "code", said)
 
 
+    def test_the_stub_becomes_the_binary(self):
+        # The first brew upgrade to 0.9.1: the keg's bin/rex-crew, a stub
+        # beside libexec/rex-crew-native, becomes the binary itself, and
+        # libexec/ is gone. The relay restarts into it.
+        binary = self.native_binary()
+        p = self.start_cli("-p", "demo", "relay", cwd=self.root)
+        self.wait_until(lambda: self.lines(p), what="the relay's first line")
+        tmp = self.staged + ".new"
+        shutil.copy2(binary, tmp)
+        os.replace(tmp, self.staged)
+        os.remove(binary)
+        self.wait_until(lambda: sum(" started for " in ln for ln in self.lines(p)) == 2,
+                        what="the relay to restart")
+        self.stop(p)
+        said = [ln.split(" ", 1)[1] for ln in self.lines(p)]
+        self.assertEqual(said, ["relay PID: started for %s" % self.root,
+                                "relay PID: rex-crew changed on disk; restarting the relay "
+                                "with the new code",
+                                "relay PID: started for %s" % self.root,
+                                "relay PID: stopping: `rex-crew close` asked"])
+        pids = set(re.findall(r" relay (\d+): ", self.background_output(p)))
+        self.assertEqual(len(pids), 1)  # the same process, now the binary
+
 class FailedModelTest(RelayCase):
     """A model the agent couldn't start with: Claude Code and Codex don't
     exit, they fail the first turn and wait in the state "error" (the texts

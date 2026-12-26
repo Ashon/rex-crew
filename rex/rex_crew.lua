@@ -24,7 +24,8 @@
 --   require("rex_crew").setup{ rex_bin = "/opt/homebrew/bin/rex" }
 --
 -- Options, all optional:
---   cli      the rex-crew command (default: bin/rex-crew beside this folder, or
+--   cli      the rex-crew command (default: libexec/rex-crew-native beside this
+--            folder when it is built, else bin/rex-crew there, or
 --            Homebrew's opt/rex-crew/bin/rex-crew; in rexd's copy, which has
 --            no native build, ~/.local/bin/rex-crew or Homebrew's
 --            bin/rex-crew if there is one)
@@ -106,6 +107,11 @@ local function default_cli(from_rexd)
   end
   if keg and not exists(cli) and exists(keg .. "/bin/rex-crew") then
     return keg .. "/bin/rex-crew"
+  end
+  -- A checkout with a build: the build itself, without the stub's sh hop.
+  local native = root .. "/libexec/rex-crew-native"
+  if not keg and exists(native) then
+    return native
   end
   -- rexd's own copy of the repository has no native build (rexd runs no
   -- cargo), so from 0.6.0 its command can't run: use the rex-crew that

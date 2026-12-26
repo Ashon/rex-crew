@@ -32,17 +32,28 @@ PKGSHARE = ("rex", "skills", ".claude-plugin", ".codex-plugin", ".agents", "rex-
             "install.sh", "README.md")
 
 
-def make_keg(prefix, version, root=ROOT, opt=True):
+def native_version(env):
+    """What this checkout's build says to `version`."""
+    return subprocess.run([native.native_bin(), "version"], env=env, capture_output=True,
+                          text=True).stdout
+
+
+def make_keg(prefix, version, root=ROOT, opt=True, stub=False):
     """A Homebrew keg of this checkout as the formula installs it, in
-    prefix/Cellar/rex-crew/VERSION, with libexec/ (this checkout's native
-    build, which the stub runs); opt/rex-crew points at it if opt. Returns the keg's bin/rex-crew."""
+    prefix/Cellar/rex-crew/VERSION: bin/rex-crew is the native build itself
+    (from 0.9.1), or with stub (as 0.9.0 and older did) the stub, beside
+    libexec/rex-crew-native; opt/rex-crew points at it if opt. Returns the
+    keg's bin/rex-crew."""
     keg = os.path.join(prefix, "Cellar", "rex-crew", version)
     share = os.path.join(keg, "share", "rex-crew")
     os.makedirs(os.path.join(keg, "bin"))
     os.makedirs(share)
-    shutil.copy2(os.path.join(root, "bin", "rex-crew"), os.path.join(keg, "bin", "rex-crew"))
-    os.makedirs(os.path.join(keg, "libexec"))
-    shutil.copy2(native.native_bin(), os.path.join(keg, "libexec", "rex-crew-native"))
+    if stub:
+        shutil.copy2(os.path.join(root, "bin", "rex-crew"), os.path.join(keg, "bin", "rex-crew"))
+        os.makedirs(os.path.join(keg, "libexec"))
+        shutil.copy2(native.native_bin(), os.path.join(keg, "libexec", "rex-crew-native"))
+    else:
+        shutil.copy2(native.native_bin(), os.path.join(keg, "bin", "rex-crew"))
     for part in PKGSHARE:
         src = os.path.join(root, part)
         if os.path.isdir(src):
@@ -191,7 +202,7 @@ class InstallShTest(InstallShCase):
         self.assertIn("native: cargo not found, so the build in %s was kept as it is"
                       % os.path.join(self.root, "libexec"), p.stdout)
         self.assertEqual(self.link(".local/bin/rex-crew"),
-                         os.path.join(self.root, "bin", "rex-crew"))
+                         os.path.join(self.root, "libexec", "rex-crew-native"))
         for skill in ("crew-setup", "crew-lead", "crew-recrew"):
             self.assertEqual(self.link(".agents/skills/" + skill),
                              os.path.join(self.root, "skills", skill))
@@ -250,7 +261,7 @@ class InstallShTest(InstallShCase):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("Homebrew's rex-crew is installed too", p.stdout)
         self.assertEqual(self.link(".local/bin/rex-crew"),
-                         os.path.join(self.root, "bin", "rex-crew"))
+                         os.path.join(self.root, "libexec", "rex-crew-native"))
 
     def test_failed_step_keeps_going(self):
         p = self.run_sh(STUB_CLAUDE_INSTALL_FAIL="1")
@@ -452,6 +463,42 @@ class InstallShNativeTest(InstallShCase):
                       "Rust (https://rustup.rs) to build it again\n"
                       % os.path.dirname(self.native), p.stdout)
         self.assertEqual(len(self.builds()), 1)
+
+    def test_the_link_runs_the_build_when_there_is_one(self):
+        link = os.path.join(self.home, ".local", "bin", "rex-crew")
+        stub = os.path.join(self.root, "bin", "rex-crew")
+
+        def version():
+            return subprocess.run([link, "version"], env=self.env, capture_output=True,
+                                  text=True)
+        # No build yet: the stub, which says how to get one.
+        p = self.run_sh("--bin")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("bin: %s -> %s\n" % (link, stub), p.stdout)
+        v = version()
+        self.assertEqual(v.returncode, 127)
+        self.assertIn("no native build at", v.stderr)
+        # Built: the build itself, which runs without the stub.
+        p = self.run_sh("--native", "--bin", **self.with_cargo())
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(os.readlink(link), self.native)
+        self.assertEqual(version().stdout, native_version(self.env))
+        # A failed build later keeps the old one: the link still leads to it.
+        p = self.run_sh("--native", FAKE_BUILD_FAILS="1", **self.with_cargo())
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertEqual(version().stdout, native_version(self.env))
+        # --uninstall removes a link to the build as to the stub...
+        p = self.run_sh("--uninstall")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertFalse(os.path.lexists(link))
+        # ...but not one to another checkout's build.
+        other = os.path.join(self.home, "other", "libexec", "rex-crew-native")
+        os.makedirs(os.path.dirname(other))
+        shutil.copy2(self.native, other)
+        os.symlink(other, link)
+        p = self.run_sh("--uninstall")
+        self.assertEqual(os.readlink(link), other)
+        self.assertIn("kept %s: it points at %s, not this checkout" % (link, other), p.stdout)
 
     def test_a_failed_build_fails_the_step_and_the_others_run(self):
         p = self.run_sh("--native", "--skills", FAKE_BUILD_FAILS="1", **self.with_cargo())

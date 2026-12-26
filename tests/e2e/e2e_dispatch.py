@@ -5,7 +5,9 @@ libexec/rex-crew-native; rex_crew.lua is loaded from it on a throwaway Rex
 server, first as an older install-rex wrote it (python = ..., so Rex runs
 `python3 bin/rex-crew`, and the stub's Python part execs the native build),
 then with no python (Rex runs the file, and the sh part does). crew_update
-and crew_overview must both reach the stand-in, with the Lua's argv.
+and crew_overview must both reach the stand-in, with the Lua's argv. Last,
+loaded from a checkout with a build and no cli option, the Lua runs the
+build itself, not the stub.
 tests/cli/test_dispatch.py covers the command and `python3 FILE` paths.
 Run with no REX_* set: python3 tests/e2e/e2e_dispatch.py [--keep]"""
 
@@ -62,5 +64,31 @@ def run(label, python):
     return t.finish()
 
 
+def run_checkout_default():
+    """No cli: a checkout with a build runs libexec/rex-crew-native
+    directly (the stub would exec it as bin/../libexec/...)."""
+    t = Throwaway("dispatch-default")
+    co = os.path.join(t.dir, "co")
+    shutil.copytree(LUA_DIR, os.path.join(co, "rex"))
+    os.makedirs(os.path.join(co, "bin"))
+    shutil.copy2(BIN, os.path.join(co, "bin", "rex-crew"))
+    os.makedirs(os.path.join(co, "libexec"))
+    log = os.path.join(t.dir, "native.log")
+    native = os.path.join(co, "libexec", "rex-crew-native")
+    with open(native, "w") as f:
+        f.write(NATIVE.replace('"$*"', '"$0 $*"') % log)
+    os.chmod(native, 0o755)
+    t.init_lua_text = ('package.path = "%s/rex/?.lua;" .. package.path\n'
+                       'require("rex_crew").setup{ rex_bin = "%%s", key = false, hosts = false }\n'
+                       % co) % t.rex
+    with t:
+        p = t.R("do", "crew_update", "--origin", "api", "--json", "--args", '{"check": true}',
+                timeout=60)
+        got = open(log).read() if os.path.exists(log) else ""
+        t.check("default: the build itself ran", got == "%s update --json --reload-later --check\n"
+                % native, (got, p.stdout, p.stderr))
+    return t.finish()
+
+
 if __name__ == "__main__":
-    sys.exit(run("python", True) | run("file", False))
+    sys.exit(run("python", True) | run("file", False) | run_checkout_default())

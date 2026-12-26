@@ -8,9 +8,10 @@ class RexCrew < Formula
   sha256 "REPLACE_SHA256_TARBALL"
   license "MIT"
 
-  # bin/rex-crew is the stub: it runs every command with libexec/rex-crew-native, built here from
-  # the tag's rust/ (docs/design/rust-port.md 6.1 and 7). Bottles come later; this source build
-  # stays as their fallback.
+  # bin/rex-crew is the native build itself, built here from the tag's rust/ (docs/design/rust-port.md
+  # 6.1 and 7): every command starts without the sh stub's hop (a checkout's bin/rex-crew), and the
+  # binary takes its own path as its stub's, so it finds share/rex-crew as before. Bottles come
+  # later; this source build stays as their fallback.
   depends_on "rust" => :build
   depends_on arch: :arm64
 
@@ -18,8 +19,7 @@ class RexCrew < Formula
     # cargo build --release --locked, then a check that the binary's `version` is bin/rex-crew's
     # VERSION, and libexec/rex-crew-native by rename (rust/install-native).
     system "rust/install-native"
-    libexec.install "libexec/rex-crew-native"
-    bin.install "bin/rex-crew"
+    bin.install "libexec/rex-crew-native" => "rex-crew"
     # What `rex-crew install-rex` wires into Rex and what the agents load as plugins.
     pkgshare.install "rex", "skills", ".claude-plugin", ".codex-plugin", ".agents",
                      "rex-plugin.toml", "install.sh", "README.md"
@@ -44,8 +44,6 @@ class RexCrew < Formula
   end
 
   test do
-    assert_equal "rex-crew #{version}\n", shell_output("#{libexec}/rex-crew-native version")
-    # The stub hands `version` to the keg's native build.
     assert_equal "rex-crew #{version}\n", shell_output("#{bin}/rex-crew version")
   end
 end
