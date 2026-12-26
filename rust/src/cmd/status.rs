@@ -96,6 +96,7 @@ fn setting_cell(setting: Option<&Value>) -> String {
     };
     let tag = match get("source").and_then(Value::as_str) {
         Some("defaults") => "defaults",
+        Some("machine") => "machine",
         Some("user default") => "user",
         _ => "",
     };
@@ -321,6 +322,10 @@ mod tests {
             (
                 json!({"value": "high", "source": "user default", "from": "~/x"}),
                 "high (user)",
+            ),
+            (
+                json!({"value": "opus", "source": "machine"}),
+                "opus (machine)",
             ),
             (
                 json!({"value": "low", "source": "defaults", "running": "high"}),

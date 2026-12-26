@@ -213,9 +213,37 @@ pub fn user_config_path() -> String {
     join(&crate::paths::config_home(), "config.json")
 }
 
+/// edit_user_config(change): change this machine's config.json in place
+/// (made when missing; one that isn't a JSON object is never overwritten).
+pub fn edit_user_config(change: impl FnOnce(&mut Map<String, Value>)) -> crate::error::Result<()> {
+    let path = user_config_path();
+    let cfg = match std::fs::read(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Value::Object(Map::new())),
+        Err(_) => None, // unreadable: never overwritten
+        Ok(bytes) => String::from_utf8(bytes)
+            .ok()
+            .and_then(|text| crate::jsonfmt::loads(&text).ok()),
+    };
+    let Some(Value::Object(mut cfg)) = cfg else {
+        return Err(crate::crew_err!(
+            "{} isn't a JSON object; fix or remove {}",
+            path,
+            path
+        ));
+    };
+    change(&mut cfg);
+    let home = crate::paths::config_home();
+    crate::fsx::makedirs(std::path::Path::new(&home)).map_err(|err| crate::fsx::FsError {
+        path: home.clone(),
+        err,
+    })?;
+    crate::fsx::write_json(&path, &Value::Object(cfg))?;
+    Ok(())
+}
+
 /// read_user_config(): the machine's settings, empty when missing, not JSON
 /// or not an object.
-fn read_user_config() -> Value {
+pub fn read_user_config() -> Value {
     match read_json(&user_config_path()) {
         Ok(Some(v @ Value::Object(_))) => v,
         _ => json!({}),

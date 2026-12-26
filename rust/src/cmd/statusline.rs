@@ -180,28 +180,7 @@ fn set_base_mode(inv: &Invocation, mode: &str, machine: bool) -> Result<()> {
         }
     };
     let place = if machine {
-        let path = user_config_path();
-        let cfg = match std::fs::read(&path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Value::Object(Map::new())),
-            Err(_) => None, // unreadable: never overwritten
-            Ok(bytes) => String::from_utf8(bytes)
-                .ok()
-                .and_then(|text| crate::jsonfmt::loads(&text).ok()),
-        };
-        let Some(Value::Object(mut cfg)) = cfg else {
-            return Err(crate::crew_err!(
-                "{} isn't a JSON object; fix or remove {}",
-                path,
-                path
-            ));
-        };
-        set(&mut cfg);
-        let home = crate::paths::config_home();
-        crate::fsx::makedirs(std::path::Path::new(&home)).map_err(|err| crate::fsx::FsError {
-            path: home.clone(),
-            err,
-        })?;
-        crate::fsx::write_json(&user_config_path(), &Value::Object(cfg))?;
+        crate::claudeline::edit_user_config(set)?;
         format!("this machine ({})", user_config_path())
     } else {
         let mut project = super::resolve(inv)?;

@@ -160,16 +160,41 @@ pub fn default_model(project: &Project, agent: &str) -> Option<String> {
 pub enum Source {
     Own,
     CrewDefault,
+    /// This machine's default, for every crew (config.json in the config
+    /// home): "defaults" for crew members, "leader" for leaders.
+    Machine,
+}
+
+/// machine_setting(member, key): this machine's default effort or model for
+/// a member: config.json's "defaults" for a crew member, its "leader" for
+/// the leader. The effort is one value; the model is per agent, by the
+/// agent's name in the crew ({"claude": "opus"}).
+pub fn machine_setting(member: &Value, key: &str) -> Option<String> {
+    let section = if name_of(member) == "leader" {
+        "leader"
+    } else {
+        "defaults"
+    };
+    let config = crate::claudeline::read_user_config();
+    let value = config.get(section)?.get(key)?;
+    let value = if key == "model" {
+        value.get(agent_of(member))?
+    } else {
+        value
+    };
+    value.as_str().filter(|v| !v.is_empty()).map(str::to_string)
 }
 
 /// member_setting(project, member, key): a member's effort or model, its own,
-/// else the crew's default (which reaches crew members, not the leader).
+/// else the crew's default (which reaches crew members, not the leader),
+/// else this machine's (machine_setting()).
 pub fn member_setting(project: &Project, member: &Value, key: &str) -> Option<(String, Source)> {
     if let Some(own) = get_str(member, key).filter(|v| !v.is_empty()) {
         return Some((own.to_string(), Source::Own));
     }
+    let machine = || machine_setting(member, key).map(|v| (v, Source::Machine));
     if name_of(member) == "leader" {
-        return None;
+        return machine();
     }
     let value = if key == "model" {
         default_model(project, agent_of(member))
@@ -180,6 +205,7 @@ pub fn member_setting(project: &Project, member: &Value, key: &str) -> Option<(S
     value
         .filter(|v| !v.is_empty())
         .map(|v| (v, Source::CrewDefault))
+        .or_else(machine)
 }
 
 /// str_list(value): a list's strings; nothing for what isn't a list.
@@ -614,7 +640,8 @@ pub fn agent_own_default(project: &Project, member: &Value, key: &str) -> Option
 
 /// effective_setting(project, member, key): what a member's agent runs
 /// with, as (value, source, where): source is "member" (or "leader"),
-/// "defaults", "user default" (where = the agent's own settings file),
+/// "defaults", "machine" (this machine's config.json), "user default"
+/// (where = the agent's own settings file),
 /// "agent default" (no value: the agent's built-in), "plain shell" (no
 /// agent runs there to take one) or "not taken" (the agent has no such
 /// option, as OpenCode has no effort).
@@ -636,6 +663,7 @@ pub fn effective_setting(
             Source::Own if name_of(member) == "leader" => "leader",
             Source::Own => "member",
             Source::CrewDefault => "defaults",
+            Source::Machine => "machine",
         };
         return (Some(value), source, None);
     }
@@ -676,8 +704,10 @@ pub fn settings_summary(project: &Project) -> Vec<String> {
                 continue;
             };
             let mut text = format!("{} {}", key, value);
-            if source == Source::CrewDefault {
-                text.push_str(" (crew default)");
+            match source {
+                Source::CrewDefault => text.push_str(" (crew default)"),
+                Source::Machine => text.push_str(" (machine default)"),
+                Source::Own => {}
             }
             match &preset {
                 None => text.push_str(" (agent not defined)"),

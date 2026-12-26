@@ -375,7 +375,7 @@
    ],
    "code": 2,
    "out": "",
-   "err": "usage: rex-crew set [-h] [--for NAME] [--agent AGENT] {effort,model} value\nrex-crew set: error: argument key: invalid choice: 'colour' (choose from 'effort', 'model')\n"
+   "err": "usage: rex-crew set [-h] [--for NAME] [--agent AGENT] [--machine]\n                    {effort,model} value\nrex-crew set: error: argument key: invalid choice: 'colour' (choose from 'effort', 'model')\n"
   },
   {
    "name": "no value",
@@ -385,7 +385,7 @@
    ],
    "code": 2,
    "out": "",
-   "err": "usage: rex-crew set [-h] [--for NAME] [--agent AGENT] {effort,model} value\nrex-crew set: error: the following arguments are required: value\n"
+   "err": "usage: rex-crew set [-h] [--for NAME] [--agent AGENT] [--machine]\n                    {effort,model} value\nrex-crew set: error: the following arguments are required: value\n"
   },
   {
    "name": "a word too many",
@@ -409,7 +409,7 @@
    ],
    "code": 2,
    "out": "",
-   "err": "usage: rex-crew set [-h] [--for NAME] [--agent AGENT] {effort,model} value\nrex-crew set: error: argument --for: expected one argument\n"
+   "err": "usage: rex-crew set [-h] [--for NAME] [--agent AGENT] [--machine]\n                    {effort,model} value\nrex-crew set: error: argument --for: expected one argument\n"
   }
  ]
 }

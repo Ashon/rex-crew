@@ -4,18 +4,22 @@
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 
-use serde_json::json;
+use serde_json::{json, Map, Value};
 
-use crate::agents::{apply_default, apply_setting, clears, default_reach, settings_summary};
+use crate::agents::{
+    apply_default, apply_setting, builtin_preset, clears, default_reach, effort_levels,
+    setting_supported, settings_summary,
+};
 use crate::args::{self, Arg, Args, Spec};
 use crate::cli::Invocation;
 use crate::crew_err;
 use crate::error::Result;
 use crate::out;
 use crate::project::Locked;
-use crate::pyrepr::os_repr;
+use crate::pyrepr::{os_repr, str_repr};
 
-const USAGE: &str = "usage: rex-crew set [-h] [--for NAME] [--agent AGENT] {effort,model} value";
+const USAGE: &str = "usage: rex-crew set [-h] [--for NAME] [--agent AGENT] [--machine]
+                    {effort,model} value";
 const HELP: &str = "set the crew's default effort or model, or one member's or the leader's (takes
 effect when the agent restarts)
 
@@ -27,8 +31,142 @@ options:
   -h, --help      show this help message and exit
   --for NAME      a crew member or \"leader\" (default: the crew default)
   --agent AGENT   for a default model: the agent it is for (default: the
-                  leader's agent); model names differ between agents
+                  leader's agent, or claude with --machine); model names
+                  differ between agents
+  --machine       this machine's default, for every crew (config.json): for
+                  crew members, or with --for leader for leaders; a crew's
+                  own default and a member's own setting win
 ";
+
+/// Every built-in agent that takes `key`, with its preset.
+fn builtin_takers(key: &str) -> Vec<(&'static str, Map<String, Value>)> {
+    ["claude", "codex", "opencode"]
+        .into_iter()
+        .filter_map(|a| match builtin_preset(a) {
+            Some(Value::Object(p)) if setting_supported(&p, key) => Some((a, p)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `set ... --machine`: this machine's default in config.json, "defaults"
+/// for crew members or "leader" for leaders (agents::machine_setting()),
+/// and what it did, printed.
+fn set_machine(key: &str, value: &str, who: Option<&OsStr>, agent: Option<&OsStr>) -> Result<()> {
+    let section = match who.map(|w| w.to_str()) {
+        None => "defaults",
+        Some(Some("leader")) => "leader",
+        Some(_) => {
+            return Err(crew_err!(
+                "--machine sets this machine's default for crew members, or with --for leader \
+                 for leaders; set one member's own in its crew (without --machine)"
+            ))
+        }
+    };
+    let agent = match agent.filter(|a| !a.is_empty()).map(|a| a.to_str()) {
+        Some(None) => return Err(crew_err!("the agent isn't valid UTF-8")),
+        Some(Some(_)) if key == "effort" => {
+            return Err(crew_err!(
+                "--agent goes with model; the effort default is shared and each agent checks it \
+                 against its own levels"
+            ))
+        }
+        Some(Some(a)) => a,
+        None => "claude",
+    };
+    let mut notes = Vec::new();
+    if !clears(value) {
+        if key == "effort" {
+            let takers = builtin_takers("effort");
+            let takes = |p: &Map<String, Value>| {
+                let levels = effort_levels(p);
+                levels.is_empty() || levels.contains(&value)
+            };
+            if !takers.iter().any(|(_, p)| takes(p)) {
+                let levels: Vec<String> = takers
+                    .iter()
+                    .map(|(a, p)| format!("{}: {}", a, effort_levels(p).join(", ")))
+                    .collect();
+                return Err(crew_err!(
+                    "no agent takes effort {} ({})",
+                    str_repr(value),
+                    levels.join("; ")
+                ));
+            }
+            for (a, p) in &takers {
+                if !takes(p) {
+                    notes.push(format!(
+                        "{} doesn't take effort {}; its agents start without it",
+                        a,
+                        str_repr(value)
+                    ));
+                }
+            }
+        } else {
+            match builtin_preset(agent) {
+                Some(Value::Object(p)) if !setting_supported(&p, "model") => {
+                    return Err(crew_err!("{} has no model option", agent));
+                }
+                Some(_) => {}
+                None => notes.push(format!(
+                    "{} isn't a built-in agent; it reaches the crews that define it",
+                    agent
+                )),
+            }
+        }
+    }
+    crate::claudeline::edit_user_config(|cfg| {
+        let mut part = match cfg.get(section) {
+            Some(Value::Object(p)) => p.clone(),
+            _ => Map::new(),
+        };
+        if key == "model" {
+            let mut models = match part.get("model") {
+                Some(Value::Object(m)) => m.clone(),
+                _ => Map::new(),
+            };
+            if clears(value) {
+                models.shift_remove(agent);
+            } else {
+                models.insert(agent.to_string(), json!(value));
+            }
+            if models.is_empty() {
+                part.shift_remove("model");
+            } else {
+                part.insert("model".into(), Value::Object(models));
+            }
+        } else if clears(value) {
+            part.shift_remove(key);
+        } else {
+            part.insert(key.into(), json!(value));
+        }
+        if part.is_empty() {
+            cfg.shift_remove(section);
+        } else {
+            cfg.insert(section.into(), Value::Object(part));
+        }
+    })?;
+    let shown = if clears(value) { "cleared" } else { value };
+    let whom = match (section, key) {
+        ("leader", "model") => format!("{} leaders", agent),
+        ("leader", _) => "leaders".to_string(),
+        (_, "model") => format!("{} crew members", agent),
+        _ => "crew members".to_string(),
+    };
+    let mut text = format!(
+        "machine default {}: {}, for {} of every crew on this machine ({}), where the crew \
+         and the member set none. Running agents pick it up when they restart.\n",
+        key,
+        shown,
+        whom,
+        crate::claudeline::user_config_path()
+    );
+    for note in notes {
+        text.push_str(&format!("  note: {}\n", note));
+    }
+    out::print(&text);
+    Ok(())
+}
 
 /// What runs under the project's lock: the change, saved. The notes.
 fn change(
@@ -84,12 +222,22 @@ fn change(
 }
 
 fn set(inv: &Invocation, args: &Args) -> Result<()> {
-    let mut project = super::resolve(inv)?;
+    // The crew first (a missing one is named before a bad value); --machine
+    // needs none.
+    let machine = args.flag("machine");
+    let project = if machine {
+        None
+    } else {
+        Some(super::resolve(inv)?)
+    };
     let key = args.text("key").and_then(OsStr::to_str).unwrap_or_default();
     let Some(value) = args.text("value").unwrap_or_default().to_str() else {
         return Err(crew_err!("the value isn't valid UTF-8"));
     };
     let (who, agent) = (args.text("target"), args.text("agent"));
+    let Some(mut project) = project else {
+        return set_machine(key, value, who, agent);
+    };
     let notes = {
         let mut locked = project.lock()?;
         change(&mut locked, key, value, who, agent)?
@@ -129,6 +277,7 @@ pub fn spec() -> Spec {
         .arg(Arg::pos("value"))
         .arg(Arg::opt(&["--for"]).dest("target").metavar("NAME"))
         .arg(Arg::opt(&["--agent"]))
+        .arg(Arg::flag(&["--machine"]))
 }
 
 pub fn run(inv: &Invocation) {

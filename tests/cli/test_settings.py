@@ -148,6 +148,89 @@ class SettingsModelPerAgentTest(SettingsCliCase):
         self.ok("-p", shell, "set", "effort", "anything")
 
 
+class MachineDefaultsTest(SettingsCliCase):
+    """`set ... --machine`: this machine's defaults in config.json, for every
+    crew: "defaults" for crew members (after the crew's own), "leader" for
+    leaders (after the leader's own)."""
+
+    def machine(self):
+        path = os.path.join(self.config_home, "config.json")
+        return self.read_json(path) if os.path.exists(path) else None
+
+    def test_set_outside_any_crew(self):
+        r = self.ok("set", "model", "opus", "--machine", cwd=self.path("."))
+        self.assertEqual(r.out, "machine default model: opus, for claude crew members of every "
+                                "crew on this machine (%s), where the crew and the member set "
+                                "none. Running agents pick it up when they restart.\n"
+                         % os.path.join(self.config_home, "config.json"))
+        self.assertEqual(self.machine(), {"defaults": {"model": {"claude": "opus"}}})
+        self.ok("set", "model", "gpt-6", "--machine", "--agent", "codex")
+        self.ok("set", "effort", "high", "--machine")
+        self.ok("set", "model", "opus", "--machine", "--for", "leader")
+        self.ok("set", "effort", "max", "--for", "leader", "--machine")
+        self.assertEqual(self.machine(), {
+            "defaults": {"model": {"claude": "opus", "codex": "gpt-6"}, "effort": "high"},
+            "leader": {"model": {"claude": "opus"}, "effort": "max"}})
+
+    def test_the_order(self):
+        self.ok("set", "model", "opus", "--machine")
+        self.ok("set", "effort", "high", "--machine")
+        self.ok("set", "model", "sonnet", "--machine", "--for", "leader")
+        root = self.project_with([{"name": "a", "agent": "claude"},
+                                  {"name": "b", "agent": "claude", "model": "haiku"},
+                                  {"name": "c", "agent": "codex"}])
+        text = self.summary(root)
+        self.assertRegex(text, r"#\s+leader\s+claude\s+effort -, model sonnet \(machine default\)")
+        self.assertRegex(text, r"#\s+a\s+claude\s+effort high \(machine default\), "
+                               r"model opus \(machine default\)")
+        self.assertRegex(text, r"#\s+b\s+claude\s+effort high \(machine default\), model haiku")
+        self.assertRegex(text, r"#\s+c\s+codex\s+effort high \(machine default\), model -")
+        # A crew default wins over the machine's.
+        self.ok("-p", root, "set", "model", "fable")
+        self.assertRegex(self.summary(root), r"#\s+a\s+claude\s+effort high \(machine "
+                                             r"default\), model fable \(crew default\)")
+
+    def test_clearing_keeps_the_rest(self):
+        self.ok("statusline", "--set-base", "show", "--machine")
+        self.ok("set", "model", "opus", "--machine")
+        self.ok("set", "model", "gpt-6", "--machine", "--agent", "codex")
+        self.ok("set", "model", "default", "--machine")
+        self.assertEqual(self.machine(), {"statusline": {"base": "show"},
+                                          "defaults": {"model": {"codex": "gpt-6"}}})
+        r = self.ok("set", "model", "default", "--machine", "--agent", "codex")
+        self.assertIn("model: cleared,", r.out)
+        self.assertEqual(self.machine(), {"statusline": {"base": "show"}})
+
+    def test_refusals_and_notes(self):
+        for args, error in (
+                (["model", "opus", "--for", "dev"], "--machine sets this machine's default for "
+                                                    "crew members, or with --for leader"),
+                (["effort", "high", "--agent", "codex"], "--agent goes with model"),
+                (["effort", "loud"], "no agent takes effort 'loud' (claude: low, medium"),
+                (["model", "x", "--agent", "opencode"], "opencode has no model option")):
+            with self.subTest(args=args):
+                r = self.fails("set", *args, "--machine")
+                self.assertIn(error, r.err)
+        self.assertIsNone(self.machine())
+        r = self.ok("set", "effort", "ultra", "--machine")
+        self.assertIn("note: claude doesn't take effort 'ultra'; its agents start without it",
+                      r.out)
+        r = self.ok("set", "model", "m", "--machine", "--agent", "mine")
+        self.assertIn("note: mine isn't a built-in agent; it reaches the crews that define it",
+                      r.out)
+
+    def test_a_file_that_isnt_an_object_is_left_alone(self):
+        path = os.path.join(self.config_home, "config.json")
+        os.makedirs(self.config_home, exist_ok=True)
+        with open(path, "w") as f:
+            f.write("[1]")
+        r = self.fails("set", "model", "opus", "--machine")
+        self.assertEqual(r.err, "rex-crew: %s isn't a JSON object; fix or remove %s\n"
+                         % (path, path))
+        with open(path) as f:
+            self.assertEqual(f.read(), "[1]")
+
+
 class SettingsCliTest(SettingsCliCase):
     def setUp(self):
         super().setUp()
