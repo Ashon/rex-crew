@@ -38,10 +38,10 @@ class RowsCase(SendCase):
     def cells(self, line):
         """A table line's STATE, EFFORT, MODEL and DETAIL (cells that fit
         their columns)."""
-        return line[32:41].rstrip(), line[42:58].rstrip(), line[59:73].rstrip(), line[91:]
+        return line[32:41].rstrip(), line[42:58].rstrip(), line[59:73].rstrip(), line[99:]
 
     def runs_cell(self, line):
-        return line[74:90].rstrip()
+        return line[74:98].rstrip()
 
     def slot(self, name):
         st = self.state("demo")
@@ -291,7 +291,8 @@ class RunningModelTest(RowsCase):
         self.line("dev", "claude-opus-5-5", "Opus 5.5")
         saved = self.saved()
         self.assertEqual({k: v for k, v in saved["running"]["demo/dev"].items() if k != "seen_at"},
-                         {"id": "claude-opus-5-5", "name": "Opus 5.5", "started_at": self.T1})
+                         {"id": "claude-opus-5-5", "name": "Opus 5.5",
+                          "started_id": "claude-opus-5-5", "started_at": self.T1})
         self.assertEqual(saved["newest"], {"claude": {"opus": {
             "id": "claude-opus-5-5", "name": "Opus 5.5", "started_at": self.T1}}})
         self.assertEqual(self.rows()["dev"]["model"]["runs"],
@@ -300,7 +301,7 @@ class RunningModelTest(RowsCase):
         self.assertEqual(self.runs_cell(lines["dev"]), "Opus 5.5")
         self.assertEqual(self.runs_cell(lines["rev"]), "-")  # Codex: not known (yet)
         self.assertNotIn("runs", self.rows()["leader"]["model"])  # its line hasn't run
-        self.assertFalse([l for l in after if "(stale)" in l])
+        self.assertFalse([l for l in after if l.startswith(("* = ", "~ = "))])
 
     def test_only_a_change_is_written(self):
         self.started("dev", self.T1)
@@ -320,13 +321,14 @@ class RunningModelTest(RowsCase):
             "newest": {"id": "claude-opus-5-6", "name": "Opus 5.6"}})
         self.assertNotIn("newest", rows["leader"]["model"]["runs"])
         lines, after = self.table()
-        self.assertEqual(self.runs_cell(lines["dev"]), "Opus 5.5 (stale)")
+        self.assertEqual(self.runs_cell(lines["dev"]), "Opus 5.5 *")
         self.assertEqual(self.runs_cell(lines["leader"]), "Opus 5.6")
-        note = [l for l in after if l.startswith("(stale) = ")]
+        note = [l for l in after if l.startswith("* = ")]
         self.assertEqual(len(note), 1, after)
-        self.assertTrue(note[0].startswith("(stale) = started before its model setting moved on "
+        self.assertTrue(note[0].startswith("* = stale: started before its model setting moved on "
                                            "(opus now starts claude-opus-5-6); `"), note)
-        self.assertTrue(note[0].endswith(" restart NAME` moves it, with its session"), note)
+        self.assertTrue(note[0].endswith(" restart --stale` moves it once idle, with its "
+                                         "session"), note)
         # A pane started earlier that reports late doesn't take it back.
         self.started("dev", "2026-01-02T02:00:00Z")
         self.line("dev", "claude-opus-5-5", "Opus 5.5")
@@ -348,6 +350,47 @@ class RunningModelTest(RowsCase):
         self.line("dev", "claude-opus-5-5", "Opus 5.5")
         self.assertEqual(list(self.saved()["newest"]["claude"]), ["(default)"])
         self.assertEqual(self.rows()["dev"]["model"]["runs"]["id"], "claude-opus-5-5")
+
+    def test_a_model_switched_in_the_session(self):
+        self.started("dev", self.T1)
+        self.line("dev", "claude-opus-5-5", "Opus 5.5")
+        self.started("leader", self.T2)
+        self.line("leader", "claude-opus-5-6", "Opus 5.6")
+        self.line("dev", "claude-sonnet-5-5", "Sonnet 5.5")  # /model in dev's session
+        saved = self.saved()
+        self.assertEqual((saved["running"]["demo/dev"]["id"],
+                          saved["running"]["demo/dev"]["started_id"]),
+                         ("claude-sonnet-5-5", "claude-opus-5-5"))
+        self.assertEqual(saved["newest"]["claude"]["opus"]["id"], "claude-opus-5-6")
+        self.assertEqual(self.rows()["dev"]["model"]["runs"],
+                         {"id": "claude-sonnet-5-5", "name": "Sonnet 5.5", "switched": True})
+        lines, after = self.table()
+        self.assertEqual(self.runs_cell(lines["dev"]), "Sonnet 5.5 ~")
+        self.assertIn("~ = switched to another model inside the session (/model); left as it is",
+                      after)
+        self.assertFalse([l for l in after if l.startswith("* = ")])
+
+    def test_no_launch_record_no_verdict(self):
+        self.started("leader", self.T2)
+        self.line("leader", "claude-opus-5-6", "Opus 5.6")
+        self.set_slot("dev", started_at=self.T1)  # an agent rex-crew didn't start
+        self.line("dev", "claude-opus-5-5", "Opus 5.5")
+        rex = self.fake_rex()
+        rex.ps.pop(str(rex.pid(self.b["dev"])), None)  # its command line can't be read
+        rex.save()
+        self.assertEqual(self.rows()["dev"]["model"]["runs"],
+                         {"id": "claude-opus-5-5", "name": "Opus 5.5"})
+
+    def test_gone_panes_are_dropped(self):
+        self.started("dev", self.T1)
+        self.line("dev", "claude-opus-5-5", "Opus 5.5")
+        def gone(m):
+            m["running"]["demo/left"] = {"id": "x", "started_at": ""}
+            m["running"]["elsewhere/dev"] = {"id": "x", "started_at": ""}
+        self.edit_json(self.models, gone)
+        self.started("leader", self.T2)
+        self.line("leader", "claude-opus-5-6", "Opus 5.6")
+        self.assertEqual(sorted(self.saved()["running"]), ["demo/dev", "demo/leader"])
 
     def test_outside_a_crew_nothing_is_written(self):
         info = {"model": {"id": "claude-opus-5-5", "display_name": "Opus 5.5"}}
@@ -392,7 +435,7 @@ class CellsTest(RowsCase):
         self.assertEqual(self.cells(table["leader"])[1:3], ("max", "opus (user)"))
         self.assertEqual(self.cells(table["dev"])[1:3], ("low (defaults)", "haiku"))
         self.assertEqual(table["rev"], "rev          codex     open     idle      "
-                         "low, high until restart gpt-6, default until restart -                ")
+                         "low, high until restart gpt-6, default until restart -                        ")
         self.assertEqual(self.cells(table["oc"])[1:3], ("-", "-"))
         self.assertEqual(self.cells(table["sh"])[1:3], ("-", "-"))
         self.assertEqual(after, [

@@ -9,7 +9,12 @@
 //! newest start with a setting says what it gives now; a pane started
 //! before that, with the same setting, runs an older model (stale).
 //!
-//! {"running": {"PROJECT/NAME": {"id", "name", "started_at", "seen_at"}},
+//! A model switched inside the session (Claude's /model) is the user's
+//! choice: the first model a launch reports (started_id) is what judges it
+//! stale, and teaches what its setting starts.
+//!
+//! {"running": {"PROJECT/NAME": {"id", "name", "started_id", "started_at",
+//!                               "seen_at"}},
 //!  "newest": {"claude": {"SETTING": {"id", "name", "started_at"}}}}
 
 use std::fs::OpenOptions;
@@ -88,11 +93,26 @@ pub fn seen(project: &Project, name: &str, id: &str, display: &str) -> std::io::
     if same(&m) {
         return Ok(());
     }
-    obj(&mut m, "running").insert(
+    // The same launch reporting another model: switched in the session.
+    let before = m
+        .get("running")
+        .and_then(|r| r.get(&key))
+        .filter(|rec| text(rec.get("started_at")) == started)
+        .map(|rec| match text(rec.get("started_id")) {
+            "" => text(rec.get("id")).to_string(),
+            first => first.to_string(),
+        });
+    let first_sight = before.is_none();
+    let started_id = before.unwrap_or_else(|| id.to_string());
+    let running = obj(&mut m, "running");
+    running.insert(
         key,
-        json!({"id": id, "name": display, "started_at": started, "seen_at": now_iso()}),
+        json!({"id": id, "name": display, "started_id": started_id, "started_at": started,
+               "seen_at": now_iso()}),
     );
-    if let (false, Some(setting)) = (started.is_empty(), launched_setting(&slot)) {
+    prune(running, project);
+    if let (true, false, Some(setting)) = (first_sight, started.is_empty(), launched_setting(&slot))
+    {
         let newest = obj(obj(&mut m, "newest"), "claude");
         let later = newest
             .get(&setting)
@@ -107,10 +127,35 @@ pub fn seen(project: &Project, name: &str, id: &str, display: &str) -> std::io::
     write_json(&path(), &Value::Object(m)).map_err(|e| e.err)
 }
 
+/// prune(running, project): drop the records of panes that are gone: this
+/// project's members that left, and projects this machine no longer has.
+fn prune(running: &mut Map<String, Value>, project: &Project) {
+    let mut known: std::collections::BTreeSet<String> = match crate::project::load_registry() {
+        Ok(reg) => reg.keys().cloned().collect(),
+        Err(_) => return, // can't tell: keep everything
+    };
+    known.extend(crate::project::home_crews().into_keys());
+    known.insert(project.name.clone());
+    running.retain(|key, _| {
+        let Some((p, name)) = key.split_once('/') else {
+            return false;
+        };
+        if p == project.name {
+            name == "leader" || project.member(name).is_some()
+        } else {
+            known.contains(p)
+        }
+    });
+}
+
 /// What a Claude Code pane runs, for its status row: {"id", "name"}, plus
 /// "newest": {"id", "name"} when its setting (`setting`, as it is now; None
-/// for no model) started a different model since. None when the pane's
-/// model isn't known for its current launch.
+/// for no model) started a different model since its own start, or
+/// "switched": true when the model was changed inside the session (never
+/// stale then). None when the pane's model isn't known for its current
+/// launch. A pane without a launch record (an adopted leader, before its
+/// command line is read) is never judged stale: what it was started with
+/// isn't known.
 pub fn runs(
     models: &Map<String, Value>,
     project: &Project,
@@ -128,6 +173,17 @@ pub fn runs(
     }
     let id = text(rec.get("id"));
     let mut out = json!({"id": id, "name": text(rec.get("name"))});
+    let first = match text(rec.get("started_id")) {
+        "" => id,
+        first => first,
+    };
+    if first != id {
+        out["switched"] = json!(true);
+        return Some(out);
+    }
+    if project.slot(name).and_then(|s| s.get("launched")).is_none() {
+        return Some(out);
+    }
     let setting = setting.filter(|s| !s.is_empty()).unwrap_or(DEFAULT_KEY);
     if let Some(newest) = models
         .get("newest")

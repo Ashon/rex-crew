@@ -11,6 +11,8 @@
 --     `rex-crew update --host` calls to update another host
 --   * "Crew: Close Quiet Projects" (`rex -S HOST do crew_close`), which
 --     `rex-crew close --idle --all-hosts` calls on other hosts
+--   * "Crew: Restart Stale Members" (`rex -S HOST do crew_restart`), which
+--     `rex-crew restart --stale --all-hosts` calls on other hosts
 --   * the "Crew: List Projects" action (`rex -S HOST do crew_projects`), which
 --     other machines call to list this host's projects
 --   * resume rules so OpenCode and Codex crew members come back after Rex restarts
@@ -436,6 +438,27 @@ local function define_actions(crew, cfg)
       local argv = { "close", "--idle", "--json" }
       if args and args.dry_run then argv[#argv + 1] = "--dry-run" end
       -- Kept as JSON text, like crew_update; under the caller's 60 s.
+      return { result = crew(argv, 50, true) }
+    end,
+  }
+
+  -- `rex-crew restart --stale|--all --all-hosts` on other machines.
+  rex.action{
+    name = "crew_restart",
+    title = "Crew: Restart Stale Members",
+    description = "Restart this host's crew members that run an older model than their "
+      .. "setting (or all of them), each once it is idle, with its session (used by "
+      .. "`rex-crew restart --stale --all-hosts`)",
+    category = "Crew",
+    keywords = "rex-crew crew restart stale model update members host",
+    args = { all = "boolean?", leaders = "boolean?", fresh = "boolean?", dry_run = "boolean?" },
+    run = function(ctx, args)
+      args = args or {}
+      local argv = { "restart", args.all and "--all" or "--stale", "--all-projects", "--json" }
+      if args.leaders then argv[#argv + 1] = "--leaders" end
+      if args.fresh then argv[#argv + 1] = "--fresh" end
+      if args.dry_run then argv[#argv + 1] = "--dry-run" end
+      -- Kept as JSON text, like crew_close; under the caller's 60 s.
       return { result = crew(argv, 50, true) }
     end,
   }

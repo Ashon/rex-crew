@@ -118,20 +118,23 @@ fn table_line(cells: [&str; 8]) -> String {
         padded(cells[3], 9),
         padded(cells[4], 16),
         padded(cells[5], 14),
-        padded(cells[6], 16),
+        padded(cells[6], 24),
         cells[7]
     )
 }
 
 /// runs_cell(model): the model a pane actually runs (RUNS), "-" when it
-/// isn't known; "(stale)" when its setting starts a newer one now.
+/// isn't known; " *" when its setting starts a newer one now (stale), " ~"
+/// when it was switched inside the session.
 fn runs_cell(model: Option<&Value>) -> String {
     let Some(runs) = model.and_then(|m| m.get("runs")) else {
         return "-".to_string();
     };
     let name = crate::models::short(runs);
     if runs.get("newest").is_some() {
-        format!("{} (stale)", name)
+        format!("{} *", name)
+    } else if runs.get("switched").is_some_and(truthy) {
+        format!("{} ~", name)
     } else {
         name
     }
@@ -228,6 +231,7 @@ fn status(inv: &Invocation, as_json: bool) -> Result<()> {
     };
     let mut sources = BTreeSet::new();
     let mut stale = BTreeSet::new();
+    let mut switched = false;
     for r in &rows {
         let text = |key: &str| py_str(r.get(key));
         lines.push(table_line([
@@ -247,13 +251,23 @@ fn status(inv: &Invocation, as_json: bool) -> Result<()> {
         {
             let setting = r.get("model").and_then(|m| m.get("value"));
             stale.insert((
-                py_str(setting.filter(|v| truthy(v))).replace("None", "the default"),
+                match setting.and_then(Value::as_str).filter(|v| !v.is_empty()) {
+                    Some(value) => value.to_string(),
+                    None => "the default".to_string(),
+                },
                 newest
                     .get("id")
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string(),
             ));
+        }
+        if r.get("model")
+            .and_then(|m| m.get("runs"))
+            .and_then(|runs| runs.get("switched"))
+            .is_some_and(truthy)
+        {
+            switched = true;
         }
         for key in SETTINGS {
             let setting = r.get(key);
@@ -282,11 +296,16 @@ fn status(inv: &Invocation, as_json: bool) -> Result<()> {
             .map(|(setting, id)| format!("{} now starts {}", setting, id))
             .collect();
         lines.push(format!(
-            "(stale) = started before its model setting moved on ({}); `{} restart NAME` \
-             moves it, with its session",
+            "* = stale: started before its model setting moved on ({}); `{} restart --stale` \
+             moves it once idle, with its session",
             now.join(", "),
             cli(&project)
         ));
+    }
+    if switched {
+        lines.push(
+            "~ = switched to another model inside the session (/model); left as it is".to_string(),
+        );
     }
     if let Some(problem) = problem {
         lines.push(format!("warning: {}", problem));

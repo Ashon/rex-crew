@@ -153,13 +153,19 @@ fn set_machine(key: &str, value: &str, who: Option<&OsStr>, agent: Option<&OsStr
         (_, "model") => format!("{} crew members", agent),
         _ => "crew members".to_string(),
     };
+    let unless = if section == "leader" {
+        "the leader sets none"
+    } else {
+        "the crew and the member set none"
+    };
     let mut text = format!(
-        "machine default {}: {}, for {} of every crew on this machine ({}), where the crew \
-         and the member set none. Running agents pick it up when they restart.\n",
+        "machine default {}: {}, for {} of every crew on this machine ({}), where {}. \
+         Running agents pick it up when they restart.\n",
         key,
         shown,
         whom,
-        crate::claudeline::user_config_path()
+        crate::claudeline::user_config_path(),
+        unless
     );
     for note in notes {
         text.push_str(&format!("  note: {}\n", note));

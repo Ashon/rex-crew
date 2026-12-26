@@ -7,7 +7,7 @@ import unittest
 
 from cli.test_send import AT, SendCase
 
-HEADER = "%-12s %-9s %-8s %-9s %-16s %-14s %-16s %s" % ("NAME", "AGENT", "PANE", "STATE",
+HEADER = "%-12s %-9s %-8s %-9s %-16s %-14s %-24s %s" % ("NAME", "AGENT", "PANE", "STATE",
                                                        "EFFORT", "MODEL", "RUNS", "DETAIL")
 
 

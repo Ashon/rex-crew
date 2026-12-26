@@ -448,6 +448,26 @@ fn leader_typing(rex: &Rex, project: &Project, block: &str, agent: &str) -> bool
     }
 }
 
+/// leader_prompt_empty(rex, project, block, agent): whether the leader's
+/// prompt is seen empty: false whenever it can't be told (an agent without
+/// an input marker, no screen, no cursor in the input box), the safe answer
+/// before anything is typed over it or the agent is stopped.
+pub fn leader_prompt_empty(rex: &Rex, project: &Project, block: &str, agent: &str) -> bool {
+    let preset = known_preset(project, agent);
+    let Some(marker) = preset
+        .as_ref()
+        .and_then(|p| p.get("input_marker"))
+        .and_then(Value::as_str)
+        .filter(|m| !m.is_empty())
+    else {
+        return false;
+    };
+    match rex.screen_vt(block) {
+        Ok(vt) => prompt_input(vt.as_deref(), marker) == Some(Input::Empty),
+        Err(_) => false,
+    }
+}
+
 /// notify_leader(rex, project, world): type a mail notice into the
 /// leader's prompt when the rules allow it. True if one was typed. Under
 /// the project's lock.

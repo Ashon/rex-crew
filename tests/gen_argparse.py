@@ -248,7 +248,9 @@ ARGV["status"] = [[], ["--json"], ["--js"], ["--json=1"], ["x"], ["--json", "x"]
                   ["--", "--json"]]
 ARGV["restart"] = [[], ["dev"], ["dev", "--fresh"], ["--force", "dev"], ["--fresh", "--force",
                    "dev"], ["dev", "rev"], ["--", "--fresh"], ["--fresh"], ["dev", "--fre"],
-                   ["-h", "dev"], [BAD], ["--", "--"]]
+                   ["-h", "dev"], [BAD], ["--", "--"], ["--stale"], ["--stale", "--dry-run"],
+                   ["--all", "--leaders", "--all-projects", "--json"], ["--stale", "--all-hosts"],
+                   ["--stale", "dev"], ["--all-project"], ["--stale=x"]]
 ARGV["up"] = [[], ["--force", "--fresh", "--lead", "--json"], ["--lead"], ["x"], ["--le"],
               ["--json=1"], ["-h"], ["--lead", "--lead"]]
 ARGV["update"] = [[], ["--check"], ["--host", "a", "--host", "b"], ["--host=a"], ["--host"],

@@ -9,6 +9,7 @@ import shlex
 import unittest
 
 from cli.harness import target, usage_error_key
+from cli.test_notice import read_vt
 from cli.test_write_commands import FakeTabCase
 
 CODEX = ["--approve-for-me", "-c", "sandbox_workspace_write.network_access=true"]
@@ -333,20 +334,228 @@ class RefusalsTest(RestartCase):
 
     def test_help_and_usage(self):
         out = self.ok("restart", "-h", cwd=self.root).out
-        self.assertEqual(out.replace("optional arguments:", "options:"),
-                         "usage: rex-crew restart [-h] [--fresh] [--force] name\n\n"
-                         "restart the agent in a member's pane\n\n"
-                         "positional arguments:\n  name        crew name or `leader`\n\n"
-                         "options:\n  -h, --help  show this help message and exit\n"
-                         "  --fresh     start a new session\n"
-                         "  --force     restart even a working agent, or one with background "
-                         "tasks\n")
-        for args, error in (([], "the following arguments are required:"),
-                            (["dev", "rev"], "unrecognized arguments: rev"),
+        self.assertEqual(out.replace("optional arguments:", "options:"), (
+            "usage: rex-crew restart [-h] [--fresh] [--force] [--stale] [--all] [--leaders]\n"
+            "                        [--all-projects] [--all-hosts] [--dry-run] [--json]\n"
+            "                        [name]\n\n"
+            "restart the agent in a member's pane\n\n"
+            "positional arguments:\n  name            crew name or `leader`\n\n"
+            "options:\n  -h, --help      show this help message and exit\n"
+            "  --fresh         start a new session\n"
+            "  --force         restart even a working agent, or one with background tasks\n"
+            "  --stale         instead of a name: every member on an older model than its\n"
+            "                  setting starts now, or whose setting changed since it\n"
+            "                  started, each once it is idle\n"
+            "  --all           instead of a name: every running agent, each once it is idle\n"
+            "  --leaders       with --stale or --all: the leaders too, each only right now\n"
+            "                  if it is idle with no draft (else how to restart it by hand)\n"
+            "  --all-projects  with --stale or --all: every crew on this machine\n"
+            "  --all-hosts     with --stale or --all: every crew here and on every host in\n"
+            "                  `rex hosts`\n"
+            "  --dry-run       with --stale or --all: say who, change nothing\n"
+            "  --json          with --stale or --all: print the result as JSON\n"))
+        for args, error in ((["dev", "rev"], "unrecognized arguments: rev"),
                             (["dev", "--fres"], "unrecognized arguments: --fres")):
             with self.subTest(args=args):
                 r = self.fails("restart", *args, cwd=self.root, code=2)
                 self.assertIn(error, usage_error_key(r.err)["error"])
+        for args, error in (
+                ([], "name a member (or `leader`), or pass --stale or --all"),
+                (["dev", "--stale"], "give a name, or --stale or --all, not both"),
+                (["--stale", "--force"], "--force goes with a name"),
+                (["dev", "--dry-run"], "--dry-run goes with --stale or --all"),
+                (["dev", "--all-hosts"], "--all-hosts goes with --stale or --all")):
+            with self.subTest(args=args):
+                r = self.fails("restart", *args, cwd=self.root, code=1)
+                self.assertTrue(r.err.startswith("rex-crew: " + error), r.err)
+
+
+
+class StaleTest(RestartCase):
+    """restart --stale / --all: members on an older model than their setting
+    starts now, or whose setting changed since they started, restarted each
+    once it is idle (the re-crew's pending list), sessions resumed."""
+
+    T1, T2 = "2026-01-02T03:00:00Z", "2026-01-02T03:01:00Z"
+
+    def setUp(self):
+        super().setUp()
+        def opus(c):
+            c["crew"][0]["model"] = "opus"
+        self.edit_crew("demo", opus)
+        self.set_slot("dev", started_at=self.T1,
+                      launched={"pid": self.fake_rex().pid(self.b("dev")), "effort": None,
+                                "model": "opus"})
+        self.write_json(os.path.join(self.state_home, "models.json"), {
+            "running": {"demo/dev": {"id": "claude-opus-5-5", "name": "Opus 5.5",
+                                     "started_id": "claude-opus-5-5", "started_at": self.T1}},
+            "newest": {"claude": {"opus": {"id": "claude-opus-5-6", "name": "Opus 5.6",
+                                           "started_at": self.T2}}}})
+
+    def b(self, name):
+        return self.slot(name)["block_id"]
+
+    def state_of(self, name, state):
+        rex = self.fake_rex()
+        rex.blocks[self.b(name)]["status"] = [{"state": state, "msg": "", "updated_at": "9"}]
+        rex.save()
+
+    def pending(self):
+        return self.state("demo").get("recrew_pending", {})
+
+    def test_dry_run(self):
+        ran = len(self.pane("dev")["ran"])
+        r = self.ok("restart", "--stale", "--dry-run", cwd=self.root)
+        self.assertEqual(r.out, "project demo:\n"
+                                "  dev: would restart (runs Opus 5.5; its setting starts Opus 5.6 "
+                                "now)\n"
+                                "(dry run: nothing was restarted)\n")
+        self.assertEqual(len(self.pane("dev")["ran"]), ran)
+        self.assertEqual(self.pending(), {})
+
+    def test_an_idle_one_now(self):
+        self.state_of("dev", "idle")
+        r = self.ok("restart", "--stale", cwd=self.root)
+        lines = r.out.splitlines()
+        self.assertEqual(lines[0], "project demo:")
+        self.assertTrue(lines[1].startswith("  dev: restarted: claude "), lines)
+        self.assertTrue(lines[1].endswith(" (runs Opus 5.5; its setting starts Opus 5.6 now)"),
+                        lines)
+        self.assertEqual(len(lines), 2)
+        self.assertIn("--model opus", self.pane("dev")["ran"][-1])
+        self.assertEqual(self.pending(), {})
+        self.assertNotEqual(self.slot("dev")["started_at"], self.T1)
+
+    def test_a_busy_one_once_idle(self):
+        self.state_of("dev", "working")
+        ran = len(self.pane("dev")["ran"])
+        r = self.ok("restart", "--stale", "--json", cwd=self.root)
+        self.assertEqual(r.json(), {"dry_run": False, "projects": [{"name": "demo", "members": [
+            {"name": "dev", "why": ["runs Opus 5.5; its setting starts Opus 5.6 now"],
+             "action": "pending", "state": "working"}]}]})
+        self.assertEqual(len(self.pane("dev")["ran"]), ran)
+        self.assertEqual(self.pending()["dev"]["action"], "restart")
+        self.assertIs(self.pending()["dev"]["fresh"], False)
+        self.state_of("dev", "idle")
+        self.ok("recrew", "--apply-pending", cwd=self.root)  # what the relay does each tick
+        self.assertEqual(self.pending(), {})
+        self.assertEqual(len(self.pane("dev")["ran"]), ran + 1)
+
+    def test_a_setting_changed_since_it_started(self):
+        def gpt(c):
+            c["crew"][1]["model"] = "gpt-6"
+        self.edit_crew("demo", gpt)
+        self.set_slot("rev", launched={"pid": self.fake_rex().pid(self.b("rev")),
+                                       "effort": None, "model": None})
+        out = self.ok("restart", "--stale", "--dry-run", cwd=self.root).out
+        self.assertIn("  rev: would restart (model gpt-6, started with default)\n", out)
+
+    def test_a_switched_one_is_left_alone(self):
+        def switched(m):
+            m["running"]["demo/dev"]["id"] = "claude-sonnet-5-5"
+        self.edit_json(os.path.join(self.state_home, "models.json"), switched)
+        self.assertEqual(self.ok("restart", "--stale", "--dry-run", cwd=self.root).out,
+                         "project demo:\n  nothing to restart\n(dry run: nothing was restarted)\n")
+
+    def test_all_and_the_leaders(self):
+        out = self.ok("restart", "--all", "--dry-run", cwd=self.root).out
+        names = [l.split(":")[0].strip() for l in out.splitlines()[1:-1]]
+        self.assertEqual(names, ["dev", "rev", "oc"])  # running agents; not sh, not the leader
+        self.leader_runs_claude()
+        out = self.ok("restart", "--all", "--leaders", "--dry-run", cwd=self.root).out
+        self.assertEqual([l.split(":")[0].strip() for l in out.splitlines()[1:-1]],
+                         ["leader", "dev", "rev", "oc"])
+
+    def leader_runs_claude(self):
+        rex = self.fake_rex()
+        rex.blocks[self.b("leader")]["process"] = dict(rex.blocks[self.b("dev")]["process"])
+        rex.save()
+
+    def test_a_leader_is_never_queued(self):
+        self.leader_runs_claude()
+        self.state_of("leader", "working")
+        r = self.ok("restart", "--all", "--leaders", "--json", cwd=self.root).json()
+        leader = r["projects"][0]["members"][0]
+        self.assertEqual(leader, {"name": "leader", "why": [], "action": "by hand",
+                                  "hold": "it is working",
+                                  "command": self.cli + " restart leader"})
+        self.assertNotIn("leader", self.pending())
+        out = self.ok("restart", "--all", "--leaders", "--fresh", cwd=self.root).out
+        self.assertIn("  leader: restart it by hand (it is working): `%s restart leader --fresh`\n"
+                      % self.cli, out)
+        self.assertNotIn("leader", self.pending())
+
+    def hold(self, **env):
+        r = self.ok("restart", "--all", "--leaders", "--json", cwd=self.root, env=env).json()
+        leader = r["projects"][0]["members"][0]
+        self.assertEqual(leader["name"], "leader")
+        return leader.get("hold")
+
+    def leader_screen(self, vt):
+        rex = self.fake_rex()
+        rex.blocks[self.b("leader")]["vt"] = read_vt(vt)
+        rex.save()
+
+    def test_a_leader_restarts_only_when_clearly_safe(self):
+        self.leader_runs_claude()
+        self.state_of("leader", "idle")
+        self.leader_screen("02-text.vt")  # a draft at its prompt
+        self.assertEqual(self.hold(), "its prompt may hold a draft")
+        self.leader_screen("06-no-cursor.vt")  # can't tell
+        self.assertEqual(self.hold(), "its prompt may hold a draft")
+        self.leader_screen("01-empty-input.vt")
+        self.assertEqual(self.hold(REX_BLOCK=self.b("leader")), "this command runs in its pane")
+        for state in ("blocked", "working", "unknown"):
+            with self.subTest(state=state):
+                self.state_of("leader", state)
+                self.assertEqual(self.hold(), "it is " + state)
+        self.state_of("leader", "idle")
+        ran = len(self.pane("leader")["ran"])
+        r = self.ok("restart", "--all", "--leaders", "--json", cwd=self.root).json()
+        leader = r["projects"][0]["members"][0]
+        self.assertEqual(leader["action"], "restarted")
+        self.assertEqual(len(self.pane("leader")["ran"]), ran + 1)
+        self.assertEqual(self.pane("leader")["ran"][-1], leader["command"])
+
+    def test_a_codex_leader_is_always_by_hand(self):
+        def codex(c):
+            c["leader"] = {"agent": "codex"}
+        self.edit_crew("demo", codex)
+        rex = self.fake_rex()
+        rex.blocks[self.b("leader")]["process"] = dict(rex.blocks[self.b("rev")]["process"])
+        rex.save()
+        self.state_of("leader", "idle")
+        self.leader_screen("01-empty-input.vt")
+        self.assertEqual(self.hold(), "its prompt may hold a draft")  # it has no input marker
+
+    def test_all_projects_and_other_hosts(self):
+        res = {"dry_run": True, "projects": [{"name": "api", "members": [
+            {"name": "w", "why": ["runs Opus 5.5; its setting starts Opus 5.6 now"],
+             "action": "would restart", "state": "idle"}]}]}
+        rex = self.fake_rex()
+        rex.remotes = {
+            "new.ts.net": {"answers": {"whoami": {"host_id": "new-host"},
+                                       "do crew_restart": {"result": json.dumps(res)}}},
+            "old.ts.net": {"answers": {"whoami": {"host_id": "old-host"}, "do crew_restart": {
+                "code": 1, "err": "error: no action named crew_restart"}}},
+            "self.ts.net": {"answers": {"whoami": {"host_id": "fake-host"}}}}
+        rex.save()
+        hosts = {"REX_CREW_HOSTS": "new.ts.net old.ts.net self.ts.net"}
+        r = self.ok("restart", "--stale", "--all-hosts", "--dry-run", cwd=self.path("."),
+                    env=hosts)
+        self.assertEqual(r.out.splitlines(), [
+            "project demo:",
+            "  dev: would restart (runs Opus 5.5; its setting starts Opus 5.6 now)",
+            "new: project api:",
+            "  w: would restart (runs Opus 5.5; its setting starts Opus 5.6 now)",
+            "skipped host old.ts.net: no crew_restart action there (rex-crew is missing or "
+            "older than this one)",
+            "skipped host self.ts.net: it answered as this machine's own Rex server (its "
+            "address may not answer); this machine's crews are above",
+            "(dry run: nothing was restarted)"])
+        self.fake_rex().load()
+        self.assertEqual([d["argv"][-1] for d in self.fake_rex().get("remote_do")], [
+            '{"all": false, "leaders": false, "fresh": false, "dry_run": true}'] * 2)
 
 
 if __name__ == "__main__":
