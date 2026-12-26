@@ -254,6 +254,7 @@ ARGV["restart"] = [[], ["dev"], ["dev", "--fresh"], ["--force", "dev"], ["--fres
                    ["-h", "dev"], [BAD], ["--", "--"], ["--stale"], ["--stale", "--dry-run"],
                    ["--all", "--leaders", "--all-projects", "--json"], ["--stale", "--all-hosts"],
                    ["--stale", "dev"], ["--all-project"], ["--stale=x"]]
+ARGV["mcp"] = [[], ["-h"], ["x"], ["--stdio"]]
 ARGV["up"] = [[], ["--force", "--fresh", "--lead", "--json"], ["--lead"], ["x"], ["--le"],
               ["--json=1"], ["-h"], ["--lead", "--lead"]]
 ARGV["update"] = [[], ["--check"], ["--host", "a", "--host", "b"], ["--host=a"], ["--host"],

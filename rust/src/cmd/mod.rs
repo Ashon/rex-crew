@@ -21,6 +21,7 @@ pub mod init;
 pub mod install_rex;
 pub mod log;
 pub mod mail;
+pub mod mcp;
 pub mod move_;
 pub mod open;
 mod overview;
@@ -76,6 +77,7 @@ pub const TABLE: &[(&str, Run)] = &[
     ("close", close::run),
     ("recrew", recrew::run),
     ("update", update::run),
+    ("mcp", mcp::run),
 ];
 
 /// A command's `spec()`.
@@ -114,6 +116,7 @@ pub const SPECS: &[(&str, SpecFn)] = &[
     ("close", close::spec),
     ("recrew", recrew::spec),
     ("update", update::spec),
+    ("mcp", mcp::spec),
 ];
 
 /// Every command's spec as the fixture holds it, in TABLE's order.

@@ -19,7 +19,7 @@ use crate::out;
 pub const COMMANDS: &[&str] = &[
     "init", "add", "set", "recrew", "move", "remove", "up", "open", "status", "send", "report",
     "peek", "restart", "down", "close", "brief", "whoami", "overview", "projects", "update",
-    "cycle", "mail", "log", "config", "install-rex", "relay", "statusline", "version",
+    "cycle", "mail", "log", "config", "install-rex", "relay", "statusline", "version", "mcp",
 ];
 
 pub const TOP_USAGE: &str = "usage: rex-crew [-h] [-p PROJECT] COMMAND ...";
