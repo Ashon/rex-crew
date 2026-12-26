@@ -156,6 +156,39 @@ pub fn run_stdout(
     run_with(cmd, input, timeout, false)
 }
 
+/// wait_exited(pid): block until the child pid has exited, leaving it
+/// unreaped (waitid with WNOWAIT), retrying when a signal interrupts.
+fn wait_exited(pid: libc::id_t) -> std::io::Result<()> {
+    loop {
+        // SAFETY: siginfo_t is plain data that waitid fills in.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: waitid on a pid; it only reads its arguments and writes info.
+        let r = unsafe { libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT) };
+        if r == 0 {
+            return Ok(());
+        }
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() != Some(libc::EINTR) {
+            return Err(err);
+        }
+    }
+}
+
+/// poll_exited(child, deadline): whether the child exits by the deadline,
+/// asked every 2 ms. try_wait reaps it, and Child keeps the status, so the
+/// caller's wait() returns that status at once.
+fn poll_exited(child: &mut std::process::Child, deadline: Instant) -> std::io::Result<bool> {
+    loop {
+        if child.try_wait()?.is_some() {
+            return Ok(true);
+        }
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
 fn run_with(
     mut cmd: Command,
     input: Option<&[u8]>,
@@ -193,19 +226,31 @@ fn run_with(
         }
     };
     let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if Instant::now() >= deadline => break None,
-            Ok(None) => thread::sleep(Duration::from_millis(2)),
-            Err(e) => return Err(RunError::Os(e)),
+    // The exit is awaited on a thread of its own, which the kernel wakes the
+    // moment the child exits (a try_wait poll made every program rex-crew
+    // starts pay up to a poll's latency). It only waits, with WNOWAIT: the
+    // child stays unreaped, its pid held, until this thread reaps it below,
+    // so a kill at the deadline can never reach another process.
+    let pid = child.id() as libc::id_t;
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(wait_exited(pid));
+    });
+    let exited = match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(Ok(())) => true,
+        Err(mpsc::RecvTimeoutError::Timeout) => false,
+        // waitid failed (or the thread died): poll as before.
+        Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+            poll_exited(&mut child, deadline).map_err(RunError::Os)?
         }
     };
-    let Some(status) = status else {
-        let _ = child.kill();
+    if !exited {
+        let _ = child.kill(); // SIGKILL, on a child not reaped yet
         let _ = child.wait();
         return Err(RunError::Timeout);
-    };
+    }
+    // It has exited: this reaps it at once.
+    let status = child.wait().map_err(RunError::Os)?;
     // The child is gone, but whatever it started may still hold the pipes.
     let (Some(stdout), Some(stderr)) = (collect(&out, deadline), collect(&err, deadline)) else {
         return Err(RunError::Timeout); // kill() on an exited child does nothing
@@ -320,5 +365,48 @@ mod tests {
             run(missing, None, Duration::from_secs(1)),
             Err(RunError::Os(_))
         ));
+    }
+
+    #[test]
+    fn signals_and_reaping() {
+        // A child a signal ends: no code, the signal.
+        let o = run(sh("kill -TERM $$"), None, Duration::from_secs(10)).unwrap();
+        assert_eq!((o.code, o.signal), (None, Some(libc::SIGTERM)));
+        // One killed at the deadline is reaped, not left a zombie (which
+        // would still answer kill(pid, 0)).
+        let dir = std::env::temp_dir().join(format!("proc-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pidfile = dir.join("pid");
+        let script = format!("echo $$ > '{}'; exec sleep 5", pidfile.display());
+        assert!(matches!(
+            run(sh(&script), None, Duration::from_millis(300)),
+            Err(RunError::Timeout)
+        ));
+        let pid: libc::pid_t = std::fs::read_to_string(&pidfile)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // SAFETY: signal 0 only asks whether the pid exists.
+        assert_eq!(
+            unsafe { libc::kill(pid, 0) },
+            -1,
+            "pid {} is still there",
+            pid
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_poll_it_falls_back_to() {
+        let mut child = sh("exit 4").spawn().unwrap();
+        let soon = Instant::now() + Duration::from_secs(10);
+        assert!(poll_exited(&mut child, soon).unwrap());
+        assert_eq!(child.wait().unwrap().code(), Some(4));
+        let mut child = sh("sleep 5").spawn().unwrap();
+        let now = Instant::now() + Duration::from_millis(50);
+        assert!(!poll_exited(&mut child, now).unwrap());
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 }

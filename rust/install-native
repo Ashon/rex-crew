@@ -15,6 +15,10 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 target=aarch64-apple-darwin
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
+# The libc crate's #[link] attribute drags in libiconv (and libcharset) even
+# though nothing calls iconv; dead_strip_dylibs drops those load commands, so
+# dyld starts two fewer libraries per command (measured: it is startup time).
+export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C link-arg=-Wl,-dead_strip_dylibs"
 cargo build --release --locked --target "$target" --manifest-path "$root/rust/Cargo.toml"
 built="$root/rust/target/$target/release/rex-crew-native"
 want=$(sed -n 's/^VERSION = "\(.*\)"$/rex-crew \1/p' "$root/bin/rex-crew")

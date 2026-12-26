@@ -19,7 +19,8 @@ use crate::identity::{caller_identity, check_sender};
 use crate::ids::token;
 use crate::mailbox::{mail_message, migrate_log_to_mail, notify_leader, Filing};
 use crate::msglog::{
-    flush_pending, format_message, log_message, os_error_str, outbox_for, try_deliver, write_outbox,
+    flush_pending, format_message, log_message, os_error_str, outbox_for, try_deliver,
+    write_outbox_at,
 };
 use crate::out;
 use crate::project::{get_str, NoLock, Project};
@@ -136,7 +137,7 @@ pub fn send_message(
         Err(e) => {
             let outbox = outbox_for(project, sender);
             if !direct.is_empty() {
-                write_outbox(project, sender, &direct, text).map_err(|oe| {
+                write_outbox_at(&outbox, sender, &direct, text).map_err(|oe| {
                     crew_err!(
                         "Rex is out of reach ({}) and {} is not writable ({})",
                         e,
@@ -177,12 +178,13 @@ pub fn send_message(
         for target in &direct {
             if *target == "leader" {
                 // The mailbox wasn't writable.
-                write_outbox(&locked, sender, &[target], text)?;
+                let outbox = outbox_for(&locked, sender);
+                write_outbox_at(&outbox, sender, &[target], text)?;
                 results.insert(
                     target,
                     Status::Outbox(format!(
                         "the leader's mailbox isn't writable from here; the relay files it from {}",
-                        outbox_for(&locked, sender)
+                        outbox
                     )),
                 );
                 continue;

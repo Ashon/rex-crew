@@ -438,14 +438,15 @@ fn ignore_outbox(outbox: &str) {
     let _ = fs::write(&ignore, OUTBOX_ONLY_IGNORE);
 }
 
-/// write_outbox(project, sender, targets, text): leave messages in the
+/// write_outbox_at(outbox, sender, targets, text): leave messages in the
 /// project for the relay to deliver. Agents that can't reach Rex (a
 /// sandbox, or tools that run outside the pane) can still write inside the
-/// project they work on.
-pub fn write_outbox(project: &Project, sender: &str, targets: &[&str], text: &str) -> Fs<()> {
-    let outbox = outbox_for(project, sender);
-    makedirs_named(&outbox)?;
-    ignore_outbox(&outbox);
+/// project they work on. `outbox` is the folder outbox_for() gives: send
+/// names it in its message as it writes, so it passes its own rather than
+/// paying for outbox_for()'s path resolution twice.
+pub fn write_outbox_at(outbox: &str, sender: &str, targets: &[&str], text: &str) -> Fs<()> {
+    makedirs_named(outbox)?;
+    ignore_outbox(outbox);
     for target in targets {
         let mut entry = Map::new();
         let id = token(4);
@@ -456,9 +457,9 @@ pub fn write_outbox(project: &Project, sender: &str, targets: &[&str], text: &st
         entry.insert("text".into(), json!(strip(text)));
         // "%020d" % (wall() * 1e6)
         let name = format!("{:020}-{}.json", (wall() * 1e6) as i128, id);
-        let tmp = join(&outbox, &format!(".{}.tmp", name));
+        let tmp = join(outbox, &format!(".{}.tmp", name));
         let text = dumps(&Value::Object(entry), Shape::Compact, false);
-        let written = fs::write(&tmp, text).and_then(|_| fs::rename(&tmp, join(&outbox, &name)));
+        let written = fs::write(&tmp, text).and_then(|_| fs::rename(&tmp, join(outbox, &name)));
         if let Err(err) = written {
             let _ = fs::remove_file(&tmp); // no half-written file left for a later run
             return Err(FsError { path: tmp, err });

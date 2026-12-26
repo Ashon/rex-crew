@@ -6,9 +6,9 @@ use crate::crew_err;
 use crate::error::Result;
 use crate::paths::{cwd, is_dir, is_file, join, state_home, var_set};
 use crate::project::{
-    crews_dir_name, find_crew_config, home_config_path, load_project_by_name, load_registry,
-    no_crew_message, project_file, project_in_crews_dir, read_project_state, registry_path,
-    InCrewsDir, Project,
+    crews_dir_name, find_crew_config, home_config_path, load_project_by_name,
+    load_project_by_name_from, load_registry, no_crew_message, project_file, project_in_crews_dir,
+    read_project_state, registry_path, InCrewsDir, Project,
 };
 use serde_json::Value;
 
@@ -228,19 +228,25 @@ pub fn statusline_identity(
             (project, who)
         }
         None => {
-            let (proj, who) = if let Some((p, n)) = identify_block(var_set("REX_BLOCK").as_deref())?
-            {
-                (p, n)
-            } else {
-                match env_identity()? {
-                    Some((p, Some(n))) if load_registry()?.contains_key(&p) => (p, n),
-                    _ => return Ok(None),
-                }
-            };
-            (
-                load_project_by_name(&proj)?,
-                name.map_or(who, str::to_string),
-            )
+            let (project, who) =
+                if let Some((p, n)) = identify_block(var_set("REX_BLOCK").as_deref())? {
+                    (load_project_by_name(&p)?, n)
+                } else {
+                    match env_identity()? {
+                        Some((p, Some(n))) => {
+                            // The registry is read once: it says whether the
+                            // environment's identity can be trusted, and it
+                            // is what load_project_by_name() would read next.
+                            let reg = load_registry()?;
+                            if !reg.contains_key(&p) {
+                                return Ok(None);
+                            }
+                            (load_project_by_name_from(&reg, &p)?, n)
+                        }
+                        _ => return Ok(None),
+                    }
+                };
+            (project, name.map_or(who, str::to_string))
         }
     };
     if who != "leader" && project.member(&who).is_none() {

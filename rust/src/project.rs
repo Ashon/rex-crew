@@ -860,10 +860,15 @@ pub fn project_known(name: &str) -> Result<bool> {
 }
 
 pub fn load_project_by_name(name: &str) -> Result<Project> {
+    load_project_by_name_from(&load_registry()?, name)
+}
+
+/// load_project_by_name() for a caller that has the registry already
+/// (statusline_identity reads it to trust the environment's identity).
+pub fn load_project_by_name_from(reg: &Map<String, Value>, name: &str) -> Result<Project> {
     if name_ok(name) && is_file(&home_config_path(name)) {
         return Project::load(&home_config_path(name));
     }
-    let reg = load_registry()?;
     // `if not entry`: an entry with nothing in it (its "root" and "config"
     // weren't strings, and load_registry() left them out) is no project.
     let Some(entry) = reg.get(name).filter(|e| truthy(e)) else {

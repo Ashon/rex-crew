@@ -6,7 +6,6 @@
 //! their ids from one sequence.
 
 use std::fmt::Write as _;
-use std::io::Read as _;
 use std::sync::OnceLock;
 
 use serde_json::{json, Value};
@@ -34,11 +33,10 @@ fn hex(bytes: &[u8]) -> String {
 /// nbytes from the system's random source.
 fn random(nbytes: usize) -> Vec<u8> {
     let mut buf = vec![0u8; nbytes];
-    let read = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut buf));
-    if read.is_err() {
-        // No /dev (a sandbox): the C library's generator, which can't fail.
-        unsafe { libc::arc4random_buf(buf.as_mut_ptr().cast(), buf.len()) };
-    }
+    // The C library's generator: on macOS it reaches the kernel's entropy
+    // without an open/read/close per id (send makes one, the relay more).
+    // SAFETY: writes exactly buf.len() bytes into buf.
+    unsafe { libc::arc4random_buf(buf.as_mut_ptr().cast(), buf.len()) };
     buf
 }
 
