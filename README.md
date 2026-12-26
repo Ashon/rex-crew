@@ -847,6 +847,66 @@ line starts with, `❯` for Claude Code, so a mail notice waits while you type
 there), and `effort_args`, `efforts`,
 `model_args` (see [Effort and model](#effort-and-model)).
 
+## MCP tools
+
+`rex-crew mcp` is an MCP server (stdio) that gives an agent rex-crew's
+commands as tools, `mcp__rex-crew__status` and so on. Each tool runs the same
+command as the shell does, in the agent's environment, so it acts for the
+agent's crew and as the agent.
+
+| Tools | Do | For |
+| --- | --- | --- |
+| `status`, `brief`, `overview`, `projects` | read the crew, a brief, every crew | anyone |
+| `send`, `report` | message members, report to the leader | anyone, to its own crew only |
+| `mail_list`, `mail_next`, `mail_read`, `mail_all` | the leader's mailbox | the leader of that crew |
+| `set`, `recrew`, `restart` | change settings, re-crew, restart agents | the leader of that crew; only with `"confirm": true` |
+
+Crew panes get the server by themselves: rex-crew adds it when it starts a
+Claude Code or Codex agent (`--mcp-config` for Claude Code; `-c
+mcp_servers.rex-crew...` for Codex, which also passes on the pane's `REX_*`
+variables, since Codex hands a server only a few of its own). `"mcp": false` in
+crew.json starts agents without it. OpenCode doesn't get it: its MCP servers
+run in its shared background service, not in the pane, so a server there
+couldn't tell which member called it.
+
+Without `"confirm": true`, `set`, `recrew` and `restart` change nothing:
+`recrew` and `restart --stale`/`--all` give their dry run, and `set` and a
+named `restart` say the command they would run. `set --machine` and `restart`
+across projects or hosts name every crew and host they would touch. The confirm
+step is the agent's own, not the user's approval: the leader shows the user
+the preview first, and confirms only after their OK (its brief and the
+crew-lead skill say so). An agent never restarts itself through a tool.
+
+The rules on who may use what keep an agent off the wrong tool; they aren't a
+security boundary, since a member can run any command in its shell anyway.
+
+Measured with Claude Code 2.1.358 and Codex 0.180.0: in auto mode
+(`--permission-mode auto`) and with `--approve-for-me`, as crew panes start
+them, both called the tools, reading and writing, without asking for approval.
+Another version or permission mode may ask; a member waiting on such a prompt
+shows as `blocked` in `rex-crew status`.
+
+Outside crews, give an agent the tools yourself; `install.sh` prints these
+lines:
+
+```sh
+claude mcp add --scope user rex-crew -- rex-crew mcp
+```
+
+```toml
+# ~/.codex/config.toml
+[mcp_servers.rex-crew]
+command = "rex-crew"
+args = ["mcp"]
+env_vars = ["REX_SERVER", "REX_BLOCK", "REX_SESSION", "REX_BIN", "REX_CREW_PROJECT", "REX_CREW_NAME", "REX_CREW_HOME", "REX_CREW_CONFIG_HOME", "REX_CREW_HOSTS"]
+```
+
+In a crew pane, Codex takes the crew's own settings over these (`-c` wins over
+config.toml); Claude Code may list both servers, which do the same. Keep
+`env_vars` for Codex: without it, a Codex member of a crew with `"mcp": false`
+would reach the server with no identity, as if it were your own shell. Don't
+add it to OpenCode's config, for the reason above.
+
 ## How it works
 
 - **Rex.** `rex-crew` talks to Rex through the `rex` CLI. A project tab is

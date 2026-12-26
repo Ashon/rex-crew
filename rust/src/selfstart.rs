@@ -85,11 +85,21 @@ pub fn shlex_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\"'\"'"))
 }
 
-/// cli_name(): the rex-crew command as other agents' shells can run it. The
-/// bare name when the user's PATH finds this stub; a copy in a Claude Code
-/// plugin's bin/ doesn't count (it is on PATH for Claude's own tools only),
-/// so other agents get the full path instead.
+/// cli_name(): the rex-crew command as other agents' shells can run it
+/// (cli_path(), shell-quoted).
 pub fn cli_name() -> String {
+    match cli_path() {
+        bare if bare == "rex-crew" => bare,
+        path => shlex_quote(&path),
+    }
+}
+
+/// cli_path(): the rex-crew program other agents can start, as a program
+/// (not shell text: an MCP server's "command"). The bare name when the
+/// user's PATH finds this stub; a copy in a Claude Code plugin's bin/
+/// doesn't count (it is on PATH for Claude's own tools only), so other
+/// agents get the full path instead.
+pub fn cli_path() -> String {
     let me = own_stub();
     let path = crate::paths::var("PATH").unwrap_or_default();
     for dir in path.split(':') {
@@ -105,7 +115,7 @@ pub fn cli_name() -> String {
         }
     }
     // stable_script(me): REX_CREW_TEST_SELF doesn't count here.
-    shlex_quote(&brew_bin(&me).unwrap_or(me))
+    brew_bin(&me).unwrap_or(me)
 }
 
 /// self_command(args): the argv that starts rex-crew again: the stub run

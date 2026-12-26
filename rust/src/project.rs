@@ -372,6 +372,12 @@ pub fn validate_config(cfg: Value, path: &str) -> Result<Value> {
             }
         }
     }
+    if cfg.get("mcp").is_some_and(|v| !v.is_boolean()) {
+        return Err(crew_err!(
+            "{}: \"mcp\" is true or false (false: start agents without rex-crew's MCP tools)",
+            path
+        ));
+    }
     let line = cfg.get("statusline").cloned().unwrap_or(json!({}));
     let Value::Object(line) = line else {
         return Err(crew_err!("{}: \"statusline\" must be an object", path));
@@ -1111,6 +1117,10 @@ mod tests {
                 "P: crew name 'a' appears twice",
             ),
             (r#"{"defaults": []}"#, r#"P: "defaults" must be an object"#),
+            (
+                r#"{"mcp": "no"}"#,
+                r#"P: "mcp" is true or false (false: start agents without rex-crew's MCP tools)"#,
+            ),
             (
                 r#"{"defaults": {"model": {"claude": ""}}}"#,
                 r#"P: defaults' "model" maps agents to model names"#,

@@ -267,6 +267,26 @@ class InstallShTest(InstallShCase):
         self.assertIn("bin: could not link", p.stderr)
         self.assertTrue(os.path.islink(os.path.join(self.home, ".agents/skills/crew-lead")))
 
+    def test_mcp_hints(self):
+        """How to give agents outside crews the MCP tools: printed, never
+        written; Codex's names the variables it must pass on."""
+        cli = os.path.join(self.root, "bin", "rex-crew")
+        p = self.run_sh("--skills")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("  claude mcp add --scope user rex-crew -- '%s' mcp\n" % cli, p.stdout)
+        self.assertNotIn("codex:", p.stdout)   # no codex here
+        stub = os.path.join(self.home, "stubs", "codex")
+        with open(stub, "w") as f:
+            f.write("#!/bin/sh\nexit 0\n")
+        os.chmod(stub, 0o755)
+        p = self.run_sh("--skills")
+        self.assertIn('    command = "%s"\n    args = ["mcp"]\n    env_vars = ["REX_SERVER", '
+                      % cli, p.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.home, ".codex")))
+        self.assertNotIn("mcp", " ".join(self.lines("claude-calls.log") or []))
+        p = self.run_sh("--uninstall")
+        self.assertNotIn("MCP tools", p.stdout)
+
     def test_uninstall(self):
         self.assertEqual(self.run_sh().returncode, 0)
         other = os.path.join(self.home, "other-checkout", "skills", "crew-lead")

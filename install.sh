@@ -208,6 +208,26 @@ unlink_ours() {
     fi
 }
 
+# mcp_hints: how to give agents outside crews rex-crew's MCP tools (crew
+# panes get them when rex-crew starts their agent). Printed, never written:
+# the user's own agent config is theirs. OpenCode runs MCP servers in its
+# shared background service, which can't tell crew panes apart, so it gets
+# none.
+mcp_hints() {
+    have claude || have codex || return 0
+    say "MCP tools outside crews (optional; crew panes already have them):"
+    if have claude; then
+        say "  claude mcp add --scope user rex-crew -- '$CLI' mcp"
+    fi
+    if have codex; then
+        say "  codex: in ~/.codex/config.toml,"
+        say "    [mcp_servers.rex-crew]"
+        say "    command = \"$CLI\""
+        say "    args = [\"mcp\"]"
+        say "    env_vars = [\"REX_SERVER\", \"REX_BLOCK\", \"REX_SESSION\", \"REX_BIN\", \"REX_CREW_PROJECT\", \"REX_CREW_NAME\", \"REX_CREW_HOME\", \"REX_CREW_CONFIG_HOME\", \"REX_CREW_HOSTS\"]"
+    fi
+}
+
 uninstall() {
     unlink_ours "$BIN_DIR/rex-crew" "$ROOT/bin/rex-crew"
     for s in $SKILLS; do
@@ -232,6 +252,7 @@ if [ $# -eq 0 ]; then
     set -- --native --bin --skills --claude --rex
 fi
 NATIVE_TRIED=""
+HINTS=""
 for arg in "$@"; do
     case $arg in
         --native) install_native; NATIVE_TRIED=1 ;;
@@ -239,9 +260,10 @@ for arg in "$@"; do
         --skills) install_skills ;;
         --claude) install_claude ;;
         --rex) install_rex ;;
-        --uninstall) uninstall ;;
+        --uninstall) uninstall; HINTS=no ;;
         -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) say "unknown option: $arg" >&2; exit 2 ;;
     esac
 done
+[ -n "$HINTS" ] || mcp_hints
 [ -z "$FAILED" ]

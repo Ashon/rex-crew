@@ -17,6 +17,13 @@ use crate::project::{get_str, Project, SETTINGS};
 use crate::pyrepr::{is_space, str_repr, strip, truthy};
 use crate::selfstart::{cli_name, shlex_quote};
 
+/// The environment Codex passes on to rex-crew's MCP server: Codex starts
+/// stdio servers with only a few variables of its own, and the server needs
+/// the pane's identity and rex-crew's homes to find its crew and caller.
+const CODEX_MCP_ENV: &str = "mcp_servers.rex-crew.env_vars=[\"REX_SERVER\",\"REX_BLOCK\",\
+    \"REX_SESSION\",\"REX_BIN\",\"REX_CREW_PROJECT\",\"REX_CREW_NAME\",\"REX_CREW_HOME\",\
+    \"REX_CREW_CONFIG_HOME\",\"REX_CREW_HOSTS\"]";
+
 const CODEX_STATUS_LINE: &str = "tui.status_line=[\"thread-title\",\"run-state\",\
                                  \"model-with-reasoning\",\"context-remaining\",\"git-branch\"]";
 
@@ -28,6 +35,9 @@ pub fn builtin_preset(agent: &str) -> Option<Value> {
             "start": ["claude", "--permission-mode", "auto", "-n", "{project}/{name}"],
             "resume": ["claude", "--resume", "{session}", "--permission-mode", "auto",
                        "-n", "{project}/{name}"],
+            // first among the extra arguments: --mcp-config takes every word
+            // up to the next option (the prompt too, at the end)
+            "mcp": ["--mcp-config", "{claude_mcp_config}"],
             "statusline": ["--settings", "{claude_settings}"],
             "prompt": "positional",
             "session": "reported",
@@ -45,6 +55,8 @@ pub fn builtin_preset(agent: &str) -> Option<Value> {
             "start": ["codex", "--approve-for-me", "-c", network],
             "resume": ["codex", "resume", "{session}", "--approve-for-me", "-c", network],
             "resume_last": ["codex", "resume", "--last", "--approve-for-me", "-c", network],
+            "mcp": ["-c", "mcp_servers.rex-crew.command={mcp_command_toml}",
+                    "-c", "mcp_servers.rex-crew.args=[\"mcp\"]", "-c", CODEX_MCP_ENV],
             "statusline": ["-c", CODEX_STATUS_LINE],
             "rename": "/rename {project}/{name}",
             "status_required": true,

@@ -18,6 +18,24 @@ CODEX_LINE = ["-c", 'tui.status_line=["thread-title","run-state","model-with-rea
 CLAUDE = ["--permission-mode", "auto"]
 
 
+def claude_mcp():
+    """rex-crew's MCP server for a Claude Code pane: first among the extra
+    arguments, since --mcp-config takes every word up to the next option."""
+    server = {"command": target(), "args": ["mcp"]}
+    return ["--mcp-config", json.dumps({"mcpServers": {"rex-crew": server}},
+                                       separators=(",", ":"))]
+
+
+def codex_mcp():
+    """rex-crew's MCP server for a Codex pane, with the variables Codex
+    doesn't pass a server of its own accord."""
+    names = ["REX_SERVER", "REX_BLOCK", "REX_SESSION", "REX_BIN", "REX_CREW_PROJECT",
+             "REX_CREW_NAME", "REX_CREW_HOME", "REX_CREW_CONFIG_HOME", "REX_CREW_HOSTS"]
+    return ["-c", "mcp_servers.rex-crew.command=" + json.dumps(target()),
+            "-c", 'mcp_servers.rex-crew.args=["mcp"]',
+            "-c", "mcp_servers.rex-crew.env_vars=" + json.dumps(names, separators=(",", ":"))]
+
+
 class RestartCase(FakeTabCase):
     CREW = ("dev:claude", "rev:codex", "oc:opencode", "sh:shell")
 
@@ -84,15 +102,16 @@ class RestartCase(FakeTabCase):
 class WhatIsTypedTest(RestartCase):
 
     def test_claude_code(self):
-        start = ["claude"] + CLAUDE + ["-n", "demo/dev", "--settings", self.settings("dev")]
+        start = ["claude"] + CLAUDE + ["-n", "demo/dev"] + claude_mcp() + [
+            "--settings", self.settings("dev")]
         # No session was learned and Claude Code has no "resume the latest":
         # a new session, with the first prompt.
         self.assertEqual(self.restart("dev"), start + [self.prompt("dev")])
         self.assertNotIn("session", self.slot("dev"))
         # The session Rex reports for the pane is learned first, then resumed.
         self.pane("dev")["resume"] = [{"chosen": True, "command": ["claude", "--resume", "S1"]}]
-        resume = ["claude", "--resume", "S1"] + CLAUDE + ["-n", "demo/dev", "--settings",
-                                                           self.settings("dev")]
+        resume = ["claude", "--resume", "S1"] + CLAUDE + ["-n", "demo/dev"] + claude_mcp() + [
+            "--settings", self.settings("dev")]
         self.assertEqual(self.restart("dev"), resume)
         self.assertEqual(self.slot("dev")["session"], "S1")
         # --fresh: a new session, and the old one is forgotten.
@@ -103,9 +122,8 @@ class WhatIsTypedTest(RestartCase):
     def test_the_leader(self):
         # Its pane was a shell (`up` adopted it): nothing to stop.
         argv = self.restart("leader")
-        self.assertEqual(argv, ["claude"] + CLAUDE + ["-n", "demo/leader", "--settings",
-                                                       self.settings("leader"),
-                                                       self.prompt("leader")])
+        self.assertEqual(argv, ["claude"] + CLAUDE + ["-n", "demo/leader"] + claude_mcp() + [
+            "--settings", self.settings("leader"), self.prompt("leader")])
         self.assertEqual(self.pane("leader")["keys"], ["ctrl+e", "ctrl+u", "enter"])
         self.assertEqual(self.slot("leader")["launched"], {"effort": None, "model": None})
 
@@ -117,16 +135,16 @@ class WhatIsTypedTest(RestartCase):
                          [("rev", "/rename demo/rev", "pending")])
         # It ran before and its session isn't known: the latest one, which
         # has its name.
-        self.assertEqual(self.restart("rev"), ["codex", "resume", "--last"] + CODEX + CODEX_LINE)
+        self.assertEqual(self.restart("rev"), ["codex", "resume", "--last"] + CODEX + codex_mcp() + CODEX_LINE)
         self.assertEqual(self.log(), queued)
         # A known session by its id.
         self.set_slot("rev", session="R1")
-        self.assertEqual(self.restart("rev"), ["codex", "resume", "R1"] + CODEX + CODEX_LINE)
+        self.assertEqual(self.restart("rev"), ["codex", "resume", "R1"] + CODEX + codex_mcp() + CODEX_LINE)
         self.assertEqual(self.slot("rev")["session"], "R1")
         self.assertEqual(self.log(), queued)
         # A new one: the command that names it waits in place of the old.
         self.assertEqual(self.restart("rev", "--fresh"),
-                         ["codex"] + CODEX + CODEX_LINE + [self.prompt("rev")])
+                         ["codex"] + CODEX + codex_mcp() + CODEX_LINE + [self.prompt("rev")])
         self.assertNotIn("session", self.slot("rev"))
         # (The clock: a second on from 03:04:05, the two waits of half a
         # second after ctrl+c in the restarts above.)
@@ -153,6 +171,22 @@ class WhatIsTypedTest(RestartCase):
         log = self.log()
         self.assertEqual(log[:3], others[:3])
         self.assertEqual([(e["to"], e["text"]) for e in log[3:]], [("rev", "/rename demo/rev")])
+
+    def test_without_the_mcp_server(self):
+        """crew.json "mcp": false starts agents without rex-crew's MCP tools;
+        OpenCode never gets them (its MCP servers run in its shared service,
+        which can't tell its panes apart)."""
+        self.edit_crew("demo", lambda c: c.update(mcp=False))
+        self.assertEqual(self.restart("dev", "--fresh"),
+                         ["claude"] + CLAUDE + ["-n", "demo/dev", "--settings",
+                                                self.settings("dev"), self.prompt("dev")])
+        self.set_slot("rev", session="R1")
+        self.assertEqual(self.restart("rev"), ["codex", "resume", "R1"] + CODEX + CODEX_LINE)
+        self.assertNotIn("--mcp-config", self.restart("oc"))
+        self.edit_crew("demo", lambda c: c.update(mcp="no"))
+        r = self.run_cli("restart", "dev", cwd=self.root)
+        self.assertEqual(r.code, 1)
+        self.assertIn('"mcp" is true or false', r.err)
 
     def test_opencode(self):
         first = self.slot("oc")["session"]

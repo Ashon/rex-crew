@@ -22,7 +22,7 @@ use crate::project::{warn_once, Project, SETTINGS};
 use crate::pyrepr::{py_eq, repr, short, str_repr, truthy};
 use crate::rex::{is_shell_process, Rex, World};
 use crate::rows::background_in_footer;
-use crate::selfstart::{brew_bin, cli_name, own_stub, shlex_quote, stable_script};
+use crate::selfstart::{brew_bin, cli_name, cli_path, own_stub, shlex_quote, stable_script};
 use crate::sessions::learn_session;
 use crate::timefmt::{nap, now_iso};
 
@@ -193,6 +193,33 @@ fn claude_settings(member: &Value) -> String {
     dumps(&Value::Object(settings), Shape::TightAscii, false)
 }
 
+/// claude_mcp_config(): the --mcp-config JSON that gives a Claude Code pane
+/// rex-crew's MCP server (`rex-crew mcp`), beside the user's own servers.
+fn claude_mcp_config() -> String {
+    claude_mcp_config_for(&cli_path())
+}
+
+/// claude_mcp_config() for the program cli.
+fn claude_mcp_config_for(cli: &str) -> String {
+    let server = json!({"command": cli, "args": ["mcp"]});
+    dumps(
+        &json!({"mcpServers": {"rex-crew": server}}),
+        Shape::TightAscii,
+        false,
+    )
+}
+
+/// toml_string(text): text as a TOML basic string (a JSON string is one).
+fn toml_string(text: &str) -> String {
+    dumps(&json!(text), Shape::TightAscii, false)
+}
+
+/// mcp_enabled(project): agents start with rex-crew's MCP server unless
+/// crew.json says "mcp": false.
+pub fn mcp_enabled(project: &Project) -> bool {
+    project.config.get("mcp") != Some(&json!(false))
+}
+
 /// package_root(): where rex-crew's other files are (rex/, skills/): the
 /// checkout, or under Homebrew the stable share/rex-crew.
 fn package_root() -> String {
@@ -252,6 +279,8 @@ pub fn session_values(project: &Project, member: &Value, session: Option<&str>) 
         ("root", project.root.clone()),
         ("cwd", member_cwd(project, member)),
         ("claude_settings", claude_settings(member)),
+        ("claude_mcp_config", claude_mcp_config()),
+        ("mcp_command_toml", toml_string(&cli_path())),
         ("opencode_cli_config", opencode_cli_config()),
         ("effort", setting("effort").unwrap_or_default()),
         ("model", setting("model").unwrap_or_default()),
@@ -274,15 +303,19 @@ fn initial_prompt(project: &Project, member: &Value) -> String {
     fill_one(template, &values)
 }
 
-/// The arguments every start and resume ends with: the status line, effort
-/// and model, and the member's own "args".
+/// The arguments every start and resume ends with: rex-crew's MCP server,
+/// the status line, effort and model, and the member's own "args".
 fn extra_args(
     project: &Project,
     member: &Value,
     preset: &Map<String, Value>,
     values: &[(&str, String)],
 ) -> Vec<String> {
-    let mut argv = fill(&str_list(preset.get("statusline")), values);
+    let mut argv = Vec::new();
+    if mcp_enabled(project) {
+        argv.extend(fill(&str_list(preset.get("mcp")), values));
+    }
+    argv.extend(fill(&str_list(preset.get("statusline")), values));
     argv.extend(setting_args(project, member, preset));
     argv.extend(str_list(member.get("args")).iter().map(|a| a.to_string()));
     argv
@@ -622,6 +655,34 @@ pub fn restart_member(
 
 #[cfg(test)]
 mod tests {
+    /// The MCP server's command is a program path, never shell text: a path
+    /// with a space goes as it is.
+    #[test]
+    fn the_mcp_command_is_a_path() {
+        let cli = "/Users/x/My Projects/rex-crew/bin/rex-crew";
+        assert_eq!(
+            super::claude_mcp_config_for(cli),
+            r#"{"mcpServers":{"rex-crew":{"command":"/Users/x/My Projects/rex-crew/bin/rex-crew","args":["mcp"]}}}"#
+        );
+        assert_eq!(super::toml_string(cli), format!("\"{}\"", cli));
+        assert_eq!(super::toml_string("a\"b\\c"), r#""a\"b\\c""#);
+    }
+
+    /// extra_args puts an agent's "mcp" words first and its "statusline"
+    /// right after: what follows the MCP words must be an option, or
+    /// Claude Code's --mcp-config takes it (the first prompt, at the end).
+    #[test]
+    fn an_option_follows_the_mcp_words() {
+        for agent in ["claude", "codex", "opencode", "shell"] {
+            let preset = crate::agents::builtin_preset(agent).unwrap();
+            if preset.get("mcp").is_none() {
+                continue;
+            }
+            let line = preset["statusline"].as_array().expect(agent);
+            assert!(line[0].as_str().unwrap().starts_with('-'), "{}", agent);
+        }
+    }
+
     use super::*;
 
     /// tests/fixtures/pure/NAME.json (once checked against the Python too).

@@ -56,6 +56,14 @@ stop and delegate it instead.
 
 For a long task, pipe it in: `rex-crew send NAME < task.md`.
 
+If you have the rex-crew MCP tools (`mcp__rex-crew__status`, `send`,
+`mail_next`, `set`, `recrew`, `restart`, ...), you may use them instead; they
+run the same commands, as you. `set`, `recrew` and `restart` there change
+nothing without `"confirm": true`: without it they give the dry run or say what
+they would run, naming every crew and host they would touch. Show that to the
+user, and call again with `"confirm": true` only after their OK. The confirm
+step is yours to take, so it is no approval by itself: the user's OK is.
+
 When the user is done with the project for now and asks to park it, make sure
 every task is finished or reported, and your mail is read (`rex-crew mail`).
 Then run `rex-crew close`. It closes the whole tab, this pane included, as its

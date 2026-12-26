@@ -153,6 +153,10 @@ fn leader_lines(project: &Project, lines: &mut Vec<String>) {
          `{cli} recrew --plan FILE --dry-run` and `{cli} recrew --plan FILE` (the crew-recrew \
          skill walks through it).",
         "- Avoid giving two members overlapping files at the same time.",
+        "- If you have the rex-crew MCP tools (mcp__rex-crew__status, send, mail_next, ...), \
+         you may use them instead of the commands; they do the same. Their set, recrew and \
+         restart change nothing without \"confirm\": true: show the user the preview or dry \
+         run (it names every crew and host it touches), and confirm only after their OK.",
     ];
     lines.extend(text.iter().map(|line| fill(line, &[("{cli}", &cli)])));
 }
@@ -225,6 +229,8 @@ fn member_lines(project: &Project, name: &str, member: &Value, lines: &mut Vec<S
          one only gets through when your turn is over: never wait, sleep, or poll for the next \
          task.",
         "- Never type into other panes yourself; always go through rex-crew.",
+        "- If you have the rex-crew MCP tools (mcp__rex-crew__report, send, status, brief), you \
+         may use them instead of the commands; they do the same, as you.",
         "- Do not commit, push, or delete files outside your task unless the task says so.",
         "- Subagents (if your agent has them) are fine for bounded, independent side work: \
          surveying files, research, a second review angle. Never for files you are editing, \
