@@ -8,7 +8,8 @@ use serde_json::{json, Map, Value};
 
 use crate::agents::{
     agent_of, apply_default, apply_setting, builtin_preset, check_model, clears, default_reach,
-    effort_levels, leader_cfg, setting_supported, settings_summary,
+    effort_levels, leader_cfg, member_setting, name_of, setting_supported, settings_summary,
+    Source,
 };
 use crate::args::{self, Arg, Args, Spec};
 use crate::cli::Invocation;
@@ -48,6 +49,43 @@ fn builtin_takers(key: &str) -> Vec<(&'static str, Map<String, Value>)> {
             _ => None,
         })
         .collect()
+}
+
+/// Who a machine default for key would reach on this machine: for each
+/// crew, the members (or, for leaders, the leader) that set none of their
+/// own and whose crew sets none (for a model, those on that agent), as
+/// (crew, names); crews where it reaches nobody have no names.
+pub fn machine_reach(key: &str, agent: &str, leaders: bool) -> Vec<(String, Vec<String>)> {
+    let mut names: Vec<String> = crate::project::load_registry()
+        .map(|r| r.keys().cloned().collect())
+        .unwrap_or_default();
+    names.extend(crate::project::home_crews().into_keys());
+    names.sort();
+    names.dedup();
+    let mut reach = Vec::new();
+    for name in names {
+        let Ok(project) = crate::project::load_project_by_name(&name) else {
+            continue;
+        };
+        let members: Vec<Value> = if leaders {
+            vec![leader_cfg(&project)]
+        } else {
+            project.members().to_vec()
+        };
+        let takes: Vec<String> = members
+            .iter()
+            .filter(|m| key != "model" || agent_of(m) == agent)
+            .filter(|m| {
+                matches!(
+                    member_setting(&project, m, key),
+                    None | Some((_, Source::Machine))
+                )
+            })
+            .map(|m| name_of(m).to_string())
+            .collect();
+        reach.push((project.name.clone(), takes));
+    }
+    reach
 }
 
 /// `set ... --machine`: this machine's default in config.json, "defaults"

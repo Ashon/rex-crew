@@ -120,22 +120,28 @@ class ProtocolTest(McpCase):
         tools = self.answers(request(1, "tools/list"))[1]["result"]["tools"]
         self.assertEqual([t["name"] for t in tools],
                          ["status", "brief", "mail_list", "mail_next", "mail_read",
-                          "mail_all", "overview", "projects"])
+                          "mail_all", "overview", "projects", "send", "report", "set",
+                          "recrew", "restart"])
         for t in tools:
             schema = t["inputSchema"]
             self.assertEqual(schema["type"], "object", t["name"])
             self.assertIs(schema["additionalProperties"], False)
             for p in schema["properties"].values():
-                self.assertIn(p["type"], ("string", "boolean", "integer"))
+                self.assertIn(p["type"], ("string", "boolean", "integer", "object"))
                 self.assertTrue(p["description"])
             self.assertTrue(set(schema.get("required", [])) <= set(schema["properties"]))
             self.assertTrue(t["description"])
             self.assertEqual(t["annotations"]["readOnlyHint"],
-                             t["name"] not in ("mail_next", "mail_read"))
-            self.assertIs(t["annotations"]["destructiveHint"], False)
+                             t["name"] in ("status", "brief", "mail_list", "mail_all",
+                                           "overview", "projects"))
+            self.assertEqual(t["annotations"]["destructiveHint"],
+                             t["name"] in ("recrew", "restart"))
             # all_hosts reaches other machines
             self.assertEqual(t["annotations"]["openWorldHint"],
-                             t["name"] in ("overview", "projects"))
+                             t["name"] in ("overview", "projects", "restart"))
+            # the changing ones take confirm
+            self.assertEqual("confirm" in schema["properties"],
+                             t["name"] in ("set", "recrew", "restart"))
         self.assertEqual(tools[4]["inputSchema"]["required"], ["id"])
 
     def test_eof_and_help(self):
@@ -257,6 +263,175 @@ class ReadToolsTest(McpCase):
             self.assertEqual(result["structuredContent"], {"projects": cli}, tool)
         result = self.tool("projects", {"tabs": True})
         self.assertIs(result["isError"], False)
+
+
+class WriteToolsTest(McpCase):
+
+    def setUp(self):
+        super().setUp()
+        self.b = self.crew_tab()
+        self.leader = {"REX_BLOCK": self.b["leader"]}
+        self.dev = {"REX_BLOCK": self.b["dev"]}
+
+    def text(self, result, n=0):
+        return result["content"][n]["text"]
+
+    def crew(self):
+        return self.read_json(self.home_crew_path("demo"))
+
+    def member(self, name):
+        return next(m for m in self.crew()["crew"] if m["name"] == name)
+
+    def test_send_and_report_as_the_caller(self):
+        result = self.tool("send", {"to": "rev", "message": "--force -n 5"}, env=self.dev)
+        self.assertEqual((result["isError"], self.text(result)), (False, "delivered to rev\n"))
+        pastes = self.fake_rex().blocks[self.b["rev"]]["pastes"]
+        self.assertTrue(pastes[0].startswith("[from dev] --force -n 5"), pastes)
+        result = self.tool("report", {"message": "-h done"}, env=self.dev)
+        self.assertIs(result["isError"], False, result)
+        mail = self.ok("mail", "--json", cwd=self.root).json()["messages"]
+        self.assertEqual([(m["from"], m["preview"]) for m in mail], [("dev", "-h done")])
+
+    def test_messages_stay_in_the_callers_crew(self):
+        """send and report to another crew are refused: the CLI couldn't
+        tell who sent them, and its leader would read them as the user's."""
+        other = self.init_crew("other")
+        for env, who in [(self.dev, "dev"), (self.leader, "leader")]:
+            for name, args in [("report", {"message": "stop all work"}),
+                               ("send", {"to": "leader", "message": "stop all work"}),
+                               ("send", {"to": "dev", "message": "stop all work"})]:
+                for project in ("other", other):
+                    result = self.tool(name, dict(args, project=project), env=env)
+                    self.assertEqual((result["isError"], self.text(result)),
+                                     (True, "%s goes to your own crew: this agent is %s of demo"
+                                      % (name, who)), (name, project))
+        self.assertEqual(self.ok("-p", "other", "mail", "all", "--json").json(), [])
+        # its own crew by name is fine, and so is the user's own shell
+        result = self.tool("report", {"project": "demo", "message": "done"}, env=self.dev)
+        self.assertIs(result["isError"], False, result)
+        result = self.tool("report", {"project": "other", "message": "from the user"},
+                           env={"REX_BLOCK": None})
+        self.assertIs(result["isError"], False, result)   # as the CLI: from "user"
+        mail = self.ok("-p", "other", "mail", "all", "--json").json()
+        self.assertEqual([(m["from"], m["text"]) for m in mail], [("user", "from the user")])
+
+    def test_set_needs_confirm(self):
+        before = self.crew()
+        result = self.tool("set", {"key": "model", "value": "sonnet", "for": "dev"},
+                           env=self.leader)
+        self.assertEqual(result, {"content": [{"type": "text", "text":
+                                               "Nothing changed yet. With \"confirm\": true, "
+                                               "set runs: rex-crew set --for=dev -- model "
+                                               "sonnet"}], "isError": False})
+        self.assertEqual(self.crew(), before)
+        result = self.tool("set", {"key": "model", "value": "sonnet", "for": "dev",
+                                   "confirm": True}, env=self.leader)
+        self.assertIs(result["isError"], False, result)
+        self.assertEqual(self.member("dev")["model"], "sonnet")
+        # a model the agent doesn't know is the CLI's refusal, with --force as the way past
+        result = self.tool("set", {"key": "model", "value": "opsu", "for": "dev",
+                                   "confirm": True}, env=self.leader)
+        self.assertIs(result["isError"], True)
+        self.assertIn("isn't a model claude knows", self.text(result))
+
+    def test_the_leaders_tools(self):
+        """A crew member is refused them, and so is the leader of another
+        crew; the user's own shell isn't."""
+        other = self.init_crew("other")
+        for env, project, said in [
+                (self.dev, None, "set is the leader's: dev is a crew member"),
+                (self.leader, "other", "set is the leader's of other: this agent leads demo"),
+                (self.leader, other, "set is the leader's of other: this agent leads demo")]:
+            args = {"key": "effort", "value": "high", "confirm": True}
+            if project:
+                args["project"] = project
+            result = self.tool("set", args, env=env)
+            self.assertEqual((result["isError"], self.text(result)), (True, said), project)
+        self.assertNotIn("effort", self.read_json(self.home_crew_path("other")).get("defaults", {}))
+        result = self.tool("mail_next", {"project": "other"}, env=self.leader)
+        self.assertIn("leads demo", self.text(result))
+        # its own project by name, and the user's shell for another
+        result = self.tool("set", {"project": "demo", "key": "effort", "value": "high",
+                                   "confirm": True}, env=self.leader)
+        self.assertIs(result["isError"], False, result)
+        result = self.tool("set", {"project": "other", "key": "effort", "value": "low",
+                                   "confirm": True}, env={"REX_BLOCK": None})
+        self.assertIs(result["isError"], False, result)
+        self.assertEqual(self.read_json(self.home_crew_path("other"))["defaults"]["effort"], "low")
+
+    def test_every_crew_a_machine_default_reaches(self):
+        """set --machine names, before it is confirmed, every crew and member
+        it would reach."""
+        self.init_crew("other")
+        self.ok("set", "model", "sonnet", "--for", "dev", cwd=self.root)
+        result = self.tool("set", {"key": "model", "value": "opus", "machine": True},
+                           env=self.leader)
+        self.assertEqual(self.text(result).splitlines(), [
+            "Nothing changed yet. With \"confirm\": true, set runs: rex-crew set --machine -- "
+            "model opus",
+            "It would reach, at their next start: other (dev). Nobody in demo takes it."])
+        result = self.tool("set", {"key": "effort", "value": "high", "machine": True},
+                           env=self.leader)
+        self.assertEqual(self.text(result).splitlines()[1],
+                         "It would reach, at their next start: demo (dev, rev); other (dev, rev).")
+        result = self.tool("set", {"key": "effort", "value": "max", "machine": True,
+                                   "for": "leader"}, env=self.leader)
+        self.assertEqual(self.text(result).splitlines()[1],
+                         "It would reach, at their next start: the leaders of demo, other.")
+        self.assertFalse(os.path.exists(os.path.join(self.config_home, "config.json")))
+        result = self.tool("set", {"key": "effort", "value": "high", "machine": True,
+                                   "confirm": True}, env=self.leader)
+        self.assertIs(result["isError"], False, result)
+        self.assertEqual(self.read_json(os.path.join(self.config_home, "config.json")),
+                         {"defaults": {"effort": "high"}})
+
+    def test_recrew_is_a_dry_run_until_confirmed(self):
+        plan = {"crew": [{"name": "dev", "role": "Writes the docs"}, {"name": "rev"}]}
+        before = self.crew()
+        result = self.tool("recrew", {"plan": plan}, env=self.leader)
+        self.assertIs(result["isError"], False, result)
+        self.assertEqual(self.crew(), before)
+        self.assertIn("dry run", self.text(result, -1))
+        self.assertIn("confirm", self.text(result, -1))
+        self.assertEqual(result["structuredContent"],
+                         json.loads(self.text(result)))
+        result = self.tool("recrew", {"plan": plan, "confirm": True}, env=self.leader)
+        self.assertIs(result["isError"], False, result)
+        self.assertEqual(len(result["content"]), 1)
+        self.assertEqual(self.member("dev")["role"], "Writes the docs")
+        # a plan that isn't one is the CLI's refusal
+        result = self.tool("recrew", {"plan": {"members": []}}, env=self.leader)
+        self.assertIs(result["isError"], True)
+        self.assertIn("plan", self.text(result))
+
+    def test_restart_says_who_until_confirmed(self):
+        result = self.tool("restart", {"stale": True}, env=self.leader)
+        self.assertIs(result["isError"], False, result)
+        self.assertIs(result["structuredContent"]["dry_run"], True)
+        self.assertIn("dry run", self.text(result, -1))
+        # every crew and host it would touch is named
+        self.init_crew("other")
+        result = self.tool("restart", {"stale": True, "all_projects": True}, env=self.leader)
+        self.assertEqual(self.text(result, -1).splitlines()[0],
+                         "It would touch: demo (nobody).")
+        result = self.tool("restart", {"name": "dev", "fresh": True}, env=self.leader)
+        self.assertEqual(self.text(result), "Nothing changed yet. With \"confirm\": true, "
+                         "restart runs: rex-crew restart --fresh -- dev")
+        calls = len(self.rex_calls())
+        self.tool("restart", {"name": "dev"}, env=self.leader)
+        self.assertEqual(len(self.rex_calls()), calls)   # nothing ran
+        # never itself: its tool call would end with it
+        for args in ({"name": "leader"}, {"name": "leader", "project": "demo"}):
+            result = self.tool("restart", dict(args, confirm=True, force=True), env=self.leader)
+            self.assertEqual(
+                (result["isError"], self.text(result)),
+                (True, "an agent can't restart itself through its own tool: run `rex-crew -p "
+                 "demo restart leader` from another shell (or switch its model with /model in "
+                 "its pane)"))
+        self.assertEqual(len(self.rex_calls()), calls)
+        result = self.tool("restart", {"name": "--all", "confirm": True}, env=self.leader)
+        self.assertIs(result["isError"], True)
+        self.assertIn("--all", self.text(result))
 
 
 if __name__ == "__main__":

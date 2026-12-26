@@ -66,7 +66,7 @@ options:
 ";
 
 /// Seconds a host has to answer `crew_restart`.
-const HOST_RESTART_TIMEOUT: f64 = 60.0;
+pub const HOST_RESTART_TIMEOUT: f64 = 60.0;
 
 /// cmd_restart(args).
 fn restart(inv: &Invocation, name: &OsStr, fresh: bool, force: bool) -> Result<()> {
