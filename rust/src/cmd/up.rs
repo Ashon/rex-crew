@@ -9,7 +9,7 @@ use crate::crew_err;
 use crate::error::Result;
 use crate::fsx::{strerror, FsError};
 use crate::identity::identify_block;
-use crate::layout::{ensure_up, leader_argv, report_up, UpAsk};
+use crate::layout::{ensure_up, leader_argv, pane_env, report_up, UpAsk};
 use crate::out;
 use crate::paths::var_set;
 use crate::pyrepr::str_repr;
@@ -88,20 +88,31 @@ fn up(inv: &Invocation, force: bool, fresh: bool, lead: bool, as_json: bool) -> 
         };
         let mut lead_argv = None;
         if lead {
-            lead_argv = leader_argv(&mut locked, fresh)?;
+            // The leader's environment, as open's leader pane has it: who
+            // it is (REX_CREW_PROJECT, REX_CREW_NAME=leader) and its
+            // preset's env. Taken before leader_argv records the launch.
+            let env = pane_env(&locked, "leader");
+            lead_argv = leader_argv(&mut locked, fresh)?.map(|argv| (argv, env));
             locked.save_state()?;
         }
         (result, lead_argv)
     };
     report_up(&result, as_json);
-    if let Some(argv) = lead_argv {
+    if let Some((argv, env)) = lead_argv {
         // This terminal becomes the leader.
         let _ = std::io::Write::flush(&mut std::io::stdout());
         std::env::set_current_dir(&project.root).map_err(|err| FsError {
             path: project.root.clone(),
             err,
         })?;
-        let err = std::process::Command::new(&argv[0]).args(&argv[1..]).exec();
+        let mut command = std::process::Command::new(&argv[0]);
+        command.args(&argv[1..]);
+        for (key, value) in &env {
+            if let Some(value) = value.as_str() {
+                command.env(key, value);
+            }
+        }
+        let err = command.exec();
         return Err(crew_err!(
             "could not start the leader ({}): [Errno {}] {}",
             argv[0],

@@ -98,8 +98,8 @@ fn crew_area(mut nodes: Vec<Value>) -> Value {
 /// pane_env(project, name): the pane's environment: who it is, rex-crew's
 /// own homes when set, and the preset's "env" filled in (an empty value is
 /// left out; one that isn't a string too, where the Python gives a
-/// traceback).
-fn pane_env(project: &Project, name: &str) -> Map<String, Value> {
+/// traceback). `up --lead` starts its leader with the leader's, too.
+pub fn pane_env(project: &Project, name: &str) -> Map<String, Value> {
     let mut env = Map::new();
     env.insert("REX_CREW_PROJECT".into(), json!(project.name));
     env.insert("REX_CREW_NAME".into(), json!(name));

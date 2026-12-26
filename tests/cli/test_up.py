@@ -380,6 +380,17 @@ class LeadTest(UpCase):
         r = self.run_up("--lead")
         self.assertEqual(os.path.realpath(r.lines()[-1]), os.path.realpath(self.root))
 
+    def test_the_leader_knows_who_it_is(self):
+        # As in the leader pane open makes: REX_CREW_PROJECT and
+        # REX_CREW_NAME (whoami, and a bare `rex-crew` from its shell tool
+        # prints the help), and its preset's env.
+        show = 'printf "%s|%s|%s\\n" "$REX_CREW_PROJECT" "$REX_CREW_NAME" "$FROM_PRESET"'
+        self.edit_crew("demo", lambda c: c.update(
+            leader={"agent": "here"},
+            agents={"here": {"start": ["sh", "-c", show], "env": {"FROM_PRESET": "yes"}}}))
+        r = self.run_up("--lead")
+        self.assertEqual(r.lines()[-1], "demo|leader|yes")
+
     def test_a_leader_that_wont_start(self):
         self.edit_crew("demo", lambda c: c.update(leader={"agent": "gone"},
                                                   agents={"gone": {"start": ["no-such-agent"]}}))
