@@ -233,6 +233,10 @@ pub fn member_rows(
             let label = recrew_pending_label(project, name, wait.get("action"))?;
             row.insert("recrew_pending".into(), label);
         }
+        let failed = crate::start::failed_model(project, name);
+        if let Some(model) = &failed {
+            row.insert("model_failed".into(), json!(model));
+        }
         if let Some(block) = block.as_str().filter(|_| alive) {
             let proc = world.proc(Some(block))?;
             let plain = !present(&preset(project, agent)?, "start");
@@ -295,7 +299,13 @@ pub fn member_rows(
                     if matches!(source, Some("plain shell" | "not taken")) {
                         continue;
                     }
-                    if !py_eq(ran, setting.get("value").unwrap_or(&Value::Null)) {
+                    let value = setting.get("value").unwrap_or(&Value::Null);
+                    // A model it couldn't start with is left out on purpose
+                    // ([model failed: X] says so): no restart brings it.
+                    let left_out = key == "model"
+                        && value.as_str().is_some()
+                        && failed.as_deref() == value.as_str();
+                    if !py_eq(ran, value) && !left_out {
                         // The new one applies on restart.
                         setting.insert("running".into(), ran.clone());
                     }

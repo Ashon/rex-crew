@@ -215,6 +215,7 @@ fn change(
         }
         let notes = apply_default(project, key, value, agent)?;
         project.save_config()?;
+        retry_failed(project, key, value)?;
         return Ok(notes);
     };
     if agent.is_some() {
@@ -240,7 +241,17 @@ fn change(
         *person = target;
     }
     project.save_config()?;
+    retry_failed(project, key, value)?;
     Ok(notes)
+}
+
+/// A model set again that an agent failed to start with is tried once more
+/// at its next start (the relay marks it again if it still fails).
+fn retry_failed(project: &mut Locked, key: &str, value: &str) -> Result<()> {
+    if key == "model" && !clears(value) && crate::start::clear_failed(project, value) {
+        project.save_state()?;
+    }
+    Ok(())
 }
 
 fn set(inv: &Invocation, args: &Args) -> Result<()> {

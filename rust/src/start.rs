@@ -84,12 +84,53 @@ pub fn shell_join(argv: &[String]) -> String {
 /// setting left out, so the agent still starts: an unknown level, a raw arg
 /// that sets it too (that one wins), or an agent without the option (warned
 /// only when the member sets it itself).
+/// failed_model(project, name): the model a member's agent couldn't start
+/// with, which its starts leave out until its model setting changes (the
+/// relay marks it: modelfail::check_failed_models()).
+pub fn failed_model(project: &Project, name: &str) -> Option<String> {
+    project
+        .slot(name)
+        .and_then(|s| s.get("model_failed"))
+        .and_then(|f| f.get("model"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+/// clear_failed(project, model): forget that `model` failed, for every
+/// member marked with it (`set model` with it again: try it once more).
+/// Whether any mark went.
+pub fn clear_failed(project: &mut Project, model: &str) -> bool {
+    let mut cleared = false;
+    let mut clear = |slot: &mut Value| {
+        let marked = slot
+            .get("model_failed")
+            .and_then(|f| f.get("model"))
+            .and_then(Value::as_str)
+            == Some(model);
+        if let (true, Value::Object(slot)) = (marked, slot) {
+            slot.shift_remove("model_failed");
+            cleared = true;
+        }
+    };
+    if let Some(leader) = project.state.get_mut("leader") {
+        clear(leader);
+    }
+    if let Some(Value::Object(crew)) = project.state.get_mut("crew") {
+        crew.values_mut().for_each(&mut clear);
+    }
+    cleared
+}
+
 fn setting_args(project: &Project, member: &Value, preset: &Map<String, Value>) -> Vec<String> {
     let mut out = Vec::new();
+    let failed = failed_model(project, name_of(member));
     for key in SETTINGS {
         let Some((value, source)) = member_setting(project, member, key) else {
             continue;
         };
+        if key == "model" && failed.as_deref() == Some(value.as_str()) {
+            continue; // it failed to start with it: the agent's own default
+        }
         let who = format!("{}/{}", project.name, name_of(member));
         let agent = agent_of(member);
         let template = preset
@@ -353,6 +394,15 @@ pub fn agent_argv(
         return Ok(None);
     }
     project.ensure_slot(&name);
+    // A model that failed stays left out until the setting changes.
+    let model_now = member_setting(project, member, "model").map(|(v, _)| v);
+    let failed = failed_model(project, &name);
+    if failed.is_some() && failed != model_now {
+        if let Some(Value::Object(slot)) = slot_mut(project, &name) {
+            slot.shift_remove("model_failed");
+        }
+    }
+    let skipped = failed.is_some() && failed == model_now;
     // "Resume the latest session" is only for a member that ran before and
     // whose session ID wasn't learned; a new member starts a new session.
     let was = slot_field(project, &name, "agent");
@@ -368,6 +418,7 @@ pub fn agent_argv(
     if !fresh && (session.is_some() || ran_before) {
         argv = resume_argv(project, member, session)?;
     }
+    let new_session = argv.is_none();
     if argv.is_none() {
         let mut session = None;
         if preset.get("session").and_then(Value::as_str) == Some("assigned") {
@@ -391,12 +442,17 @@ pub fn agent_argv(
     // for a restart (a leader's effort after a re-crew, say).
     let mut launched = Map::new();
     for key in SETTINGS {
-        launched.insert(
-            key.to_string(),
-            json!(effective_setting(project, member, key).0),
-        );
+        let value = if key == "model" && skipped {
+            Value::Null
+        } else {
+            json!(effective_setting(project, member, key).0)
+        };
+        launched.insert(key.to_string(), value);
     }
     project.set_slot(&name, "launched", Value::Object(launched));
+    // Whether this start is a new session: a failed model is retried the
+    // same way (modelfail::check_failed_models()).
+    project.set_slot(&name, "started_fresh", json!(new_session));
     Ok(argv)
 }
 

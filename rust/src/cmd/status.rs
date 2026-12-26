@@ -159,6 +159,13 @@ fn detail(r: &Row) -> String {
             shown(&detail)
         )));
     }
+    if let Some(model) = get("model_failed") {
+        detail = Some(json!(format!(
+            "[model failed: {}] {}",
+            py_str(Some(model)),
+            shown(&detail)
+        )));
+    }
     if let Some(wait) = get("recrew_pending") {
         let quiet = r
             .get("state")
@@ -381,6 +388,11 @@ mod tests {
         assert_eq!(
             detail(&row(json!({"msg": null, "role": "r", "pending": 2}))),
             "[2 pending] r"
+        );
+        assert_eq!(
+            detail(&row(json!({"msg": null, "role": "r", "pending": 0,
+                               "model_failed": "opsu"}))),
+            "[model failed: opsu] r"
         );
         assert_eq!(
             detail(&row(

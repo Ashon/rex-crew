@@ -1,0 +1,93 @@
+{
+ "function": "model_error",
+ "about": "Whether an agent's own message (text), or a `format vt` screen (vt/FILE, or text with \"as\": \"screen\"), says the agent can't use MODEL. A message: one of the seen texts or the extras, and the model's name. A screen: one of the seen texts with the model's name near it. Case and whitespace are ignored, and a model alias's [1m] may be left out. Screens 40-43 are real panes started with a model that doesn't exist: Claude Code 2.1.358 and Codex 0.180.0, at start and after one prompt (user, host and paths scrubbed).",
+ "cases": [
+  {
+   "name": "Claude Code after its first turn",
+   "screen": "41-claude-model-error.vt",
+   "model": "claude-bogus-9",
+   "want": true
+  },
+  {
+   "name": "Codex after its first turn",
+   "screen": "43-codex-model-error.vt",
+   "model": "gpt-bogus",
+   "want": true
+  },
+  {
+   "name": "Claude Code's warning at start (a gateway's id gets it too)",
+   "screen": "40-claude-unknown-model-start.vt",
+   "model": "claude-bogus-9",
+   "want": false
+  },
+  {
+   "name": "Codex at start: its warning scrolled off",
+   "screen": "42-codex-unknown-model-start.vt",
+   "model": "gpt-bogus",
+   "want": false
+  },
+  {
+   "name": "another model's failure",
+   "screen": "41-claude-model-error.vt",
+   "model": "opus",
+   "want": false
+  },
+  {
+   "name": "another model's failure (Codex)",
+   "screen": "43-codex-model-error.vt",
+   "model": "gpt-5.5",
+   "want": false
+  },
+  {
+   "name": "Rex's message for Claude Code",
+   "text": "There's an issue with the selected model (claude-bogus-9). It may not exist or you may not have access to it. Run /model to pick a different model.",
+   "model": "claude-bogus-9",
+   "want": true
+  },
+  {
+   "name": "no model",
+   "text": "There's an issue with the selected model (claude-bogus-9).",
+   "model": "",
+   "want": false
+  },
+  {
+   "name": "an extra: the API's error type",
+   "text": "API Error: 404 not_found_error model: opsu",
+   "model": "opsu",
+   "want": true
+  },
+  {
+   "name": "another error naming the model",
+   "text": "API Error: 529 overloaded (opus)",
+   "model": "opus",
+   "want": false
+  },
+  {
+   "name": "a busy screen: another error, tool output, the model in the status line",
+   "as": "screen",
+   "text": "  Bash(cat notes.txt)\n  Error: notes.txt does not exist\n  API Error: 529 Overloaded. Retrying...\n ● Opus 5.5 · high · /effort",
+   "model": "opus",
+   "want": false
+  },
+  {
+   "name": "a seen text far from the model's name on a screen",
+   "as": "screen",
+   "text": "Reading model_not_found.rs x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x ● Opus 5.5",
+   "model": "opus",
+   "want": false
+  },
+  {
+   "name": "an extra on a screen doesn't count",
+   "as": "screen",
+   "text": "API Error: 404 not_found_error model: opsu",
+   "model": "opsu",
+   "want": false
+  },
+  {
+   "name": "an alias's [1m] left out in the error",
+   "text": "There's an issue with the selected model (sonnet). It may not exist.",
+   "model": "sonnet[1m]",
+   "want": true
+  }
+ ]
+}

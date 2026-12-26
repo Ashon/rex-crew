@@ -180,9 +180,13 @@ class WhatIsTypedTest(RestartCase):
         self.assertEqual(argv[:3], ["claude", "--resume", "S0"])
         self.assertEqual(argv[-4:], ["--effort", "high", "--model", "opus"])
         slot = self.slot("dev")
-        self.assertEqual(list(slot), ["block_id", "session", "agent", "started_at", "launched"])
-        self.assertEqual((slot["agent"], slot["started_at"], slot["launched"]),
-                         ("claude", "2026-01-02T03:04:05Z", {"effort": "high", "model": "opus"}))
+        # (started_fresh was written by `up` already, so it keeps its place.)
+        self.assertEqual(list(slot), ["block_id", "started_fresh", "session", "agent",
+                                      "started_at", "launched"])
+        self.assertEqual((slot["agent"], slot["started_at"], slot["launched"],
+                          slot["started_fresh"]),
+                         ("claude", "2026-01-02T03:04:05Z", {"effort": "high", "model": "opus"},
+                          False))
 
     def test_a_session_of_another_agent_isnt_resumed(self):
         # A re-crew changed the member's agent: what the slot holds is the

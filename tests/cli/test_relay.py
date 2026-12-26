@@ -524,5 +524,113 @@ class CodeWatchTest(RelayCase):
         self.assertIn("relay PID: rex-crew changed on disk; restarting the relay with the new "
                       "code", said)
 
+
+class FailedModelTest(RelayCase):
+    """A model the agent couldn't start with: Claude Code and Codex don't
+    exit, they fail the first turn and wait in the state "error" (the texts
+    of tests/fixtures/vt/41 and 43, from real agents). The relay marks it,
+    restarts the member once without it, as its failed start was (resumed,
+    or a new session), and tells the leader; never the leader itself."""
+
+    MSG = ("There's an issue with the selected model (claude-bogus-9). It may not exist or "
+           "you may not have access to it. Run /model to pick a different model.")
+
+    def setUp(self):
+        super().setUp()
+        self.tab()
+        self.edit_crew("demo", lambda c: c["crew"][0].update(model="claude-bogus-9"))
+        self.slot("dev", launched={"effort": None, "model": "claude-bogus-9"},
+                  started_fresh=False, session="S1")
+
+    def slot(self, name, **fields):
+        def change(st):
+            (st["leader"] if name == "leader" else st["crew"][name]).update(fields)
+        self.edit_state("demo", change)
+
+    def dev(self):
+        return self.state("demo")["crew"]["dev"]
+
+    def told(self):
+        return [m for m in self.mailbox() or [] if m.get("from") == "rex-crew"]
+
+    def test_a_resumed_start_is_resumed_without_it(self):
+        self.pane("dev")["status"] = [{"state": "error", "msg": self.MSG}]
+        r = self.relay("--once")
+        ran = self.pane("dev")["ran"][-1]
+        self.assertTrue(ran.startswith("claude --resume S1 "), ran)
+        self.assertNotIn("--model", ran)
+        self.assertEqual(self.dev()["model_failed"]["model"], "claude-bogus-9")
+        self.assertIsNone(self.dev()["launched"]["model"])
+        (note,) = self.told()
+        self.assertTrue(note["text"].startswith(
+            "dev's agent couldn't use model claude-bogus-9 (%s). rex-crew restarted it without "
+            "it, on the agent's own default, its session resumed: claude --resume S1 " % self.MSG),
+            note["text"])
+        self.assertIn("set model MODEL --for dev", note["text"])
+        self.assertIn("model failed: dev's agent couldn't use model claude-bogus-9",
+                      "\n".join(self.said(r)))
+        # Once: a status still saying "error" doesn't restart it again.
+        count = len(self.pane("dev")["ran"])
+        self.relay("--once")
+        self.assertEqual((len(self.pane("dev")["ran"]), len(self.told())), (count, 1))
+        status = self.run_cli("-p", "demo", "status", cwd=self.root).out
+        self.assertIn("[model failed: claude-bogus-9]", status)
+        # Left out on purpose: not "until restart", so restart --stale leaves it.
+        self.assertNotIn("until restart", status)
+        stale = self.run_cli("-p", "demo", "restart", "--stale", "--dry-run", cwd=self.root).out
+        self.assertNotIn("dev:", stale)
+
+    def test_a_fresh_start_starts_fresh(self):
+        self.slot("dev", started_fresh=True)
+        self.pane("dev")["status"] = [{"state": "error", "msg": self.MSG}]
+        self.relay("--once")
+        ran = self.pane("dev")["ran"][-1]
+        self.assertNotIn("--resume", ran)
+        self.assertNotIn("--model", ran)
+        self.assertIn("brief dev", ran)  # its first prompt again
+        self.assertIn("a new session", self.told()[0]["text"])
+
+    def test_codex_says_it_on_its_screen(self):
+        self.edit_crew("demo", lambda c: c["crew"][1].update(model="gpt-bogus"))
+        self.slot("rev", launched={"effort": None, "model": "gpt-bogus"}, started_fresh=False)
+        here = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "fixtures", "vt", "43-codex-model-error.vt")
+        with open(here) as f:
+            self.pane("rev")["vt"] = f.read()
+        self.pane("rev")["status"] = [{"state": "error", "msg": ""}]
+        self.relay("--once")
+        self.assertNotIn("-m gpt-bogus", self.pane("rev")["ran"][-1])
+        self.assertTrue(self.told()[0]["text"].startswith(
+            "rev's agent couldn't use model gpt-bogus (on its screen)."), self.told())
+
+    def test_other_errors_and_the_leader_are_left_alone(self):
+        self.pane("dev")["status"] = [{"state": "error", "msg": "API Error: 529 overloaded"}]
+        self.slot("leader", launched={"effort": None, "model": "claude-bogus-9"})
+        self.pane("leader")["status"] = [{"state": "error", "msg": self.MSG}]
+        self.relay("--once")
+        self.assertEqual((self.pane("dev")["ran"], self.pane("leader")["ran"]), ([], []))
+        self.assertNotIn("model_failed", self.dev())
+        self.assertEqual(self.told(), [])
+
+    def test_a_changed_setting_clears_the_mark(self):
+        self.slot("dev", model_failed={"model": "claude-bogus-9", "at": AT})
+        restart = ["-p", "demo", "restart", "dev", "--force"]
+        self.run_cli(*restart, cwd=self.root)
+        self.assertNotIn("--model", self.pane("dev")["ran"][-1])  # still left out
+        self.assertIn("model_failed", self.dev())
+        # The same model set again: tried once more.
+        self.run_cli("-p", "demo", "set", "model", "claude-bogus-9", "--for", "dev", "--force",
+                     cwd=self.root)
+        self.assertNotIn("model_failed", self.dev())
+        self.run_cli(*restart, cwd=self.root)
+        self.assertIn("--model claude-bogus-9", self.pane("dev")["ran"][-1])
+        self.slot("dev", model_failed={"model": "claude-bogus-9", "at": AT})
+        self.run_cli("-p", "demo", "set", "model", "opus", "--for", "dev", cwd=self.root)
+        self.run_cli(*restart, cwd=self.root)
+        self.assertIn("--model opus", self.pane("dev")["ran"][-1])
+        self.assertNotIn("model_failed", self.dev())
+        self.assertEqual(self.dev()["launched"]["model"], "opus")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,24 @@
+ 
+ [1C[0m[38;2;99;168;248m>_ [0m[1mOpenAI Codex[0m[2m (v0.180.0)[0m
+     [0m[2m/tmp/work[0m
+ 
+[0m[1m⚠ Your ChatGPT model list doesn't include `gpt-bogus`. Check the spelling or[0m
+ [1C[0m[1muse /model to choose another model.[0m
+ 
+[0m[38;2;238;238;238m[48;2;68;68;68m                                                                                [0m
+[0m[1m[2m[38;2;238;238;238m[48;2;68;68;68m› [0m[38;2;238;238;238m[48;2;68;68;68mhi                                                                            [0m
+[0m[38;2;238;238;238m[48;2;68;68;68m                                                                                [0m
+ 
+[0m[38;5;1m■ {"type":"error","status":400,"error":[0m
+[0m[38;5;1m{"type":"invalid_request_error","message":"The 'gpt-bogus' model is not[0m
+[0m[38;5;1msupported when using Codex with a ChatGPT[0m
+[0m[38;5;1maccount.","code":"model_not_found","subreason":"model_not_in_accessible_catalog"[0m
+[0m[38;5;1m}}[0m
+ 
+ 
+[0m[38;2;128;128;128m────────────────────────────────────────────────────────────────────────────────[0m
+[0m[1m›[1C[0m[2mAsk Codex to do anything[0m
+[0m[38;2;128;128;128m────────────────────────────────────────────────────────────────────────────────[0m
+ [1C[0m[38;2;246;226;183mgpt-bogus xhigh[0m · [0m[38;2;171;223;167m/tmp/[0m
+  [0m[38;2;171;223;167mout/work[0m · [0m[38;2;242;181;144mContext 0% used[0m · [0m[38;2;233;144;169mmonthly 100% left[0m
+ [1C[0m[1m←[1C[0mfor[1Cagents · [0m[1m?[1C[0mfor[1Cshortcuts[22C⚠ [0m[38;2;196;167;103m5 warnings[1C[0m·[1C[0m[1mf2[1C[0mto[1Cview[20;3H

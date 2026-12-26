@@ -276,7 +276,8 @@ class PureFixturesTest(unittest.TestCase):
                 self.assertEqual(argparse_case(*case["args"]), case["want"])
 
     def test_every_screen_is_used(self):
-        used = {c["screen"] for name in ("prompt_input", "background_on_screen")
+        used = {c.get("screen") for name in ("prompt_input", "background_on_screen",
+                                             "model_error")
                 for c in load(name)["cases"]}
         files = {n for n in os.listdir(os.path.join(FIXTURES, "vt")) if n.endswith(".vt")}
         self.assertEqual(files, used - {None})

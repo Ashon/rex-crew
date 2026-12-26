@@ -25,6 +25,7 @@ mod jsonfmt;
 mod layout;
 mod mail;
 mod mailbox;
+mod modelfail;
 mod models;
 mod msglog;
 mod paths;

@@ -376,10 +376,24 @@ fn tick(rex: &Rex, project: &mut Project, now: f64, last_sync: &mut f64) -> Resu
         let mut learned = Vec::new();
         let rows = member_rows(rex, project, &world, Some(&mut learned))?;
         write_snapshot(project, &rows, &window_id)?;
-        remember_launched(project, learned)
+        remember_launched(project, learned)?;
+        Ok::<_, crate::error::CrewError>(rows)
     })();
-    if let Err(e) = snapshot {
-        say(&format!("status snapshot: {}", e));
+    let rows = match snapshot {
+        Ok(rows) => rows,
+        Err(e) => {
+            say(&format!("status snapshot: {}", e));
+            return Ok(true);
+        }
+    };
+    match crate::modelfail::check_failed_models(rex, project, &world, &rows) {
+        Ok(tell) => {
+            for text in tell {
+                say(&format!("model failed: {}", text));
+                send_message(project, "rex-crew", &["leader".to_string()], &text, false)?;
+            }
+        }
+        Err(e) => say(&format!("failed models: {}", e)),
     }
     Ok(true)
 }

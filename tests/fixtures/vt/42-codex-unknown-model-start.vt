@@ -1,0 +1,24 @@
+ [1C[0m[1muse /model to choose another model.[0m
+ 
+[0m[2m  To get started, describe a task or try one of these commands:[0m
+ 
+  /init[0m[2m - create an AGENTS.md file with instructions for Codex[0m
+ [1C/status[0m[2m - show current session configuration[0m
+ [1C/permissions[0m[2m - choose what Codex is allowed to do[0m
+  /model[0m[2m - choose what model and reasoning effort to use[0m
+ [1C/review[0m[2m - review any changes and find issues[0m
+ [1CLocal  [0m[1m⌃x b[0m[2m cycle[0m
+ 
+ [1C[0m[1mYour 2026 Codex Recap[0m
+ 
+[0m[1m[7m› Watch now                                                                     [0m
+ [1CDon’t[1Cask[1Cagain[1Cfor[1C2026
+ 
+ [1C[0m[2m↑↓ choose · enter select · esc dismiss · type to continue                     [0m
+ 
+[0m[38;2;128;128;128m────────────────────────────────────────────────────────────────────────────────[0m
+[0m[1m›[1C[0m[2mAsk Codex to do anything[0m
+[0m[38;2;128;128;128m────────────────────────────────────────────────────────────────────────────────[0m
+ [1C[0m[38;2;246;226;183mgpt-bogus xhigh[0m · [0m[38;2;171;223;167m/tmp/[0m
+  [0m[38;2;171;223;167mout/work[0m · [0m[38;2;242;181;144mContext 0% used[0m · [0m[38;2;233;144;169mmonthly 100% left[0m
+ [1C[0m[1m←[1C[0mfor[1Cagents · [0m[1m?[1C[0mfor[1Cshortcuts[22C⚠ [0m[38;2;196;167;103m4 warnings[1C[0m·[1C[0m[1mf2[1C[0mto[1Cview[20;3H
