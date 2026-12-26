@@ -119,6 +119,36 @@ class OpenHereTest(OpenCase):
             "client": "client:mine",
             "args": ["session_id=" + st["session_id"], "window_id=" + st["window_id"]]}])
 
+    def test_a_members_pane(self):
+        self.open("--member", "dev")  # the tab isn't there yet
+        rex = self.fake_rex()
+        self.assertEqual((rex.extra.get("focused"), rex.extra.get("focused_block")),
+                         (self.state("demo")["window_id"], self.slot("dev")["block_id"]))
+        for name in ("rev", "leader"):
+            out = json.loads(self.open("--member", name, "--json").out)
+            self.assertEqual(out["member"], name)
+            self.assertEqual(self.api("session.focus_block")[-1], (
+                self.state("demo")["session_id"], {"block_id": self.slot(name)["block_id"]}))
+        # One that is gone: made again, and gone to.
+        rex = self.fake_rex()
+        rex.load()
+        gone = self.slot("rev")["block_id"]
+        del rex.blocks[gone]
+        rex.save()
+        self.open("--member", "rev")
+        now = self.fake_rex().extra.get("focused_block")
+        self.assertEqual(now, self.slot("rev")["block_id"])
+        self.assertNotEqual(now, gone)
+
+    def test_a_members_pane_refused(self):
+        for args, why in ((["--member", "nobody"], "no crew member named 'nobody'"),
+                          (["--member", "dev", "--no-focus"],
+                           "--member and --no-focus don't work together")):
+            with self.subTest(args=args):
+                r = self.open(*args, code=1)
+                self.assertEqual((r.out, r.err), ("", "rex-crew: %s\n" % why))
+        self.assertEqual(self.api("session.new_window"), [])  # nothing was opened
+
     def test_json(self):
         r = self.open("--no-focus", "--json")
         out = json.loads(r.out)
@@ -182,6 +212,30 @@ class OpenThereTest(RemoteCase):
                                    started=[OPENED["started"]["1"], OPENED["started"]["2"]],
                                    host="pro.tail.ts.net", switched=True))
         self.assertEqual(list(out)[-2:], ["host", "switched"])
+
+    def test_a_members_pane_there(self):
+        # The host goes to the pane and says so; the app here is switched to the tab.
+        self.remote(**{"do crew_open": dict(OPENED, member="dev")})
+        r = self.open_there("demo", "--member", "dev")
+        self.assertEqual(r.err, "")
+        self.assertEqual(self.asked()[0]["argv"][-1], '{"project": "demo", "member": "dev"}')
+        self.assertEqual(len(self.selected()), 1)
+        # With --no-focus the host still goes there; no app is touched.
+        self.remote(**{"do crew_open": dict(OPENED, member="dev")})
+        calls = len(self.rex_calls())
+        r = self.open_there("demo", "--member", "dev", "--no-focus")
+        self.assertEqual(r.err, "")
+        self.assertEqual(self.asked()[-1]["argv"][-1], '{"project": "demo", "member": "dev"}')
+        self.assertIsNone(self.selected())
+        self.assertEqual([c for c in self.rex_calls()[calls:]
+                          if "client" in c["argv"] or "-C" in c["argv"]], [])
+        # An older rex-crew there opens the crew and doesn't look at "member".
+        self.remote()
+        r = self.open_there("demo", "--member", "dev", "--json")
+        self.assertEqual(r.err, "rex-crew: opened, but not at dev's pane: rex-crew on pro is "
+                                "older than this one\n")
+        self.assertNotIn("member", json.loads(r.out))
+        self.assertTrue(json.loads(r.out)["switched"])
 
     def test_not_shown(self):
         self.remote()
@@ -292,7 +346,8 @@ class ArgumentsTest(OpenCase):
         out = self.ok("open", "-h", cwd=self.root).out
         self.assertEqual(out.replace("optional arguments:", "options:"), (
             "usage: rex-crew open [-h] [--session SESSION] [--client CLIENT] [--no-focus]\n"
-            "                     [--fresh] [--host HOST] [--timeout TIMEOUT] [--json]\n"
+            "                     [--member NAME] [--fresh] [--host HOST]\n"
+            "                     [--timeout TIMEOUT] [--json]\n"
             "                     [name]\n\n"
             "open or repair a project's tab and go to it\n\n"
             "positional arguments:\n"
@@ -302,6 +357,7 @@ class ArgumentsTest(OpenCase):
             "  --session SESSION  Rex session for a new tab (default: this pane's)\n"
             "  --client CLIENT    Rex app to switch to the tab (needs Remote Control)\n"
             "  --no-focus\n"
+            "  --member NAME      go to this member's pane (or `leader`) in the tab\n"
             "  --fresh            start new agent sessions\n"
             "  --host HOST        open it on this Rex host (see `rex hosts`) and switch\n"
             "                     this Rex app to it; `local` is this machine\n"

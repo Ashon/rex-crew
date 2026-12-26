@@ -38,7 +38,7 @@ The world (REX_CREW_TEST_REX_WORLD) is plain JSON, shaped like what Rex holds:
 Reads: session.list, session.list_blocks, block call process / format /
 program_status / program_resume_records, capture, and the answers above.
 Writes: session.create, new_window and new_split (panes from the layout's
-leaves, in order), set_block_label, set_window_label, focus_window,
+leaves, in order), set_block_label, set_window_label, focus_window, focus_block,
 close_window (the window and its blocks go; its id is added to "closed_windows"),
 block.event (paste), send, send-key, block close, -C CLIENT do session.select
 and -S HOST do ACTION. Enter at a shell runs the typed line: its first word
@@ -286,6 +286,12 @@ if args[:2] == ["api", "call"]:
         if payload.get("window_id") not in windows:
             done(code=1, err="error: window not found: %s" % payload.get("window_id"))
         world["focused"] = payload["window_id"]
+        done({})
+    if method == "session.focus_block":
+        block = block_or_fail(payload.get("block_id"))
+        if session_of(payload["block_id"]) != opts.get("-s"):
+            done(code=1, err="error: block not found: %s" % payload["block_id"])
+        world["focused"], world["focused_block"] = block["window_id"], payload["block_id"]
         done({})
     if method == "block.event":
         block = block_or_fail(payload.get("block_id"))

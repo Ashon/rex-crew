@@ -313,7 +313,17 @@ how each is doing: `2 working · 1 blocked`, `closed` (no tab: closed with
 `rex-crew close`, after a Rex restart, or never opened; picking it opens it),
 the leader's unread mail as `✉ N`. Projects that need you (a blocked or failed
 member or leader, or unread mail) come first, then working, idle and closed
-ones. The filter
+ones.
+
+Below each open crew come its members that are working, blocked, in an error
+or have background shells or subagents running (see [Side work](#side-work)),
+with the first of those by title and for how long. Picking a member goes to its
+pane, on another host too; picking the crew's own row opens the crew as
+before. The far end of a member's row names its crew. A host shows its
+members once its rex-crew has this too, and only while it answers. The list
+doesn't refresh while it is open.
+
+The filter
 matches the project, the host or a member's name. A host that doesn't answer
 within 1.5 seconds shows its last answer, marked `(stale)`, or one row saying
 it isn't answering. A host with an older rex-crew shows its projects without
@@ -323,6 +333,7 @@ their state (`open` or `closed`). From a terminal:
 rex-crew overview                 # this machine's crews and their state
 rex-crew overview --all-hosts     # and every host in `rex hosts` (--budget SECONDS, --json)
 rex-crew overview --tasks         # each member too, and its side work (also with --all-hosts)
+rex-crew open myapp --member dev  # what picking dev's row does: the crew, at dev's pane
 ```
 
 Panes that are missing are created, agents that aren't running are started

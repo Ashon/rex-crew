@@ -242,7 +242,7 @@ ARGV["open"] = [[], ["p"], ["--host", "h", "p", "--no-focus"], ["p", "--host=loc
                 ["--host", "h", "p", "--timeout", "nan"], ["--host", "h", "p", "--timeout", "x"],
                 ["--host", "h", "p", "--timeout", ""], ["--timeout"], ["--timeout=--"],
                 ["--session", "s", "--client", "c", "--fresh", "--json", "p"], ["p", "q"],
-                ["--host"], ["--host", BAD, "p"], ["--", "-p"], ["-h"]]
+                ["p", "--member", "dev"], ["--member"], ["--host"], ["--host", BAD, "p"], ["--", "-p"], ["-h"]]
 # The commands whose parsers came after build_parser() was read (porter2).
 ARGV["install-rex"] = [[], ["--uninstall"], ["--no-reload", "--skip-without-rex"],
                        ["--uninstall", "--uninstall"], ["--uninst"], ["--uninstall=1"], ["x"],

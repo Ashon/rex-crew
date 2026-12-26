@@ -184,6 +184,14 @@ pub struct Rex {
 }
 
 impl Rex {
+    /// The same rex, for another thread.
+    pub fn another(&self) -> Rex {
+        Rex {
+            bin: self.bin.clone(),
+            sessions: RefCell::new(None),
+        }
+    }
+
     /// Rex(): the rex to use, checked against the server an action named.
     pub fn new() -> Result<Rex> {
         let bin = find_rex()?;

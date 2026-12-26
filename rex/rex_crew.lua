@@ -3,7 +3,9 @@
 -- It adds:
 --   * the "Crew: Open Project…" action (command palette, Option-Cmd-O, or
 --     `rex do crew_open`). It lists this machine's projects and those of every
---     host in `rex hosts` that runs rex-crew, and switches to the one picked.
+--     host in `rex hosts` that runs rex-crew, each with the
+--     members that do something or need the user, and goes to the project or
+--     member picked.
 --   * "Crew: Next Project" and "Crew: Previous Project" (Shift-Cmd-K and
 --     Shift-Cmd-J): go to the next or previous crew project whose tab is open,
 --     here or on another host, without opening or repairing anything
@@ -222,29 +224,95 @@ local function crew_runner(cfg)
   end
 end
 
+-- A member's row names at most TASKS_NAMED of its tasks, each title cut to
+-- TITLE_WIDTH characters: one can be a whole command.
+local TITLE_WIDTH = 40
+local TASKS_NAMED = 2
+
+local function cut(text)
+  local chars, n = {}, 0
+  for c in text:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+    n = n + 1
+    if n > TITLE_WIDTH then
+      chars[TITLE_WIDTH] = "…"
+      break
+    end
+    chars[n] = c
+  end
+  return table.concat(chars)
+end
+
+local function text_or(v, default)
+  if type(v) == "string" and v ~= "" then return v end
+  return default
+end
+
+-- What a member does, for the second line of its row: its state, then its
+-- tasks (background shells and subagents) with how long each has run.
+-- Titles are for the screen alone: never log or raise one (it can be a whole
+-- command, secrets included).
+local function member_says(m, tasks)
+  local named = {}
+  for i = 1, math.min(#tasks, TASKS_NAMED) do
+    local t = type(tasks[i]) == "table" and tasks[i] or {}
+    local title = cut(text_or(t.title, "(no title)"))
+    named[i] = title .. (text_or(t.elapsed, nil) and (" (" .. t.elapsed .. ")") or "")
+  end
+  if #tasks > TASKS_NAMED then named[#named + 1] = "+" .. (#tasks - TASKS_NAMED) end
+  local says = text_or(m.state, "-")
+  return #named > 0 and (says .. " · " .. table.concat(named, ", ")) or says
+end
+
+-- The rows below a crew's own: its members that are working, blocked, in an
+-- error or have tasks. The list is flat, and an app may drop the leading
+-- spaces, so the icon and the crew at the far end tell a member's row without
+-- them too.
+local LISTED = { working = true, running = true, blocked = true, error = true }
+
+local function member_rows(p, label, add)
+  for _, m in ipairs(type(p.members) == "table" and p.members or {}) do
+    local name = text_or(m.name, nil)
+    local tasks = type(m.tasks) == "table" and m.tasks or {}
+    if name and (LISTED[m.state] or #tasks > 0) then
+      add({ title = "    " .. name, subtitle = member_says(m, tasks), detail = label,
+            icon = "person" }, name)
+    end
+  end
+end
+
 -- One row per crew project, here and on each host, with its state (see
 -- `rex-crew overview`): those that need the user first. A host that doesn't
--- answer within the budget shows its last answer, marked stale.
+-- answer within the budget shows its last answer, marked stale. Below each
+-- crew, its members that do something or need the user. How an app's filter
+-- ranks rows isn't documented: a crew's own row has its name as the title and
+-- comes before its members', so typing the name and Return is most likely to
+-- land there. Returns the project picked, its host, and the member whose row
+-- it was (nil for the crew's own row).
 local function pick_project(crew, cfg)
   local argv = { "overview", "--json" }
   if cfg.hosts then argv[#argv + 1] = "--all-hosts" end
   local rows = rex.json.decode(crew(argv, 15))
   local items, picks = {}, {}
   for _, p in ipairs(rows) do
-    local id = tostring(#items + 1)
-    picks[id] = p
+    local function add(item, member)
+      item.id = tostring(#items + 1)
+      items[#items + 1] = item
+      picks[item.id] = { row = p, member = member }
+    end
     local remote = type(p.host) == "string" and p.host ~= ""
     local where = remote and tostring(p.host_name or p.host) or "this machine"
     local crew_names = type(p.crew) == "table" and table.concat(p.crew, ", ") or ""
     -- The app's pick items have no keywords; the host is in the title and the
     -- members in the subtitle, so the filter finds them whichever fields it reads.
-    items[#items + 1] = {
-      id = id,
-      title = p.error and where or (remote and (tostring(p.name) .. " · " .. where) or tostring(p.name)),
+    local label = p.error and where
+      or (remote and (tostring(p.name) .. " · " .. where) or tostring(p.name))
+    add{
+      title = label,
       subtitle = tostring(p.text or "") .. (crew_names ~= "" and (" — " .. crew_names) or ""),
       detail = where,
       icon = remote and "server" or "folder",
     }
+    member_rows(p, label, add)
   end
   if #items == 0 then
     error("rex-crew: no projects yet; run `rex-crew init` in a project root", 0)
@@ -256,14 +324,14 @@ local function pick_project(crew, cfg)
     items = items,
   }
   if picked == nil then return nil end
-  local row = picks[picked]
+  local row = picks[picked].row
   if row.error then
     error("rex-crew: " .. tostring(row.host_name or row.host) .. " isn't answering ("
           .. tostring(row.why or row.error) .. ")", 0)
   end
   local host = row.host
   if type(host) ~= "string" or host == "" then host = nil end
-  return row.name, host
+  return row.name, host, picks[picked].member
 end
 
 local function describe(cfg, action, text)
@@ -337,12 +405,12 @@ local function define_actions(crew, cfg)
     category = "Crew",
     keywords = "rex-crew crew agents leader project tab open restore switch host remote "
       .. "rexcrew-lua:" .. FINGERPRINT,
-    args = { project = "string?", host = "string?" },
+    args = { project = "string?", host = "string?", member = "string?" },
     run = function(ctx, args)
-      local name, host = args.project, args.host
+      local name, host, member = args.project, args.host, text_or(args.member, nil)
       if host == "" or host == "local" then host = nil end
       if name == nil or name == "" then
-        name, host = pick_project(crew, cfg)
+        name, host, member = pick_project(crew, cfg)
         if name == nil then return end
       end
 
@@ -352,6 +420,10 @@ local function define_actions(crew, cfg)
         -- switches the app to it through the app's own connection to that host
         -- (Remote Control); this server doesn't have that session.
         local argv = { "open", "--host", host, name, "--json", "--timeout", "35" }
+        if member then
+          argv[#argv + 1] = "--member"
+          argv[#argv + 1] = member
+        end
         if ctx.origin == "api" then
           argv[#argv + 1] = "--no-focus"
         elseif ctx.client_id then
@@ -367,7 +439,16 @@ local function define_actions(crew, cfg)
                 .. tostring(res.switch_why), 0)
         end
       else
-        local argv = { "open", name, "--json", "--no-focus" }
+        local argv = { "open", name, "--json" }
+        -- A member's row: rex-crew goes on to its pane itself. This action can
+        -- focus only within the session it runs in, and the crew's tab may be
+        -- in another.
+        if member then
+          argv[#argv + 1] = "--member"
+          argv[#argv + 1] = member
+        else
+          argv[#argv + 1] = "--no-focus"
+        end
         if ctx.session_id and not ctx.server then
           argv[#argv + 1] = "--session"
           argv[#argv + 1] = ctx.session_id

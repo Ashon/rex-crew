@@ -154,8 +154,13 @@ class LocalOverviewTest(OverviewCase):
         before = asked()
         self.assertEqual(self.overview().lines()[0], line("alpha", "local", text))
         self.assertEqual(asked(), before)
-        self.overview("--json")
+        row = json.loads(self.overview("--json").out)[0]
         self.assertEqual(asked(), before + 1)
+        self.assertEqual(row["members"][1]["tasks"], [
+            {"id": "a8f6dcb1eee07e677", "title": "Map the parser", "kind": "subagent",
+             "since": "2026-01-02T02:44:05Z", "elapsed": "20m"},
+            {"id": "b5deyikff", "title": "Run it", "kind": "shell",
+             "since": "2026-01-02T03:03:20Z", "elapsed": "45s"}])
         # Rex doesn't answer for it: what the snapshot has.
         self.rex.blocks[blocks["dev"]]["fails"] = ["program_status"]
         self.assertEqual(self.overview("--tasks").lines()[:5], [

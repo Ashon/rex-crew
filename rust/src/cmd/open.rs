@@ -18,12 +18,13 @@ use crate::layout::{ensure_up, focus, report_up, Up, UpAsk};
 use crate::msglog::flush_pending;
 use crate::out;
 use crate::paths::var_set;
-use crate::pyrepr::{percent_g, py_int, truthy};
+use crate::pyrepr::{percent_g, py_int, str_repr, truthy};
 use crate::rex::{find_rex, first_line, run_rex, Rex, World};
 use crate::timefmt::{mono, wall};
 
 const USAGE: &str = "usage: rex-crew open [-h] [--session SESSION] [--client CLIENT] [--no-focus]
-                     [--fresh] [--host HOST] [--timeout TIMEOUT] [--json]
+                     [--member NAME] [--fresh] [--host HOST]
+                     [--timeout TIMEOUT] [--json]
                      [name]";
 const HELP: &str = "open or repair a project's tab and go to it
 
@@ -35,6 +36,7 @@ options:
   --session SESSION  Rex session for a new tab (default: this pane's)
   --client CLIENT    Rex app to switch to the tab (needs Remote Control)
   --no-focus
+  --member NAME      go to this member's pane (or `leader`) in the tab
   --fresh            start new agent sessions
   --host HOST        open it on this Rex host (see `rex hosts`) and switch
                      this Rex app to it; `local` is this machine
@@ -57,6 +59,7 @@ struct Ask<'a> {
     host: Option<&'a str>,
     timeout: Option<f64>,
     no_focus: bool,
+    member: Option<&'a str>,
     fresh: bool,
     json: bool,
 }
@@ -81,6 +84,16 @@ fn open_here(inv: &Invocation, ask: &Ask) -> Result<()> {
         _ => super::project_arg(inv)?,
     };
     let mut project = resolve_project(explicit)?;
+    if let Some(name) = ask.member {
+        // With --host they do: the pane is that host's, --no-focus is about
+        // the app here.
+        if ask.no_focus {
+            return Err(crew_err!("--member and --no-focus don't work together"));
+        }
+        if name != "leader" && project.member(name).is_none() {
+            return Err(crew_err!("no crew member named {}", str_repr(name)));
+        }
+    }
     let mut hint = ask.session.filter(|s| !s.is_empty()).map(str::to_string);
     if hint.is_none() {
         if let Some(block) = var_set("REX_BLOCK") {
@@ -90,7 +103,7 @@ fn open_here(inv: &Invocation, ask: &Ask) -> Result<()> {
         }
     }
     let mut world = World::new(&rex)?;
-    let up = {
+    let mut up = {
         let mut locked = project.lock()?;
         let up_ask = UpAsk {
             adopt_block: None,
@@ -111,6 +124,19 @@ fn open_here(inv: &Invocation, ask: &Ask) -> Result<()> {
         let session = up.json.get("session_id").cloned().unwrap_or(Value::Null);
         let window = up.json.get("window_id").cloned().unwrap_or(Value::Null);
         focus(&rex, &session, &window, ask.client)?;
+        // Its pane as it is now: one that was gone has just been made again.
+        let slot = ask.member.and_then(|name| project.slot(name));
+        if let Some(pane) = slot.and_then(|s| s.get("block_id")).filter(|b| truthy(b)) {
+            let payload = json!({"block_id": pane});
+            rex.api(
+                "session.focus_block",
+                Some(&payload),
+                session.as_str(),
+                false,
+            )?;
+            // Tells a caller on another host that it was understood here.
+            up.json.insert("member".into(), json!(ask.member));
+        }
     }
     report_up(&up, ask.json);
     Ok(())
@@ -204,7 +230,10 @@ fn open_remote(inv: &Invocation, ask: &Ask, host: &str) -> Result<()> {
     let timeout = ask.timeout.unwrap_or(OPEN_TIMEOUT);
     let deadline = mono() + timeout; // for the host's part; the switch adds 5 s at most
     check_not_this_machine(&rex_bin, host, timeout.min(HOST_TIMEOUT * 2.0))?;
-    let args = json!({"project": name});
+    let mut args = json!({"project": name});
+    if let Some(member) = ask.member {
+        args["member"] = json!(member);
+    }
     let left = (deadline - mono()).max(1.0);
     let result = host_action(&rex_bin, host, "crew_open", Some(&args), left)?;
     let result = match result {
@@ -213,6 +242,14 @@ fn open_remote(inv: &Invocation, ask: &Ask, host: &str) -> Result<()> {
     };
     let mut result = normalize_lua_lists(&result);
     result.insert("host".into(), json!(host));
+    if ask.member.is_some() && !result.contains_key("member") {
+        // Rex hands an action any argument: an older one just doesn't look.
+        out::eprint(&format!(
+            "rex-crew: opened, but not at {}'s pane: rex-crew on {} is older than this one\n",
+            ask.member.unwrap_or(""),
+            host_short(host)
+        ));
+    }
     let mut note = None;
     if !ask.no_focus {
         let session = result.get("session_id").cloned().unwrap_or(Value::Null);
@@ -250,6 +287,7 @@ pub fn spec() -> Spec {
         .arg(Arg::opt(&["--session"]))
         .arg(Arg::opt(&["--client"]))
         .arg(Arg::flag(&["--no-focus"]))
+        .arg(Arg::opt(&["--member"]).metavar("NAME"))
         .arg(Arg::flag(&["--fresh"]))
         .arg(Arg::opt(&["--host"]))
         .arg(Arg::opt(&["--timeout"]).seconds())
@@ -266,6 +304,7 @@ pub fn run(inv: &Invocation) {
             host: utf8(args.text("host"), "--host")?,
             timeout: args.num("timeout"),
             no_focus: args.flag("no_focus"),
+            member: utf8(args.text("member"), "--member")?,
             fresh: args.flag("fresh"),
             json: args.flag("json"),
         };

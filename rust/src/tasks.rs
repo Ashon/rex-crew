@@ -132,9 +132,14 @@ fn elapsed(seconds: i64) -> String {
     }
 }
 
+/// For how long a task has run by now; None without a start time.
+pub fn ran(task: &Value) -> Option<String> {
+    let since = task.get("since").and_then(Value::as_str)?;
+    Some(elapsed(wall().floor() as i64 - parse_iso(since)?))
+}
+
 /// One line per task, below its member's: kind, title, elapsed.
 pub fn lines(tasks: Option<&Value>, indent: &str) -> Vec<String> {
-    let now = wall().floor() as i64;
     let Some(Value::Array(tasks)) = tasks else {
         return Vec::new();
     };
@@ -149,8 +154,8 @@ pub fn lines(tasks: Option<&Value>, indent: &str) -> Vec<String> {
                 crate::agents::padded(text("kind").unwrap_or("task"), 9),
                 title
             );
-            if let Some(since) = text("since").and_then(parse_iso) {
-                line += &format!("  {}", elapsed(now - since));
+            if let Some(ran) = ran(t) {
+                line += &format!("  {}", ran);
             }
             line
         })

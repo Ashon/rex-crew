@@ -84,7 +84,7 @@ pub fn run(inv: &Invocation) {
             args.flag("json") || args.flag("tasks"),
         )?;
         if args.flag("json") {
-            let rows = Value::Array(rows.into_iter().map(Value::Object).collect());
+            let rows = Value::Array(rows.into_iter().map(with_elapsed).collect());
             out::print(&format!(
                 "{}\n",
                 jsonfmt::dumps(&rows, Shape::Pretty, false)
@@ -123,6 +123,21 @@ pub fn run(inv: &Invocation) {
         out::print(&text);
         Ok(())
     })())
+}
+
+/// The row for --json: each task with a start time also says for how long
+/// it has run ("elapsed"), as --tasks shows it: the picker has no clock maths.
+fn with_elapsed(mut row: Row) -> Value {
+    let members = row.get_mut("members").and_then(Value::as_array_mut);
+    for m in members.into_iter().flatten() {
+        let tasks = m.get_mut("tasks").and_then(Value::as_array_mut);
+        for task in tasks.into_iter().flatten() {
+            if let Some(ran) = crate::tasks::ran(task) {
+                task["elapsed"] = json!(ran);
+            }
+        }
+    }
+    Value::Object(row)
 }
 
 /// A member's state in the tree, "-" when there is none.
@@ -236,22 +251,98 @@ fn overview_finish(mut row: Row) -> Row {
     row
 }
 
-/// The tasks a member runs now, asked of Rex: the snapshot has only their
-/// kinds. None when there is no answer, or none about tasks.
-fn live_tasks(rex: &Rex, world: &World, project: &Project, name: &str) -> Option<Value> {
-    let slot = project.slot(name)?;
-    let text = |key: &str| slot.get(key).and_then(Value::as_str);
-    let block = text("block_id").filter(|b| world.alive(Some(b)))?;
-    let st = rex.program_state(block, text("session")).ok()??;
-    Some(st.get("task_list").cloned().unwrap_or(json!([])))
+/// A crew of this machine: its open tab's window, and that tab's snapshot
+/// from the relay, when there is one.
+struct Crew {
+    project: Project,
+    window: Option<Value>,
+    snap: Option<Map<String, Value>>,
+}
+
+impl Crew {
+    fn new(project: Project, world: Option<&World>) -> Crew {
+        let window = world
+            .and_then(|world| project_window(&project, world))
+            .map(|(_, window)| window);
+        let snap = window
+            .as_ref()
+            .and_then(|w| read_snapshot(&project).filter(|s| s.get("window_id") == Some(w)));
+        Crew {
+            project,
+            window,
+            snap,
+        }
+    }
+
+    fn snap_members(&self) -> impl Iterator<Item = &Value> {
+        let members = self.snap.as_ref().and_then(|s| s.get("members"));
+        members.and_then(Value::as_array).into_iter().flatten()
+    }
+}
+
+/// How many members Rex is asked about at a time.
+const ASKED_AT_ONCE: usize = 8;
+
+/// The tasks each member runs now, by crew and member, asked of Rex: the
+/// snapshots have only their kinds. Each question is a rex of its own (some
+/// 30 ms), so they run side by side. A member is left out when there is no
+/// answer, or none about tasks.
+fn live_tasks(rex: &Rex, world: &World, crews: &[Crew]) -> HashMap<(String, String), Value> {
+    let mut asks = Vec::new();
+    for crew in crews {
+        for m in crew.snap_members() {
+            // A count with no tasks is from the agent's screen: Rex has no
+            // records to ask for.
+            let records = m.get("tasks").and_then(Value::as_array);
+            if records.is_none_or(|t| t.is_empty()) {
+                continue;
+            }
+            let name = py_str(m.get("name"));
+            let Some(slot) = crew.project.slot(&name) else {
+                continue;
+            };
+            let text = |key: &str| slot.get(key).and_then(Value::as_str).map(str::to_string);
+            if let Some(block) = text("block_id").filter(|b| world.alive(Some(b))) {
+                asks.push((
+                    (crew.project.name.clone(), name.clone()),
+                    block,
+                    text("session"),
+                ));
+            }
+        }
+    }
+    let next = Mutex::new(asks.into_iter());
+    let found = Mutex::new(HashMap::new());
+    let ask = |rex: Rex| {
+        while let Some((who, block, session)) = next.lock().ok().and_then(|mut n| n.next()) {
+            let Ok(Some(st)) = rex.program_state(&block, session.as_deref()) else {
+                continue;
+            };
+            let tasks = st.get("task_list").cloned().unwrap_or(json!([]));
+            if let Ok(mut found) = found.lock() {
+                found.insert(who, tasks);
+            }
+        }
+    };
+    let left = next.lock().map_or(0, |n| n.len());
+    std::thread::scope(|s| {
+        for _ in 0..left.min(ASKED_AT_ONCE) {
+            let rex = rex.another();
+            s.spawn(|| ask(rex));
+        }
+    });
+    found.into_inner().unwrap_or_default()
 }
 
 /// project_overview(project, rex, world): one project's row (this machine).
-/// titles: each member's tasks in full, which asks Rex about those that run
-/// some.
-fn project_overview(project: &Project, rx: Option<(&Rex, &World)>, titles: bool) -> Result<Row> {
-    let window = rx.and_then(|(_, world)| project_window(project, world));
-    let crew: Vec<Value> = project
+/// live: its members' tasks in full, from live_tasks().
+fn project_overview(
+    crew: &Crew,
+    rx: Option<(&Rex, &World)>,
+    live: &HashMap<(String, String), Value>,
+) -> Result<Row> {
+    let (project, window) = (&crew.project, crew.window.as_ref());
+    let names: Vec<Value> = project
         .members()
         .iter()
         .map(|m| m.get("name").cloned().unwrap_or(Value::Null))
@@ -262,13 +353,12 @@ fn project_overview(project: &Project, rx: Option<(&Rex, &World)>, titles: bool)
     row.insert("name".into(), project.name.clone().into());
     row.insert("root".into(), project.root.clone().into());
     row.insert("kind".into(), project.kind.word().into());
-    row.insert("crew".into(), Value::Array(crew));
+    row.insert("crew".into(), Value::Array(names));
     row.insert("tab".into(), window.is_some().into());
     row.insert("counts".into(), json!({}));
     row.insert("mail".into(), mail.into());
     row.insert("leader".into(), Value::Null);
-    if let (Some((_, window_id)), Some((rex, world))) = (window, rx) {
-        let snap = read_snapshot(project);
+    if let (Some(_), Some((rex, world))) = (window, rx) {
         let mut states: Map<String, Value> = Map::new();
         let mut members = Vec::new();
         let mut add = |name: String, state: Value, from: Option<&Value>, n: Option<&Value>| {
@@ -278,26 +368,15 @@ fn project_overview(project: &Project, rx: Option<(&Rex, &World)>, titles: bool)
             n.and_then(Value::as_u64).unwrap_or(0)
         };
         let mut tasks = 0;
-        match snap.filter(|s| s.get("window_id") == Some(&window_id)) {
-            Some(snap) => {
-                for m in snap
-                    .get("members")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
+        match &crew.snap {
+            Some(_) => {
+                for m in crew.snap_members() {
                     let name = py_str(m.get("name"));
                     let state = m.get("state").cloned().unwrap_or(Value::Null);
-                    // A count with no tasks is from the agent's screen: Rex
-                    // has no records to ask for.
-                    let records = m.get("tasks").and_then(Value::as_array);
-                    let live = (titles && records.is_some_and(|t| !t.is_empty()))
-                        .then(|| live_tasks(rex, world, project, &name))
-                        .flatten();
-                    match live {
+                    match live.get(&(project.name.clone(), name.clone())) {
                         Some(live) => {
                             let n = json!(live.as_array().map_or(0, Vec::len));
-                            tasks += add(name, state, Some(&live), Some(&n));
+                            tasks += add(name, state, Some(live), Some(&n));
                         }
                         None => tasks += add(name, state, m.get("tasks"), m.get("background")),
                     }
@@ -330,6 +409,8 @@ fn project_overview(project: &Project, rx: Option<(&Rex, &World)>, titles: bool)
 
 /// local_overview_rows(): this machine's rows, by project name. A project
 /// whose config is gone is left out (`projects` lists it as missing).
+/// titles: with each member's tasks in full, which asks Rex about those that
+/// run some.
 fn local_overview_rows(titles: bool) -> Result<Vec<Row>> {
     // Rex out of reach: no tab is known to be open.
     let rex = Rex::new().ok();
@@ -339,12 +420,18 @@ fn local_overview_rows(titles: bool) -> Result<Vec<Row>> {
     names.extend(home_crews().into_keys());
     names.sort();
     names.dedup();
+    let crews: Vec<Crew> = names
+        .iter()
+        .filter_map(|name| load_project_by_name(name).ok())
+        .map(|project| Crew::new(project, world.as_ref()))
+        .collect();
+    let live = match rx.filter(|_| titles) {
+        Some((rex, world)) => live_tasks(rex, world, &crews),
+        None => HashMap::new(),
+    };
     let mut rows = Vec::new();
-    for name in names {
-        let Ok(project) = load_project_by_name(&name) else {
-            continue;
-        };
-        if let Ok(row) = project_overview(&project, rx, titles) {
+    for crew in &crews {
+        if let Ok(row) = project_overview(crew, rx, &live) {
             rows.push(overview_finish(row));
         }
     }
