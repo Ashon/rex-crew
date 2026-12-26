@@ -32,7 +32,7 @@ use crate::rex::{Rex, World};
 use crate::tabs::project_window;
 
 const USAGE: &str = "usage: rex-crew recrew [-h] [--plan FILE] [--dry-run] [--close]
-                       [--apply-pending] [--json]";
+                       [--apply-pending] [--json] [--force]";
 const HELP: &str = "re-plan the crew from a plan: add, remove and change members; restart the
 changed ones once idle
 
@@ -47,6 +47,8 @@ options:
   --apply-pending  restart (or close) the members a re-crew left busy, those
                    now idle
   --json
+  --force          take a model the plan gives that Claude Code or Codex
+                   doesn't seem to know, as it is
 ";
 
 const NOT_A_PLAN: &str = "the plan is a JSON object with \"crew\": a list of members \
@@ -185,6 +187,7 @@ struct Ask {
     close: bool,
     apply_pending: bool,
     json: bool,
+    force: bool,
 }
 
 /// `recrew --apply-pending`.
@@ -355,7 +358,7 @@ fn cmd_recrew(inv: &Invocation, ask: &Ask) -> Result<()> {
         locked.config = fresh.config;
         locked.config_path = fresh.config_path;
         locked.read_as = fresh.read_as;
-        let (mut cfg, notes) = plan_config(&locked, &plan, ask.dry_run)?;
+        let (mut cfg, notes) = plan_config(&locked, &plan, ask.dry_run, ask.force)?;
         let diff = recrew_diff(&locked, &mut cfg)?;
         let mut world = match &rex {
             Ok(rex) => Some(World::new(rex)?),
@@ -450,6 +453,7 @@ pub fn spec() -> Spec {
         .arg(Arg::flag(&["--close"]))
         .arg(Arg::flag(&["--apply-pending"]))
         .arg(Arg::flag(&["--json"]))
+        .arg(Arg::flag(&["--force"]))
 }
 
 pub fn run(inv: &Invocation) {
@@ -460,6 +464,7 @@ pub fn run(inv: &Invocation) {
         close: args.flag("close"),
         apply_pending: args.flag("apply_pending"),
         json: args.flag("json"),
+        force: args.flag("force"),
     };
     super::ended(cmd_recrew(inv, &ask));
 }

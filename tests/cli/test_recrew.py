@@ -321,7 +321,7 @@ class ApplyTest(RecrewCase):
                                                             "(delivered)"])
         # A new session reads its role in its brief: no message.
         r = self.recrew("--plan", self.plan({"crew": [
-            {"name": "dev", "role": "leads", "agent": "codex"}, {"name": "rev"},
+            {"name": "dev", "role": "leads", "agent": "codex", "model": None}, {"name": "rev"},
             {"name": "oc"}, {"name": "sh"}]}))
         self.assertIn("  restarted dev (new session)", r.lines())
         self.assertNotIn("told dev", r.out)
@@ -445,3 +445,28 @@ class ApplyTest(RecrewCase):
             self.assertEqual(r.err, "rex-crew: can't run rex at %s: No such file or "
                                     "directory\n" % self.path("no-rex"))
         self.assertUnchanged(before)
+
+
+class ModelCheckTest(RecrewCase):
+
+    def test_a_model_the_plan_changes(self):
+        def odd(c):
+            c["crew"][0]["model"] = "my-proxy-model"  # taken with --force once
+        self.edit_crew("demo", odd)
+        before = self.crew_json("demo")
+        keep = [{"name": "dev"}, {"name": "rev"}, {"name": "oc"}, {"name": "sh"}]
+        self.recrew("--plan", self.plan({"crew": keep}), "--dry-run")
+        bad = [{"name": "dev"}, {"name": "rev", "model": "opus"}, {"name": "oc"}, {"name": "sh"}]
+        for args in (["--dry-run"], []):
+            with self.subTest(args=args):
+                r = self.recrew("--plan", self.plan({"crew": bad}), *args, ok=False)
+                self.assertTrue(r.err.startswith("rex-crew: plan: rev: 'opus' isn't a model codex "
+                                                 "knows"), r.err)
+        new = keep + [{"name": "qa", "agent": "claude", "model": "opsu"}]
+        r = self.recrew("--plan", self.plan({"crew": new}), "--dry-run", ok=False)
+        self.assertTrue(r.err.startswith("rex-crew: plan: qa: 'opsu' isn't"), r.err)
+        r = self.recrew("--plan", self.plan({"crew": keep, "leader": {"model": "opsu"}}),
+                        "--dry-run", ok=False)
+        self.assertTrue(r.err.startswith("rex-crew: plan: leader: 'opsu' isn't"), r.err)
+        self.assertEqual(self.crew_json("demo"), before)
+        self.recrew("--plan", self.plan({"crew": bad}), "--dry-run", "--force")

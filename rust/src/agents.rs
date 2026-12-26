@@ -267,6 +267,87 @@ pub fn check_setting(
     Ok(None)
 }
 
+/// Claude Code's model aliases; each may end in "[1m]".
+const CLAUDE_ALIASES: [&str; 5] = ["opus", "sonnet", "haiku", "fable", "opusplan"];
+
+/// looks_like_id(rest): a model id's tail: letters, digits and . - _ : @.
+fn looks_like_id(rest: &str) -> bool {
+    !rest.is_empty()
+        && rest
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || ".-_:@".contains(c))
+}
+
+/// claude_knows(model): one of Claude Code's aliases, or a model id: the
+/// API's (claude-...), Vertex's (claude-...@date), Bedrock's
+/// ([region.]anthropic.claude-... or an ARN); each may end in "[1m]".
+fn claude_knows(model: &str) -> bool {
+    let model = model.strip_suffix("[1m]").unwrap_or(model);
+    if CLAUDE_ALIASES.contains(&model) || model.starts_with("arn:aws:bedrock:") {
+        return true;
+    }
+    let mut id = model;
+    for region in ["us.", "eu.", "apac.", "global.", "jp.", "au."] {
+        id = id.strip_prefix(region).unwrap_or(id);
+    }
+    id = id.strip_prefix("anthropic.").unwrap_or(id);
+    id.strip_prefix("claude-").is_some_and(looks_like_id)
+}
+
+/// codex_knows(model): an OpenAI model id: gpt-..., o1..o9 (o4-mini), codex-...
+fn codex_knows(model: &str) -> bool {
+    let reasoning = model
+        .strip_prefix('o')
+        .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()) && looks_like_id(r));
+    reasoning
+        || model.strip_prefix("gpt-").is_some_and(looks_like_id)
+        || model.strip_prefix("codex-").is_some_and(looks_like_id)
+}
+
+/// model_doubt(agent, model): why `model` doesn't look like a model the
+/// built-in Claude Code or Codex knows; None when it does, or for any
+/// other agent (rex-crew can't tell). A typo here would only show when
+/// the agent starts.
+pub fn model_doubt(agent: &str, model: &str) -> Option<String> {
+    let knows = match agent {
+        "claude" => claude_knows(model),
+        "codex" => codex_knows(model),
+        _ => return None,
+    };
+    if knows {
+        return None;
+    }
+    let takes = if agent == "claude" {
+        "an alias (opus, sonnet, haiku, fable, opusplan; each may end in [1m]) or a model id \
+         such as claude-opus-5-5"
+    } else {
+        "an OpenAI model id such as gpt-5.5, o4-mini or codex-mini-latest"
+    };
+    Some(format!(
+        "{} isn't a model {} knows: it takes {}",
+        str_repr(model),
+        agent,
+        takes
+    ))
+}
+
+/// check_model(agent, model, force): refuses a model the agent doesn't
+/// seem to know (model_doubt()) unless `force`; nothing to check when the
+/// model is cleared.
+pub fn check_model(agent: &str, model: &str, force: bool) -> Result<()> {
+    if force || clears(model) {
+        return Ok(());
+    }
+    match model_doubt(agent, model) {
+        Some(why) => Err(crew_err!(
+            "{}; check the name, or pass --force to use it anyway (a model the agent \
+             doesn't have fails when it starts)",
+            why
+        )),
+        None => Ok(()),
+    }
+}
+
 /// CLEAR_VALUES: what clears a setting.
 pub fn clears(value: &str) -> bool {
     value.is_empty() || value == "default"
@@ -734,6 +815,63 @@ pub fn settings_summary(project: &Project) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn models_the_agents_know() {
+        for model in [
+            "opus",
+            "sonnet[1m]",
+            "haiku",
+            "fable",
+            "opusplan",
+            "claude-opus-5-5",
+            "claude-sonnet-5-5[1m]",
+            "claude-opus-4-1@20250805",
+            "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "anthropic.claude-3-5-sonnet-20240620-v1:0",
+            "arn:aws:bedrock:us-east-1:123:inference-profile/x",
+        ] {
+            assert_eq!(model_doubt("claude", model), None, "{}", model);
+        }
+        for model in [
+            "opsu",
+            "Opus",
+            "claude-",
+            "gpt-5",
+            "claude opus",
+            "opus[2m]",
+            "sonnet-5",
+            "best",
+        ] {
+            assert!(model_doubt("claude", model).is_some(), "{}", model);
+        }
+        for model in [
+            "gpt-5.5",
+            "gpt-6",
+            "gpt-5-codex",
+            "o3",
+            "o4-mini",
+            "codex-mini-latest",
+        ] {
+            assert_eq!(model_doubt("codex", model), None, "{}", model);
+        }
+        for model in ["opus", "gpt5", "o", "ollama/llama3", "GPT-5"] {
+            assert!(model_doubt("codex", model).is_some(), "{}", model);
+        }
+        assert_eq!(model_doubt("opencode", "anything/at-all"), None);
+        assert_eq!(model_doubt("mine", "x"), None);
+        assert!(check_model("claude", "opsu", true).is_ok());
+        assert!(check_model("claude", "default", false).is_ok());
+        let e = check_model("claude", "opsu", false)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.starts_with("'opsu' isn't a model claude knows: it takes an alias"),
+            "{}",
+            e
+        );
+        assert!(e.contains("pass --force to use it anyway"), "{}", e);
+    }
 
     #[test]
     fn lines_as_str_splitlines() {

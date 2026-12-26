@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde_json::{json, Map, Value};
 
-use crate::agents::{apply_default, builtin_preset, default_reach};
+use crate::agents::{apply_default, builtin_preset, check_model, default_reach};
 use crate::args::{self, Arg, Args, Spec, Val};
 use crate::cli::Invocation;
 use crate::crew_err;
@@ -41,7 +41,8 @@ options:
                         crew members to add
   --root ROOT           the directory the crew works in (default: current
                         directory)
-  --force               overwrite an existing config
+  --force               overwrite an existing config; and take a --model Claude
+                        Code or Codex doesn't seem to know, as it is
   --effort EFFORT       the crew's default reasoning effort, such as medium
   --model MODEL         the crew's default model, for members on the leader's
                         agent (other agents: `rex-crew set model NAME --agent
@@ -186,6 +187,9 @@ fn init(args: &Args) -> Result<()> {
             "note: {} is not a built-in agent; define it under \"agents\"\n",
             str_repr(leader)
         ));
+    }
+    if let Some(model) = given[1] {
+        check_model(leader, model, args.flag("force"))?;
     }
     // The defaults are checked before anything is written, on a project that
     // is only this config.

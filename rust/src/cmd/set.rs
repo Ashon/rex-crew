@@ -7,8 +7,8 @@ use std::os::unix::ffi::OsStrExt;
 use serde_json::{json, Map, Value};
 
 use crate::agents::{
-    apply_default, apply_setting, builtin_preset, clears, default_reach, effort_levels,
-    setting_supported, settings_summary,
+    agent_of, apply_default, apply_setting, builtin_preset, check_model, clears, default_reach,
+    effort_levels, leader_cfg, setting_supported, settings_summary,
 };
 use crate::args::{self, Arg, Args, Spec};
 use crate::cli::Invocation;
@@ -18,7 +18,7 @@ use crate::out;
 use crate::project::Locked;
 use crate::pyrepr::{os_repr, str_repr};
 
-const USAGE: &str = "usage: rex-crew set [-h] [--for NAME] [--agent AGENT] [--machine]
+const USAGE: &str = "usage: rex-crew set [-h] [--for NAME] [--agent AGENT] [--machine] [--force]
                     {effort,model} value";
 const HELP: &str = "set the crew's default effort or model, or one member's or the leader's (takes
 effect when the agent restarts)
@@ -36,6 +36,7 @@ options:
   --machine       this machine's default, for every crew (config.json): for
                   crew members, or with --for leader for leaders; a crew's
                   own default and a member's own setting win
+  --force         a model Claude Code or Codex doesn't seem to know, as it is
 ";
 
 /// Every built-in agent that takes `key`, with its preset.
@@ -52,7 +53,13 @@ fn builtin_takers(key: &str) -> Vec<(&'static str, Map<String, Value>)> {
 /// `set ... --machine`: this machine's default in config.json, "defaults"
 /// for crew members or "leader" for leaders (agents::machine_setting()),
 /// and what it did, printed.
-fn set_machine(key: &str, value: &str, who: Option<&OsStr>, agent: Option<&OsStr>) -> Result<()> {
+fn set_machine(
+    key: &str,
+    value: &str,
+    who: Option<&OsStr>,
+    agent: Option<&OsStr>,
+    force: bool,
+) -> Result<()> {
     let section = match who.map(|w| w.to_str()) {
         None => "defaults",
         Some(Some("leader")) => "leader",
@@ -113,6 +120,7 @@ fn set_machine(key: &str, value: &str, who: Option<&OsStr>, agent: Option<&OsStr
                     agent
                 )),
             }
+            check_model(agent, value, force)?;
         }
     }
     crate::claudeline::edit_user_config(|cfg| {
@@ -181,6 +189,7 @@ fn change(
     value: &str,
     who: Option<&OsStr>,
     agent: Option<&OsStr>,
+    force: bool,
 ) -> Result<Vec<String>> {
     let agent = agent.filter(|a| !a.is_empty());
     let Some(who) = who else {
@@ -200,6 +209,10 @@ fn change(
             }
             None => None,
         };
+        if key == "model" {
+            let leader = agent_of(&leader_cfg(project)).to_string();
+            check_model(agent.unwrap_or(&leader), value, force)?;
+        }
         let notes = apply_default(project, key, value, agent)?;
         project.save_config()?;
         return Ok(notes);
@@ -219,6 +232,9 @@ fn change(
         person.insert("agent".to_string(), json!("claude"));
     }
     let mut target = person.clone();
+    if key == "model" {
+        check_model(agent_of(&Value::Object(target.clone())), value, force)?;
+    }
     let notes = apply_setting(project, &mut target, key, value)?;
     if let Some(person) = name.and_then(|name| project.person_mut(name)) {
         *person = target;
@@ -242,11 +258,11 @@ fn set(inv: &Invocation, args: &Args) -> Result<()> {
     };
     let (who, agent) = (args.text("target"), args.text("agent"));
     let Some(mut project) = project else {
-        return set_machine(key, value, who, agent);
+        return set_machine(key, value, who, agent, args.flag("force"));
     };
     let notes = {
         let mut locked = project.lock()?;
-        change(&mut locked, key, value, who, agent)?
+        change(&mut locked, key, value, who, agent, args.flag("force"))?
     };
     let shown = if clears(value) { "cleared" } else { value };
     let mut text = match who.and_then(OsStr::to_str) {
@@ -284,6 +300,7 @@ pub fn spec() -> Spec {
         .arg(Arg::opt(&["--for"]).dest("target").metavar("NAME"))
         .arg(Arg::opt(&["--agent"]))
         .arg(Arg::flag(&["--machine"]))
+        .arg(Arg::flag(&["--force"]))
 }
 
 pub fn run(inv: &Invocation) {

@@ -445,13 +445,16 @@ fn and_list(items: &[&str]) -> String {
     }
 }
 
-/// plan_config(project, plan, dry_run): (the crew.json the plan asks for,
-/// notes). A copy of the current one with the plan's changes; keys the
-/// plan doesn't know are kept. Err for a bad plan, before anything changes.
+/// plan_config(project, plan, dry_run, force): (the crew.json the plan asks
+/// for, notes). A copy of the current one with the plan's changes; keys the
+/// plan doesn't know are kept. Err for a bad plan, before anything changes:
+/// a model the plan changes that its agent doesn't seem to know, too,
+/// unless `force`.
 pub fn plan_config(
     project: &Project,
     plan: &Map<String, Value>,
     dry_run: bool,
+    force: bool,
 ) -> Result<(Value, Vec<String>)> {
     let mut cfg = project.config.clone();
     let mut old: Map<String, Value> = Map::new();
@@ -630,6 +633,37 @@ pub fn plan_config(
     let mut notes = dropped;
     let mut everyone = vec![crate::agents::leader_cfg(&new)];
     everyone.extend(new.members().iter().cloned());
+    // Only models the plan changes are checked: one already in crew.json
+    // was taken before.
+    let model_of = |m: &Value| {
+        (
+            crate::agents::agent_of(m).to_string(),
+            crate::agents::member_setting(project, m, "model").map(|(v, _)| v),
+        )
+    };
+    let mut had: Vec<(String, (String, Option<String>))> = vec![(
+        "leader".to_string(),
+        model_of(&crate::agents::leader_cfg(project)),
+    )];
+    for m in project.members() {
+        had.push((crate::agents::name_of(m).to_string(), model_of(m)));
+    }
+    for (i, m) in everyone.iter().enumerate() {
+        let name = if i == 0 {
+            "leader"
+        } else {
+            crate::agents::name_of(m)
+        };
+        let now = (
+            crate::agents::agent_of(m).to_string(),
+            crate::agents::member_setting(&new, m, "model").map(|(v, _)| v),
+        );
+        let before = had.iter().find(|(n, _)| n == name).map(|(_, v)| v);
+        if let (Some(model), false) = (&now.1, before == Some(&now)) {
+            crate::agents::check_model(&now.0, model, force)
+                .map_err(|e| crew_err!("plan: {}: {}", name, e))?;
+        }
+    }
     for m in &everyone {
         let agent = crate::agents::agent_of(m);
         crate::agents::preset(&new, agent)?; // an agent nobody defined

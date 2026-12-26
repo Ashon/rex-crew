@@ -135,7 +135,8 @@ ARGV = {
          ["--for", "dev", "model", "opus"], ["effort", "--for", "dev", "high"],
          ["effort", "high", "--for=leader", "--agent", "codex"],
          ["model", "opus", "--machine"], ["--machine", "model", "opus", "--for", "leader"],
-         ["model", "opus", "--machine=x"], ["colour", "red"], ["colour"],
+         ["model", "opus", "--machine=x"], ["model", "x", "--force", "--for", "dev"],
+         ["--forc", "model", "x"], ["colour", "red"], ["colour"],
          ["effort", "high", "low"], ["effort", "high", "--for"], ["EFFORT", "x"], ["eff", "x"],
          ["effort", ""], ["effort", BAD], [BAD, "x"], ["--", "effort", "-x"], ["effort", "-x"],
          ["effort", "-1"], ["effort", "--", "-x"], ["model", "a b"], ["-h"], ["colour", "-h"],
@@ -215,7 +216,8 @@ ARGV["log"] += [["-n=--"], ["--lines=--"], ["-n--"], ["-n", "--"]]
 ARGV["init"] += [["--name=--"], ["--crew=--"], ["--crew=--", "a"], ["--name", "--"],
                  ["--name=--", "--", "--name"]]
 ARGV["add"] += [["dev", "--role=--"], ["dev", "--arg=--"], ["dev", "--arg=--", "--arg=x"],
-                ["dev", "--role", "--"], ["--", "--"], ["--role=--", "--", "dev"]]
+                ["dev", "--role", "--"], ["--", "--"], ["--role=--", "--", "dev"],
+                ["dev", "--model", "x", "--force"], ["--force=x", "dev"]]
 ARGV["set"] += [["effort", "x", "--for=--"], ["effort", "--"], ["--", "effort", "--"],
                 ["effort", "--", "--"], ["--", "--", "x"], ["--", "effort", "--", "--"]]
 ARGV["remove"] += [["dev", "--", "--"], ["--", "--"], ["--", "--", "--"]]
@@ -232,7 +234,8 @@ ARGV["relay"] = [[], ["--once"], ["--once", "--once"], ["--onc"], ["--once=x"], 
 ARGV["recrew"] = [[], ["--plan", "p.json"], ["--plan", "-", "--dry-run", "--json"], ["--plan"],
                   ["--plan=-"], ["--plan", "--dry-run"], ["--apply-pending", "--json"],
                   ["--apply", "x"], ["--close", "--close"], ["--pla", "p"], ["x"],
-                  ["--plan", "a", "--plan", "b"], ["--", "--plan"], ["-h"], ["--plan", BAD]]
+                  ["--plan", "a", "--plan", "b"], ["--", "--plan"], ["-h"], ["--plan", BAD],
+                  ["--plan", "p.json", "--force"], ["--force=x"]]
 ARGV["open"] = [[], ["p"], ["--host", "h", "p", "--no-focus"], ["p", "--host=local"],
                 ["--host", "h", "p", "--timeout", "2.5"], ["--host", "h", "p", "--timeout", "0"],
                 ["--host", "h", "p", "--timeout", "-1"], ["--host", "h", "p", "--timeout", "inf"],

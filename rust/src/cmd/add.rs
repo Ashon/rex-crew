@@ -5,7 +5,7 @@ use std::os::unix::ffi::OsStrExt;
 
 use serde_json::{json, Map, Value};
 
-use crate::agents::{apply_setting, check_setting, preset};
+use crate::agents::{apply_setting, check_model, check_setting, preset};
 use crate::args::{self, Arg, Args, Spec};
 use crate::cli::Invocation;
 use crate::crew_err;
@@ -19,7 +19,7 @@ use crate::pyrepr::{os_repr, truthy};
 const CREW_HINT_SIZE: usize = 3;
 
 const USAGE: &str = "usage: rex-crew add [-h] [--agent AGENT] [--role ROLE] [--cwd CWD] [--arg ARG]
-                    [--effort EFFORT] [--model MODEL]
+                    [--effort EFFORT] [--model MODEL] [--force]
                     name";
 const HELP: &str = "add or update a crew member
 
@@ -37,6 +37,7 @@ options:
   --effort EFFORT  reasoning effort for this member, such as medium (\"default\"
                    clears it: the crew default applies)
   --model MODEL    model for this member, such as sonnet (\"default\" clears it)
+  --force          a model Claude Code or Codex doesn't seem to know, as it is
 ";
 
 /// An option's value as text; refused, by the name the Python gives it,
@@ -113,6 +114,19 @@ fn add(inv: &Invocation, args: &Args) -> Result<()> {
         .unwrap_or_default()
         .to_string();
     preset(&project, &agent_now)?; // validates the agent name
+                                   // A model the agent doesn't seem to know: the given one, or one kept
+                                   // across an agent change.
+    let model = given_settings[1].or_else(|| {
+        agent.and(
+            member
+                .get("model")
+                .filter(|v| truthy(v))
+                .and_then(Value::as_str),
+        )
+    });
+    if let Some(model) = model {
+        check_model(&agent_now, model, args.flag("force"))?;
+    }
     let mut notes = Vec::new();
     for (key, value) in SETTINGS.iter().zip(given_settings) {
         if let Some(value) = value {
@@ -180,6 +194,7 @@ pub fn spec() -> Spec {
         .arg(Arg::opt(&["--arg"]).append())
         .arg(Arg::opt(&["--effort"]))
         .arg(Arg::opt(&["--model"]))
+        .arg(Arg::flag(&["--force"]))
 }
 
 pub fn run(inv: &Invocation) {

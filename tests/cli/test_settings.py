@@ -314,7 +314,7 @@ class SettingsCliTest(SettingsCliCase):
         r = self.ok("-p", root, "set", "effort", "medium")
         self.assertEqual(self.cfg(root)["defaults"], {"effort": "medium"})
         self.assertRegex(r.out, r"c\s+claude\s+effort medium \(crew default\)")
-        self.ok("-p", root, "set", "model", "m", "--for", "c")
+        self.ok("-p", root, "set", "model", "sonnet", "--for", "c")
 
     def test_init_with_an_unknown_leader_agent_and_defaults(self):
         root = self.project_dir("foo1")
@@ -330,6 +330,73 @@ class SettingsCliTest(SettingsCliCase):
         self.assertIn("no agent of this crew takes effort 'hihg' (claude: low, medium", r.err)
         self.assertFalse(os.path.exists(self.home_crew_path("typo")))  # nothing written
         self.assertEqual(self.rex_calls(), [])
+
+
+
+class ModelCheckTest(SettingsCliCase):
+    """A model Claude Code or Codex doesn't seem to know is refused unless
+    --force: by set (a member, the leader, a crew default, the machine) and
+    by recrew (only for a model the plan changes)."""
+
+    WHY = ("'opsu' isn't a model claude knows: it takes an alias (opus, sonnet, haiku, fable, "
+           "opusplan; each may end in [1m]) or a model id such as claude-opus-5-5; check "
+           "the name, or pass --force to use it anyway (a model the agent doesn't have fails "
+           "when it starts)")
+
+    def test_set(self):
+        root = self.project_with([{"name": "a", "agent": "claude"},
+                                  {"name": "c", "agent": "codex"}])
+        before = self.cfg(root)
+        for args in (["--for", "a"], ["--for", "leader"], [], ["--agent", "claude"]):
+            with self.subTest(args=args):
+                r = self.fails("set", "model", "opsu", *args, cwd=root, code=1)
+                self.assertEqual(r.err, "rex-crew: %s\n" % self.WHY)
+        r = self.fails("set", "model", "opsu", "--machine", cwd=root, code=1)
+        self.assertEqual(r.err, "rex-crew: %s\n" % self.WHY)
+        r = self.fails("set", "model", "opus", "--for", "c", cwd=root, code=1)
+        self.assertTrue(r.err.startswith("rex-crew: 'opus' isn't a model codex knows: it takes an "
+                                         "OpenAI model id such as gpt-5.5"), r.err)
+        self.assertEqual(self.cfg(root), before)
+        self.assertFalse(os.path.exists(os.path.join(self.config_home, "config.json")))
+        self.ok("set", "model", "opsu", "--for", "a", "--force", cwd=root)
+        self.ok("set", "model", "local-llm", "--for", "c", "--force", cwd=root)
+        self.ok("set", "model", "claude-opus-5-6[1m]", "--for", "leader", cwd=root)
+        self.ok("set", "model", "o4-mini", "--agent", "codex", cwd=root)
+        self.ok("set", "model", "default", "--for", "a", cwd=root)  # clearing is never checked
+        cfg = self.cfg(root)
+        self.assertEqual((cfg["crew"][1]["model"], cfg["leader"]["model"],
+                          cfg["defaults"]["model"]), ("local-llm", "claude-opus-5-6[1m]",
+                                                      {"codex": "o4-mini"}))
+        self.assertNotIn("model", cfg["crew"][0])
+
+    def test_add_and_init(self):
+        root = self.project_with([{"name": "a", "agent": "claude", "model": "opus"}])
+        before = self.cfg(root)
+        r = self.fails("add", "b", "--model", "opsu", cwd=root, code=1)
+        self.assertEqual(r.err, "rex-crew: %s\n" % self.WHY)
+        # An agent change that keeps a model the new agent doesn't know.
+        r = self.fails("add", "a", "--agent", "codex", cwd=root, code=1)
+        self.assertTrue(r.err.startswith("rex-crew: 'opus' isn't a model codex knows"), r.err)
+        self.assertEqual(self.cfg(root), before)
+        self.ok("add", "a", "--agent", "codex", "--model", "gpt-5.5", cwd=root)
+        self.ok("add", "b", "--model", "opsu", "--force", cwd=root)
+        self.ok("add", "c", "--agent", "codex", "--role", "x", cwd=root)  # no model: nothing to check
+        self.assertEqual([m.get("model") for m in self.cfg(root)["crew"]],
+                         ["gpt-5.5", "opsu", None])
+        here = self.project_dir("fresh")
+        r = self.fails("init", "--root", here, "--name", "fresh", "--model", "opsu", code=1)
+        self.assertEqual(r.err, "rex-crew: %s\n" % self.WHY)
+        self.assertFalse(os.path.exists(self.home_crew_path("fresh")))
+        self.ok("init", "--root", here, "--name", "fresh", "--model", "opsu", "--force")
+        self.assertEqual(self.crew_json("fresh")["defaults"], {"model": {"claude": "opsu"}})
+        r = self.fails("init", "--root", self.project_dir("cx"), "--name", "cx", "--leader",
+                       "codex", "--model", "sonnet", code=1)
+        self.assertTrue(r.err.startswith("rex-crew: 'sonnet' isn't a model codex knows"), r.err)
+
+    def test_a_custom_agent_is_never_checked(self):
+        root = self.project_with([{"name": "m", "agent": "mine"}],
+                                 agents={"mine": {"start": ["mine"], "model_args": ["-m", "{model}"]}})
+        self.ok("set", "model", "whatever-1", "--for", "m", cwd=root)
 
 
 if __name__ == "__main__":

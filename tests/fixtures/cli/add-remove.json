@@ -335,7 +335,7 @@
    ],
    "code": 2,
    "out": "",
-   "err": "usage: rex-crew add [-h] [--agent AGENT] [--role ROLE] [--cwd CWD] [--arg ARG]\n                    [--effort EFFORT] [--model MODEL]\n                    name\nrex-crew add: error: the following arguments are required: name\n"
+   "err": "usage: rex-crew add [-h] [--agent AGENT] [--role ROLE] [--cwd CWD] [--arg ARG]\n                    [--effort EFFORT] [--model MODEL] [--force]\n                    name\nrex-crew add: error: the following arguments are required: name\n"
   },
   {
    "name": "remove without a name",
