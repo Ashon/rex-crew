@@ -25,6 +25,7 @@ mod jsonfmt;
 mod layout;
 mod mail;
 mod mailbox;
+mod models;
 mod msglog;
 mod paths;
 #[allow(dead_code)]

@@ -5,7 +5,8 @@ import unittest
 
 from cli.harness import CliCase
 
-HEADER = ("NAME         AGENT     PANE     STATE     EFFORT           MODEL          DETAIL")
+HEADER = ("NAME         AGENT     PANE     STATE     EFFORT           MODEL          RUNS             "
+          "DETAIL")
 
 
 class StatusTest(CliCase):
@@ -25,9 +26,10 @@ class StatusTest(CliCase):
             "project demo  root %s" % self.root,
             "tab window:demo-1  relay stopped",
             HEADER,
-            "leader       claude    open     idle      -                -              ",
-            "dev          claude    open     working   -                -              running tests",
-            "rev          codex     open     idle      -                -              "])
+            "leader       claude    open     idle      -                -              -                ",
+            "dev          claude    open     working   -                -              -                "
+            "running tests",
+            "rev          codex     open     idle      -                -              -                "])
         # status reads Rex and the agents' command lines, never writes to a pane
         self.assertEqual({tuple(c["argv"][:2]) for c in self.rex_calls()},
                          {("api", "call"), ("block", "call")})
@@ -63,9 +65,10 @@ class StatusTest(CliCase):
                                              "updated_at": "3"}]
         r = self.ok("status", cwd=self.root)
         self.assertEqual(r.lines()[3:], [
-            "leader       claude    open     blocked   -                -              needs approval",
-            "dev          claude    open     stopped   -                -              ",
-            "rev          codex     missing  -         -                -              "])
+            "leader       claude    open     blocked   -                -              -                "
+            "needs approval",
+            "dev          claude    open     stopped   -                -              -                ",
+            "rev          codex     missing  -         -                -              -                "])
         members = self.ok("status", "--json", cwd=self.root).json()["members"]
         self.assertEqual([(m["pane"], m["running"], m["state"]) for m in members],
                          [("open", True, "blocked"), ("open", False, None),

@@ -7,8 +7,8 @@ import unittest
 
 from cli.test_send import AT, SendCase
 
-HEADER = "%-12s %-9s %-8s %-9s %-16s %-14s %s" % ("NAME", "AGENT", "PANE", "STATE", "EFFORT",
-                                                 "MODEL", "DETAIL")
+HEADER = "%-12s %-9s %-8s %-9s %-16s %-14s %-16s %s" % ("NAME", "AGENT", "PANE", "STATE",
+                                                       "EFFORT", "MODEL", "RUNS", "DETAIL")
 
 
 class StatusFilesTest(SendCase):
@@ -62,7 +62,8 @@ class StatusFilesTest(SendCase):
                          % self.pane("dev")["window_id"])
         self.assertEqual(lines[2], "leader mail: 2 unread (`%s mail next`)" % self.cli_name)
         self.assertEqual(lines[3], HEADER)
-        self.assertEqual(lines[6].split(None, 6)[3:], ["blocked", "-", "-", "[1 pending] Allow?"])
+        self.assertEqual(lines[6].split(None, 7)[3:], ["blocked", "-", "-", "-",
+                                                       "[1 pending] Allow?"])
         data = self.status("--json").json()
         self.assertEqual(list(data), ["project", "root", "window_id", "session_id", "relay",
                                       "outbox", "mail", "members"])

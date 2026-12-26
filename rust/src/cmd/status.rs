@@ -108,17 +108,32 @@ fn setting_cell(setting: Option<&Value>) -> String {
 }
 
 /// One line of the table: "%-12s %-9s %-8s %-9s %-16s %-14s %s".
-fn table_line(cells: [&str; 7]) -> String {
+fn table_line(cells: [&str; 8]) -> String {
     format!(
-        "{} {} {} {} {} {} {}",
+        "{} {} {} {} {} {} {} {}",
         padded(cells[0], 12),
         padded(cells[1], 9),
         padded(cells[2], 8),
         padded(cells[3], 9),
         padded(cells[4], 16),
         padded(cells[5], 14),
-        cells[6]
+        padded(cells[6], 16),
+        cells[7]
     )
+}
+
+/// runs_cell(model): the model a pane actually runs (RUNS), "-" when it
+/// isn't known; "(stale)" when its setting starts a newer one now.
+fn runs_cell(model: Option<&Value>) -> String {
+    let Some(runs) = model.and_then(|m| m.get("runs")) else {
+        return "-".to_string();
+    };
+    let name = crate::models::short(runs);
+    if runs.get("newest").is_some() {
+        format!("{} (stale)", name)
+    } else {
+        name
+    }
 }
 
 /// A member's DETAIL: what its agent says, else its role, with what waits
@@ -204,13 +219,14 @@ fn status(inv: &Invocation, as_json: bool) -> Result<()> {
         ));
     }
     lines.push(table_line([
-        "NAME", "AGENT", "PANE", "STATE", "EFFORT", "MODEL", "DETAIL",
+        "NAME", "AGENT", "PANE", "STATE", "EFFORT", "MODEL", "RUNS", "DETAIL",
     ]));
     let rows: Vec<&Row> = match status.get("members") {
         Some(Value::Array(rows)) => rows.iter().filter_map(Value::as_object).collect(),
         _ => Vec::new(),
     };
     let mut sources = BTreeSet::new();
+    let mut stale = BTreeSet::new();
     for r in &rows {
         let text = |key: &str| py_str(r.get(key));
         lines.push(table_line([
@@ -220,8 +236,24 @@ fn status(inv: &Invocation, as_json: bool) -> Result<()> {
             &py_str(Some(&row_state(r))),
             &setting_cell(r.get("effort")),
             &setting_cell(r.get("model")),
+            &runs_cell(r.get("model")),
             &detail(r),
         ]));
+        if let Some(newest) = r
+            .get("model")
+            .and_then(|m| m.get("runs"))
+            .and_then(|runs| runs.get("newest"))
+        {
+            let setting = r.get("model").and_then(|m| m.get("value"));
+            stale.insert((
+                py_str(setting.filter(|v| truthy(v))).replace("None", "the default"),
+                newest
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            ));
+        }
         for key in SETTINGS {
             let setting = r.get(key);
             let source = setting
@@ -240,6 +272,18 @@ fn status(inv: &Invocation, as_json: bool) -> Result<()> {
              [--for NAME]` or `{} recrew`",
             files.join(", "),
             cli(&project),
+            cli(&project)
+        ));
+    }
+    if !stale.is_empty() {
+        let now: Vec<String> = stale
+            .iter()
+            .map(|(setting, id)| format!("{} now starts {}", setting, id))
+            .collect();
+        lines.push(format!(
+            "(stale) = started before its model setting moved on ({}); `{} restart NAME` \
+             moves it, with its session",
+            now.join(", "),
             cli(&project)
         ));
     }

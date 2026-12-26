@@ -6,8 +6,8 @@
 use serde_json::{json, Map, Value};
 
 use crate::agents::{
-    agent_of, agent_own_default, effective_setting, known_preset, leader_cfg, name_of, present,
-    preset, str_list,
+    agent_family, agent_of, agent_own_default, effective_setting, known_preset, leader_cfg,
+    name_of, present, preset, str_list,
 };
 use crate::error::Result;
 use crate::msglog::is_plain_shell;
@@ -186,6 +186,7 @@ pub fn member_rows(
         .collect();
     let mut everyone = vec![leader_cfg(project)];
     everyone.extend(project.members().iter().cloned());
+    let models = crate::models::load();
     let mut rows = Vec::new();
     for m in &everyone {
         let name = name_of(m);
@@ -297,6 +298,17 @@ pub fn member_rows(
                     if !py_eq(ran, setting.get("value").unwrap_or(&Value::Null)) {
                         // The new one applies on restart.
                         setting.insert("running".into(), ran.clone());
+                    }
+                }
+                // The model the pane actually runs, as its Claude Code
+                // status line last said, and the newer one its setting
+                // starts now.
+                if agent_family(project, m) == Some("claude") {
+                    if let Some(Value::Object(setting)) = row.get_mut("model") {
+                        let value = setting.get("value").and_then(Value::as_str);
+                        if let Some(runs) = crate::models::runs(&models, project, name, value) {
+                            setting.insert("runs".into(), runs);
+                        }
                     }
                 }
             }

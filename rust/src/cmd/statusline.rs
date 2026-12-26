@@ -119,6 +119,14 @@ fn claude(inv: &Invocation, args: &args::Args, width: Option<i64>) {
         .ok()
         .and_then(|p| statusline_identity(p, name.as_deref()).ok().flatten());
     if let Some((project, name)) = ident.as_mut() {
+        // What this pane runs, for status's RUNS (written only on a change).
+        let model = |key: &str| {
+            info.get("model")
+                .and_then(|m| m.get(key))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+        };
+        let _ = crate::models::seen(project, name, model("id"), model("display_name"));
         lines.push(crew_line(project, name, width, true));
     }
     let root = ident.as_ref().map(|(p, _)| p.root.as_str());
