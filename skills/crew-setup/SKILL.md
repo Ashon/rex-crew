@@ -55,8 +55,9 @@ Size and shape the crew by what works for coding agents (sources:
 - **One writer per change.** Don't split tightly coupled or step-by-step work
   across members. One implementer owns a change end to end, tests and
   review fixes included.
-- **A reviewer with fresh context pays off most.** It runs the checks itself
-  (tests, an E2E) and shows the output.
+- **Give a second review to a fresh context,** not to the session that wrote
+  the change. The reviewer runs the checks itself (tests, an E2E) and shows
+  the output.
 - **Effort by judgment needed:** high for review and hard implementation,
   medium for routine coding, low for mechanical work (docs, renames,
   chores).
