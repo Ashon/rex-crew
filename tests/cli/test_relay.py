@@ -586,9 +586,9 @@ class FailedModelTest(RelayCase):
         self.assertIsNone(self.dev()["launched"]["model"])
         (note,) = self.told()
         self.assertTrue(note["text"].startswith(
-            "dev's agent couldn't use model claude-bogus-9 (%s). rex-crew restarted it without "
-            "it, on the agent's own default, its session resumed: claude --resume S1 " % self.MSG),
-            note["text"])
+            "dev's agent couldn't use model claude-bogus-9 (\"issue with the selected model\"). "
+            "rex-crew restarted it without it, on the agent's own default, its session resumed: "
+            "claude --resume S1 "), note["text"])
         self.assertIn("set model MODEL --for dev", note["text"])
         self.assertIn("model failed: dev's agent couldn't use model claude-bogus-9",
                       "\n".join(self.said(r)))

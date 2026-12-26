@@ -262,6 +262,20 @@ pub fn submit_delay(preset: &Map<String, Value>) -> f64 {
     delay.filter(|d| d.is_finite() && *d >= 0.0).unwrap_or(0.5)
 }
 
+/// Why a message waits when its agent asks the user something.
+const ASKS_THE_USER: &str = "agent is waiting on the user";
+
+/// Why a message wasn't delivered, as the log keeps it: without the agent's
+/// question, which can carry the command it asks about, secrets included.
+/// The screen shows it in full.
+pub fn logged_reason(why: &str) -> &str {
+    if why.starts_with(ASKS_THE_USER) {
+        ASKS_THE_USER
+    } else {
+        why
+    }
+}
+
 /// try_deliver(rex, project, world, target, text, force, allow_shell):
 /// deliver one message. (delivered, why not).
 pub fn try_deliver(
@@ -305,7 +319,8 @@ pub fn try_deliver(
             if st.get("state").and_then(Value::as_str) == Some("blocked") {
                 let msg = st.get("msg").filter(|m| truthy(m));
                 return no(format!(
-                    "agent is waiting on the user ({})",
+                    "{} ({})",
+                    ASKS_THE_USER,
                     msg.map_or("blocked".to_string(), |m| py_str(Some(m)))
                 ));
             }
@@ -400,7 +415,10 @@ pub fn flush_pending(
             e.insert("delivered_at".into(), json!(now_iso()));
             delivered += 1;
         } else {
-            e.insert("reason".into(), reason.map_or(Value::Null, Value::String));
+            e.insert(
+                "reason".into(),
+                reason.map_or(Value::Null, |r| json!(logged_reason(&r))),
+            );
             if !control {
                 stuck.insert(to); // an agent command doesn't hold up messages
             }

@@ -99,8 +99,8 @@ const TOOLS: &[Tool] = &[
         name: "status",
         title: "Crew status",
         description: "Each member's pane, what its agent is doing (idle, working, blocked...), \
-                      its effort and model, the model a Claude Code pane actually runs, and \
-                      messages waiting; as `rex-crew status --json`.",
+                      its effort and model, the model a Claude Code pane actually runs, the \
+                      background shells and subagents it runs (tasks), and messages waiting; as `rex-crew status --json`.",
         params: &[PROJECT],
         read_only: true,
         leader_only: false,
@@ -188,8 +188,8 @@ const TOOLS: &[Tool] = &[
         name: "overview",
         title: "Every crew",
         description: "Every crew project on this machine and its state: tab, members working, \
-                      blocked or done, unread mail (attention first); as `rex-crew overview \
-                      --json`.",
+                      blocked or done, unread mail (attention first), and what each member runs on \
+                      the side (members, tasks); as `rex-crew overview --json`.",
         params: &[(
             "all_hosts",
             "boolean",

@@ -464,7 +464,7 @@ pub const TASK_RECORD_APPS: [&str; 1] = ["claude-code"];
 /// TASKS_LEFT_RE, r"\d+ [a-z ]+ still running$" matched from the start:
 /// what Claude Code's root record reads once its turn is over while
 /// background tasks run.
-fn tasks_left(msg: &str) -> bool {
+pub fn tasks_left(msg: &str) -> bool {
     let msg = msg.strip_suffix('\n').unwrap_or(msg);
     let Some(rest) = msg.strip_suffix(" still running") else {
         return false;
@@ -505,7 +505,8 @@ fn latest<'a>(rs: &[&'a Map<String, Value>]) -> &'a Map<String, Value> {
 ///
 /// Claude Code's records with an id are its background tasks (shells,
 /// subagents), not sessions: its root record wins, and "tasks" counts the
-/// tasks still running (the key only when some do). Once its turn is over
+/// tasks still running and "task_list" lists them, the longest running first
+/// (the keys only when some do; see tasks.rs). Once its turn is over
 /// while they run, the root reads "working", "N shells still running": that
 /// is reported as idle (the prompt is free), with the tasks.
 pub fn program_state(data: Option<&Value>, session: Option<&str>) -> Option<Map<String, Value>> {
@@ -540,11 +541,18 @@ pub fn program_state(data: Option<&Value>, session: Option<&str>) -> Option<Map<
             .is_some_and(|app| TASK_RECORD_APPS.contains(&app))
     };
     if records.iter().any(is_task_app) {
-        let tasks = with_id
+        let mut running: Vec<Value> = with_id
             .iter()
             .filter(|r| r.get("state").and_then(Value::as_str) == Some("working"))
-            .count();
+            .map(|r| crate::tasks::from_record(r))
+            .collect();
+        crate::tasks::sort(&mut running);
+        let tasks = running.len();
         let mut out = answer(latest(roots_or_all));
+        if roots.is_empty() {
+            // Only tasks: a task's title is no message of the agent's.
+            out.insert("msg".into(), Value::Null);
+        }
         if tasks > 0 {
             out.insert("tasks".into(), json!(tasks));
             let working = out.get("state").and_then(Value::as_str) == Some("working");
@@ -552,6 +560,7 @@ pub fn program_state(data: Option<&Value>, session: Option<&str>) -> Option<Map<
             if working && tasks_left(msg) {
                 out.insert("state".into(), json!("idle"));
             }
+            out.insert("task_list".into(), Value::Array(running));
         }
         return Some(out);
     }

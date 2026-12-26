@@ -23,7 +23,9 @@ pub fn unread(project: &Project) -> Result<i64> {
 }
 
 /// What write_snapshot() writes: when, the tab, what waits, and each
-/// member's name, agent, one-word state, message and pending count.
+/// member's name, agent, one-word state, pending count and, when it has some,
+/// how many tasks it runs and their kinds. Never a task's title nor the
+/// agent's message ("Running CMD..."): either can be a whole command.
 fn snapshot(
     rows: &[Row],
     window_id: &Value,
@@ -40,8 +42,13 @@ fn snapshot(
             m.insert("name".into(), field("name"));
             m.insert("agent".into(), field("agent"));
             m.insert("state".into(), row_state(r));
-            m.insert("msg".into(), field("msg"));
             m.insert("pending".into(), field("pending"));
+            if let Some(n) = r.get("background") {
+                m.insert("background".into(), n.clone());
+            }
+            if let Some(tasks) = r.get("tasks") {
+                m.insert("tasks".into(), crate::tasks::kinds(tasks));
+            }
             Value::Object(m)
         })
         .collect();
@@ -80,7 +87,8 @@ mod tests {
             json!({"name": "leader", "agent": "claude", "pane": "open", "running": true,
                    "state": "working", "msg": null, "pending": 0}),
             json!({"name": "dev", "agent": "codex", "pane": "open", "running": true,
-                   "state": null, "msg": "tests", "pending": 2}),
+                   "state": null, "msg": "tests", "pending": 2, "background": 1,
+                   "tasks": [{"id": "x", "title": "t", "kind": "shell"}]}),
             json!({"name": "sh", "agent": "shell", "pane": "missing", "running": false,
                    "state": null, "msg": null, "pending": 0}),
         ]
@@ -99,9 +107,10 @@ mod tests {
             crate::jsonfmt::dumps(&snap, crate::jsonfmt::Shape::Compact, false),
             "{\"at\": \"2026-01-02T03:04:05Z\", \"time\": 1767323045.0, \"window_id\": \"window:1\", \
              \"outbox\": 1, \"mail\": 2, \"members\": [\
-             {\"name\": \"leader\", \"agent\": \"claude\", \"state\": \"working\", \"msg\": null, \"pending\": 0}, \
-             {\"name\": \"dev\", \"agent\": \"codex\", \"state\": \"running\", \"msg\": \"tests\", \"pending\": 2}, \
-             {\"name\": \"sh\", \"agent\": \"shell\", \"state\": \"-\", \"msg\": null, \"pending\": 0}]}"
+             {\"name\": \"leader\", \"agent\": \"claude\", \"state\": \"working\", \"pending\": 0}, \
+             {\"name\": \"dev\", \"agent\": \"codex\", \"state\": \"running\", \"pending\": 2, \
+             \"background\": 1, \"tasks\": [{\"kind\": \"shell\"}]}, \
+             {\"name\": \"sh\", \"agent\": \"shell\", \"state\": \"-\", \"pending\": 0}]}"
         );
         // read_snapshot() changes nothing of what was written.
         let Value::Object(map) = snap.clone() else {

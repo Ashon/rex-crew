@@ -176,12 +176,13 @@ class SendToMembersTest(SendCase):
 class NotDeliveredYetTest(SendCase):
     RETRY = "the project's relay retries it every few seconds (`rex-crew log --pending`)\n"
 
-    def pending(self, reason, *args, **kw):
+    def pending(self, reason, *args, logged=None, **kw):
         r = self.send("dev", "hi", *args, **kw)
         self.assertEqual((r.code, r.err), (3, ""), r)
         self.assertEqual(r.out, "not delivered to dev yet: %s\n%s" % (reason, self.RETRY))
         entry = self.log()[-1]
-        self.assertEqual((entry["status"], entry["reason"]), ("pending", reason))
+        self.assertEqual((entry["status"], entry["reason"]),
+                         ("pending", logged or reason))
         self.assertEqual(list(entry), ["id", "at", "from", "to", "text", "status", "reason"])
         self.assertEqual(self.pane("dev")["pastes"], [])
         return entry
@@ -204,9 +205,11 @@ class NotDeliveredYetTest(SendCase):
     def test_an_agent_waiting_on_the_user(self):
         self.tab()
         self.pane("dev")["status"] = [{"state": "blocked", "msg": "Allow Bash?"}]
-        self.pending("agent is waiting on the user (Allow Bash?)")
+        # The question is shown, not logged: it can carry a whole command.
+        logged = "agent is waiting on the user"
+        self.pending(logged + " (Allow Bash?)", logged=logged)
         self.pane("dev")["status"] = [{"state": "blocked"}]
-        self.pending("agent is waiting on the user (blocked)")
+        self.pending(logged + " (blocked)", logged=logged)
 
     def test_force_sends_to_a_waiting_agent(self):
         self.tab()
@@ -248,7 +251,7 @@ class NotDeliveredYetTest(SendCase):
         self.assertEqual([e.get("delivered_at") for e in log],
                          ["2026-01-02T03:04:06Z", "2026-01-02T03:04:06Z", None, None])
         self.assertAlmostEqual(self.clock()["wall"], 1767323045.0 + 4 * 0.6, places=3)
-        self.assertEqual(log[0]["reason"], "agent is waiting on the user (?)")  # kept
+        self.assertEqual(log[0]["reason"], "agent is waiting on the user")  # kept
         self.assertNotIn("delivered_at", log[3])
 
     def test_a_stuck_one_holds_the_next_for_the_same_agent_only(self):

@@ -274,9 +274,54 @@ pub fn parse_iso(text: &str) -> Option<i64> {
     Some(days * 86400 + (hour * 3600 + minute * 60 + second) as i64)
 }
 
+/// Rex's timestamps, "2026-01-02T03:04:05.678901+09:00" (or Z), as seconds
+/// since the epoch; None for anything else.
+pub fn parse_stamp(text: &str) -> Option<f64> {
+    let (at, rest) = (text.get(..19)?, text.get(19..)?);
+    let local = parse_iso(&format!("{}Z", at))?;
+    let zone = rest
+        .strip_prefix('.')
+        .map_or(rest, |r| r.trim_start_matches(|c: char| c.is_ascii_digit()));
+    if zone.eq_ignore_ascii_case("z") {
+        return Some(local as f64);
+    }
+    let sign = match zone.as_bytes().first()? {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let (h, m) = zone[1..].split_once(':')?;
+    let two = |s: &str, below: i64| -> Option<i64> {
+        let digits = s.len() == 2 && s.bytes().all(|b| b.is_ascii_digit());
+        s.parse().ok().filter(|n| digits && *n < below)
+    };
+    let offset = two(h, 24)? * 3600 + two(m, 60)? * 60;
+    Some((local - sign * offset) as f64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rex_stamps() {
+        for (text, want) in [
+            ("2026-01-02T03:04:05Z", Some(1767323045.0)),
+            ("2026-01-02T03:04:05.99Z", Some(1767323045.0)),
+            ("2026-01-02T12:04:05.566214+09:00", Some(1767323045.0)),
+            ("2026-01-01T21:34:05-05:30", Some(1767323045.0)),
+            ("2026-01-02T03:04:05", None),
+            ("2026-01-02T03:04:05+9:00", None),
+            ("2026-01-02T03:04:05+0900", None),
+            ("2026-01-02T03:04:05+é:00", None),
+            ("2026-13-02T03:04:05Z", None),
+            ("2026-01-02T03:04:0é", None),
+            ("fake", None),
+            ("", None),
+        ] {
+            assert_eq!(parse_stamp(text), want, "{:?}", text);
+        }
+    }
 
     #[test]
     fn durations_never_panic() {

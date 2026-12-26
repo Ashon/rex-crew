@@ -194,7 +194,8 @@ pub fn read_snapshot(project: &Project) -> Option<Map<String, Value>> {
 /// A snapshot's parts of another shape than write_snapshot() writes read
 /// as absent: "members" keeps its objects with a string "name"; a "state"
 /// that isn't a string is none; "pending", "outbox" and "mail" that aren't
-/// whole numbers are 0.
+/// whole numbers are 0; "background" that isn't one is absent, and "tasks"
+/// keeps what tasks::clean() does.
 pub fn clean_snapshot(mut snap: Map<String, Value>) -> Map<String, Value> {
     let members: Vec<Value> = match snap.remove("members") {
         Some(Value::Array(a)) => a
@@ -209,6 +210,13 @@ pub fn clean_snapshot(mut snap: Map<String, Value>) -> Map<String, Value> {
                     }
                     if rec.get("pending").is_some_and(|p| !is_whole(p)) {
                         rec.insert("pending".into(), Value::from(0));
+                    }
+                    if rec.get("background").is_some_and(|b| !is_whole(b)) {
+                        rec.remove("background");
+                    }
+                    if let Some(tasks) = rec.get("tasks") {
+                        let tasks = crate::tasks::clean(Some(tasks));
+                        rec.insert("tasks".into(), Value::Array(tasks));
                     }
                     Some(Value::Object(rec))
                 }

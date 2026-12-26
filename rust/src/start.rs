@@ -601,10 +601,15 @@ pub fn restart_busy(
         Some("idle") | Some("done") => {
             let n = background_tasks(rex, block, st.as_ref(), agent_of(member))?;
             Ok((n > 0).then(|| {
+                let list = st.as_ref().and_then(|st| st.get("task_list"));
                 format!(
-                    "has {} background task{} running",
+                    "has {} background task{} running{}",
                     n,
-                    if n == 1 { "" } else { "s" }
+                    if n == 1 { "" } else { "s" },
+                    match crate::tasks::named(list, n, 40) {
+                        Some(named) => format!(" ({})", named),
+                        None => String::new(),
+                    }
                 )
             }))
         }

@@ -1,6 +1,6 @@
 {
  "function": "program_state",
- "about": "An agent's state from its program_status records: args are the `block call program_status` answer and the member's session id. Claude Code's records with an id are background tasks, not sessions: its root record wins, \"tasks\" counts the running ones (the key only when some run), and a root \"working\" that says \"N ... still running\" while tasks run is idle (the turn is over).",
+ "about": "An agent's state from its program_status records: args are the `block call program_status` answer and the member's session id. Claude Code's records with an id are background tasks, not sessions: its root record wins, \"tasks\" counts the running ones and \"task_list\" lists them (the keys only when some run; an id, a title, a kind when the id's shape tells it, a start time when updated_at is one), and a root \"working\" that says \"N ... still running\" while tasks run is idle (the turn is over).",
  "cases": [
   {
    "name": "no records",
@@ -204,7 +204,13 @@
     "msg": "Running tests",
     "app": "claude-code",
     "at": "3",
-    "tasks": 1
+    "tasks": 1,
+    "task_list": [
+     {
+      "id": "b1",
+      "title": "a shell"
+     }
+    ]
    }
   },
   {
@@ -241,7 +247,17 @@
     "msg": "2 shells still running",
     "app": "claude-code",
     "at": "3",
-    "tasks": 2
+    "tasks": 2,
+    "task_list": [
+     {
+      "id": "b1",
+      "title": "a shell"
+     },
+     {
+      "id": "b2",
+      "title": "a shell"
+     }
+    ]
    }
   },
   {
@@ -271,7 +287,13 @@
     "msg": null,
     "app": "claude-code",
     "at": "3",
-    "tasks": 1
+    "tasks": 1,
+    "task_list": [
+     {
+      "id": "b1",
+      "title": "a shell"
+     }
+    ]
    }
   },
   {
@@ -359,7 +381,13 @@
     "msg": "Allow edit?",
     "app": "claude-code",
     "at": "3",
-    "tasks": 1
+    "tasks": 1,
+    "task_list": [
+     {
+      "id": "b1",
+      "title": "a shell"
+     }
+    ]
    }
   },
   {
@@ -382,6 +410,87 @@
     "msg": null,
     "app": "opencode",
     "at": "2"
+   }
+  },
+  {
+   "name": "claude: a shell and a subagent, the longest running first",
+   "args": [
+    {
+     "records": [
+      {
+       "state": "working",
+       "app": "claude-code",
+       "msg": "2 tasks still running",
+       "updated_at": "2026-12-26T20:40:11.957+09:00"
+      },
+      {
+       "id": "b5deyikff",
+       "state": "working",
+       "app": "claude-code",
+       "title": "Run the tests",
+       "updated_at": "2026-12-26T20:39:02.566214+09:00"
+      },
+      {
+       "id": "a8f6dcb1eee07e677",
+       "state": "working",
+       "app": "claude-code",
+       "title": "Map the parser",
+       "updated_at": "2026-12-26T20:38:03.085117+09:00"
+      }
+     ]
+    },
+    "S"
+   ],
+   "want": {
+    "state": "idle",
+    "msg": "2 tasks still running",
+    "app": "claude-code",
+    "at": "2026-12-26T20:40:11.957+09:00",
+    "tasks": 2,
+    "task_list": [
+     {
+      "id": "a8f6dcb1eee07e677",
+      "title": "Map the parser",
+      "kind": "subagent",
+      "since": "2026-12-26T11:38:03Z"
+     },
+     {
+      "id": "b5deyikff",
+      "title": "Run the tests",
+      "kind": "shell",
+      "since": "2026-12-26T11:39:02Z"
+     }
+    ]
+   }
+  },
+  {
+   "name": "claude: only task records: a title is no message",
+   "args": [
+    {
+     "records": [
+      {
+       "id": "b5deyikff",
+       "state": "working",
+       "app": "claude-code",
+       "title": "curl x"
+      }
+     ]
+    },
+    "S"
+   ],
+   "want": {
+    "state": "working",
+    "msg": null,
+    "app": "claude-code",
+    "at": null,
+    "tasks": 1,
+    "task_list": [
+     {
+      "id": "b5deyikff",
+      "title": "curl x",
+      "kind": "shell"
+     }
+    ]
    }
   }
  ]

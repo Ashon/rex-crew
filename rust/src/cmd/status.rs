@@ -25,12 +25,14 @@ use crate::sessions::sync_sessions;
 use crate::snapshot::{unread, write_snapshot};
 use crate::tabs::project_window;
 
-const USAGE: &str = "usage: rex-crew status [-h] [--json]";
+const USAGE: &str = "usage: rex-crew status [-h] [--json] [--tasks]";
 const HELP: &str = "show each member's pane and what its agent is doing
 
 options:
   -h, --help  show this help message and exit
   --json
+  --tasks     also a line for each background shell and subagent a Claude Code
+              member runs: what it is, its title and for how long
 ";
 
 /// collect_status(rex, project).
@@ -146,6 +148,25 @@ fn detail(r: &Row) -> String {
     let get = |key: &str| r.get(key).filter(|v| truthy(v));
     let mut detail = get("msg").or_else(|| get("role")).cloned();
     let shown = |detail: &Option<Value>| text_or(detail.as_ref(), "");
+    let tasks = get("background").and_then(Value::as_u64).unwrap_or(0);
+    let quiet = r
+        .get("state")
+        .and_then(Value::as_str)
+        .is_some_and(|state| QUIET_STATES.contains(&state));
+    // What the restart waits for, below, says it already.
+    let waits_for_tasks = get("recrew_pending").is_some() && quiet && tasks > 0;
+    if tasks > 0 && !waits_for_tasks {
+        // "2 shells still running" would only say it again.
+        let msg = get("msg").and_then(Value::as_str);
+        if quiet && msg.is_some_and(crate::rex::tasks_left) {
+            detail = get("role").cloned();
+        }
+        detail = Some(json!(format!(
+            "[{}] {}",
+            crate::tasks::counted(tasks),
+            shown(&detail)
+        )));
+    }
     if r.get("state_reported") == Some(&Value::Bool(false)) {
         detail = Some(json!(format!(
             "[agent reports no state] {}",
@@ -167,14 +188,14 @@ fn detail(r: &Row) -> String {
         )));
     }
     if let Some(wait) = get("recrew_pending") {
-        let quiet = r
-            .get("state")
-            .and_then(Value::as_str)
-            .is_some_and(|state| QUIET_STATES.contains(&state));
-        let why = if get("background").is_some() && quiet {
-            "background tasks"
+        let why = if !waits_for_tasks {
+            "re-crew".to_string()
         } else {
-            "re-crew"
+            // 18: with ", +9]" it still fits in the 60 columns below.
+            match crate::tasks::named(r.get("tasks"), tasks, 18) {
+                Some(named) => format!("background tasks: {}", named),
+                None => "background tasks".to_string(),
+            }
         };
         detail = Some(json!(format!(
             "[{} pending: {}] {}",
@@ -187,7 +208,7 @@ fn detail(r: &Row) -> String {
     short(&shown(&detail), 60)
 }
 
-fn status(inv: &Invocation, as_json: bool) -> Result<()> {
+fn status(inv: &Invocation, as_json: bool, show_tasks: bool) -> Result<()> {
     let rex = Rex::new()?;
     let mut project = super::resolve(inv)?;
     let mut status = collect_status(&rex, &mut project)?;
@@ -251,6 +272,9 @@ fn status(inv: &Invocation, as_json: bool) -> Result<()> {
             &runs_cell(r.get("model")),
             &detail(r),
         ]));
+        if show_tasks {
+            lines.extend(crate::tasks::lines(r.get("tasks"), "    "));
+        }
         if let Some(newest) = r
             .get("model")
             .and_then(|m| m.get("runs"))
@@ -323,12 +347,14 @@ fn status(inv: &Invocation, as_json: bool) -> Result<()> {
 
 /// The command's parser (tests/fixtures/pure/argparse.json pins it).
 pub fn spec() -> Spec {
-    Spec::new(USAGE, HELP).arg(Arg::flag(&["--json"]))
+    Spec::new(USAGE, HELP)
+        .arg(Arg::flag(&["--json"]))
+        .arg(Arg::flag(&["--tasks"]))
 }
 
 pub fn run(inv: &Invocation) {
     let args = args::parse_or_exit(&spec(), &inv.rest);
-    super::ended(status(inv, args.flag("json")));
+    super::ended(status(inv, args.flag("json"), args.flag("tasks")));
 }
 
 #[cfg(test)]
@@ -412,7 +438,35 @@ mod tests {
                 json!({"msg": "m", "recrew_pending": "close", "state": "working",
                                "background": 2})
             )),
-            "[close pending: re-crew] m"
+            "[close pending: re-crew] [2 tasks] m"
+        );
+        assert_eq!(
+            detail(&row(json!({"msg": "m", "state": "idle", "background": 1}))),
+            "[1 task] m"
+        );
+        assert_eq!(
+            detail(&row(
+                json!({"msg": "2 shells still running", "role": "r", "state": "idle",
+                               "background": 2})
+            )),
+            "[2 tasks] r"
+        );
+        assert_eq!(
+            detail(&row(
+                json!({"msg": "m", "recrew_pending": "restart", "state": "idle",
+                               "background": 2, "tasks": [{"title": "Run it"}, {}]})
+            )),
+            "[restart pending: background tasks: Run it, +1] m"
+        );
+        assert_eq!(
+            detail(&row(
+                json!({"msg": null, "role": "", "recrew_pending": "restart", "state": "idle",
+                               "background": 3, "tasks": [{"title": "x".repeat(99)}]})
+            )),
+            format!(
+                "[restart pending: background tasks: {}…, +2]",
+                "x".repeat(17)
+            )
         );
         assert_eq!(detail(&row(json!({"msg": 5}))), "5");
         assert_eq!(

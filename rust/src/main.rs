@@ -47,6 +47,7 @@ mod snapshot;
 mod start;
 #[allow(dead_code)] // open_tab: for cycle (phase 5)
 mod tabs;
+mod tasks;
 #[allow(dead_code)]
 mod timefmt;
 mod width;

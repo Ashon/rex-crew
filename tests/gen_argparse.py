@@ -154,7 +154,7 @@ ARGV = {
                 ["dev", "rev"], ["--base=run", "dev", "--remove"], ["--base", BAD],
                 ["--base", ""], ["--base", "SHOW"], ["--set-base=off", "--set-base=run"]],
  "overview": [[], ["--json", "--all-hosts"], ["--budget", "1.5"], ["--budget", "0"],
-              ["--budget", "abc"], ["--budget"], ["--budget=2", "x"]],
+              ["--budget", "abc"], ["--budget"], ["--budget=2", "x"], ["--tasks", "--all-hosts"]],
  "down": [[], ["a"], ["a", "b", "c"], ["--", "a", "-b"], ["a", "--", "b"], ["-x"], ["a", "-x", "b"],
           ["-h"], ["--"], ["a", "--"], ["--", "--"], ["-1", "-2"]],
  "close": [[], ["a", "--idle"], ["--idle", "a", "b"], ["a", "--force", "b"], ["--", "--idle"],
@@ -248,7 +248,7 @@ ARGV["install-rex"] = [[], ["--uninstall"], ["--no-reload", "--skip-without-rex"
                        ["--uninstall", "--uninstall"], ["--uninst"], ["--uninstall=1"], ["x"],
                        ["--no-reload", "x"], ["-h"], ["--nope"]]
 ARGV["status"] = [[], ["--json"], ["--js"], ["--json=1"], ["x"], ["--json", "x"], ["-h"],
-                  ["--", "--json"]]
+                  ["--", "--json"], ["--tasks"], ["--tasks", "--json"], ["--task"]]
 ARGV["restart"] = [[], ["dev"], ["dev", "--fresh"], ["--force", "dev"], ["--fresh", "--force",
                    "dev"], ["dev", "rev"], ["--", "--fresh"], ["--fresh"], ["dev", "--fre"],
                    ["-h", "dev"], [BAD], ["--", "--"], ["--stale"], ["--stale", "--dry-run"],

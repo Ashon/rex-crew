@@ -63,7 +63,7 @@ class BackgroundTasksTest(w.FakeTabCase):
         ran = self.assertPending("background tasks")
         row = self.dev_row()
         self.assertIn(" idle ", row)  # the turn is over: messages still go in
-        self.assertIn("[restart pending: background tasks] 2 shells still running", row)
+        self.assertIn("[restart pending: background tasks: a shell, +1] 2 shells", row)
         r = self.ok("recrew", "--apply-pending", cwd=self.root)
         self.assertEqual(r.out, "still pending: restart dev (now background tasks)\n")
         self.assertEqual(self.pane("dev")["ran"], ran)
@@ -83,7 +83,7 @@ class BackgroundTasksTest(w.FakeTabCase):
         self.assertPending("working")
         row = self.dev_row()
         self.assertIn(" working ", row)
-        self.assertIn("[restart pending: re-crew] Editing harness.py", row)
+        self.assertIn("[restart pending: re-crew] [1 task] Editing harness.py", row)
 
     def test_the_footer_counts_without_task_records(self):
         self.set_dev(claude("idle", None), screen("22-claude-idle-three-shells.vt"))
@@ -121,7 +121,7 @@ class BackgroundTasksTest(w.FakeTabCase):
 
     def test_restart_refuses_background_tasks(self):
         self.set_dev(claude("working", "2 shells still running", "working", "working"))
-        self.assertRefused("has 2 background tasks running")
+        self.assertRefused("has 2 background tasks running (a shell, +1)")
         self.set_dev(claude("idle", None), screen("21-claude-working-one-shell.vt"))
         self.assertRefused("has 1 background task running")
 

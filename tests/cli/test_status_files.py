@@ -5,6 +5,7 @@ line reads (whole, on one virtual clock)."""
 import os
 import unittest
 
+from cli.test_relay import RelayCase
 from cli.test_send import AT, SendCase
 
 HEADER = "%-12s %-9s %-8s %-9s %-16s %-14s %-24s %s" % ("NAME", "AGENT", "PANE", "STATE",
@@ -37,13 +38,13 @@ class StatusFilesTest(SendCase):
             "at": AT, "time": 1767323045.0, "window_id": self.pane("dev")["window_id"],
             "outbox": 0, "mail": 1,
             "members": [
-                {"name": "leader", "agent": "claude", "state": "working", "msg": None,
+                {"name": "leader", "agent": "claude", "state": "working",
                  "pending": 0},
-                {"name": "dev", "agent": "claude", "state": "working", "msg": "tests",
+                {"name": "dev", "agent": "claude", "state": "working",
                  "pending": 0},
-                {"name": "rev", "agent": "codex", "state": "blocked", "msg": "Allow?",
+                {"name": "rev", "agent": "codex", "state": "blocked",
                  "pending": 2},
-                {"name": "sh", "agent": "shell", "state": "-", "msg": None, "pending": 0}]})
+                {"name": "sh", "agent": "shell", "state": "-", "pending": 0}]})
 
     def test_the_lines_above_and_the_pending_count(self):
         self.tab()
@@ -111,6 +112,89 @@ class StatusFilesTest(SendCase):
         self.assertFalse(os.path.exists(os.path.join(self.state_home, "projects",
                                                      "demo.status.json")))
         self.assertEqual(self.detached(), [])
+
+
+class NothingSecretOnDiskTest(RelayCase):
+    """A shell started without a description has its whole command as its
+    title, and Claude Code's own message can be a command too ("Running
+    CMD..."), and so can the question of an agent that waits on the user: none
+    may reach the state folder, by any command."""
+
+    SECRET = "s3cr3t-t0ken"
+
+    def on_disk(self):
+        found = []
+        for folder in (self.state_home, self.config_home):
+            for base, _, files in os.walk(folder):
+                for name in files:
+                    with open(os.path.join(base, name), "rb") as f:
+                        if self.SECRET.encode() in f.read():
+                            found.append(name)
+        return found
+
+    def test_titles_and_messages_stay_off_the_disk(self):
+        self.tab()
+        command = "curl -H 'Token: %s' https://example.com" % self.SECRET
+        tasks = [{"id": "b5deyikff", "state": "working", "app": "claude-code", "title": command,
+                  "updated_at": "2026-01-02T03:03:20Z"},
+                 {"id": "w1", "state": "working", "app": "claude-code", "title": command}]
+        root = {"state": "working", "app": "claude-code", "msg": "Running " + command}
+        self.edit_state("demo", lambda st: st.update(recrew_pending={
+            "dev": {"action": "restart"}}))
+        snap = os.path.join(self.state_home, "projects", "demo.status.json")
+        members = [{"name": "dev", "state": "working", "tasks": [{"title": command}]}]
+        self.fake_rex().remotes["new.ts.net"] = {"answers": {"do crew_overview": {
+            "host_id": "h-new", "overview": [{"name": "ml", "crew": ["dev"], "tab": True,
+                                              "counts": {"working": 1}, "tasks": 1,
+                                              "members": members}]}}}
+        env = {"REX_CREW_HOSTS": "new.ts.net"}
+        for records in ([root] + tasks, [dict(root, msg="2 shells still running")] + tasks,
+                        tasks):  # mid-turn; the turn over; only its tasks
+            with self.subTest(records=len(records)):
+                self.pane("dev")["status"] = records
+                self.relay("--once")
+                self.assertEqual(self.on_disk(), [])
+                out = self.ok("-p", "demo", "status", "--tasks").out
+                self.assertIn(self.SECRET, out)  # on screen it is shown
+                self.assertEqual([m for m in self.read_json(snap)["members"]
+                                  if m["name"] == "dev"][0]["tasks"], [{"kind": "shell"}, {}])
+                out = self.ok("overview", "--tasks", "--all-hosts", env=env).out
+                self.assertEqual(out.count(self.SECRET), 3, out)
+                self.ok("overview", "--all-hosts", "--json", env=env)
+                self.fails("-p", "demo", "restart", "dev")
+                self.send("dev", "hi")
+                self.assertEqual(self.on_disk(), [])
+        # Asking the user about it: a message waits, and the log says why
+        # without the question; `send` and `status` show it.
+        why = "agent is waiting on the user"
+        self.pane("dev")["status"] = [dict(root, state="blocked", msg="Allow %s?" % command)]
+        r = self.send("dev", "waits")
+        self.assertEqual(r.code, 3, r)
+        self.assertIn("%s (Allow %s?)" % (why, command), r.out)
+        self.queue("rev", "dev", "waits too")
+        self.relay("--once")
+        self.assertIn(self.SECRET, self.ok("-p", "demo", "status", "--json").out)
+        self.assertEqual({e["reason"] for e in self.log() if e["status"] == "pending"}, {why})
+        self.assertEqual(self.on_disk(), [])
+        self.assertNotIn(self.SECRET, self.ok("-p", "demo", "log", "--pending").out)
+        # An error that reads like one about its model: the relay restarts it
+        # without the model and tells the leader, naming only what matched.
+        self.edit_crew("demo", lambda c: c["crew"][0].update(model="opus"))
+        self.edit_state("demo", lambda st: st["crew"]["dev"].update(
+            launched={"effort": None, "model": "opus"}))
+        said = "%s: ~/opus does not exist" % command
+        self.pane("dev")["status"] = [{"state": "error", "app": "claude-code", "msg": said}]
+        self.assertIn(self.SECRET, self.ok("-p", "demo", "status", "--json").out)
+        r = self.relay("--once")
+        self.assertIn('model failed: dev\'s agent couldn\'t use model opus ("does not exist")',
+                      r.out + r.err)
+        self.assertNotIn(self.SECRET, r.out + r.err)  # the relay log
+        self.assertIn("does not exist", self.mailbox()[-1]["text"])
+        self.assertEqual(self.on_disk(), [])
+        # The host is away now: its last answer has the count, no titles.
+        del self.fake_rex().remotes["new.ts.net"]
+        lines = self.ok("overview", "--tasks", "--all-hosts", env=env).lines()
+        self.assertIn("%-20s %-14s %s" % ("ml", "new", "1 working · 1 task (stale)"), lines)
 
 
 if __name__ == "__main__":

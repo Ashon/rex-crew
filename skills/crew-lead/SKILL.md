@@ -43,6 +43,7 @@ stop and delegate it instead.
 | Task | Command |
 | --- | --- |
 | Who is in the crew, what each is doing | `rex-crew status` |
+| What a member runs on the side (background shells, subagents): look before you wait on it or restart it | `rex-crew status --tasks` |
 | Give a task | `rex-crew send NAME "<task>"` |
 | Same message to several or all members | `rex-crew send a,b "<msg>"`, `rex-crew send all "<msg>"` |
 | Read the end of a member's pane | `rex-crew peek NAME` (`-n 80` for more) |

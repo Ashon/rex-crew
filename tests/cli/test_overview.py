@@ -9,6 +9,7 @@ import os
 import time
 
 from cli.harness import CliCase
+from cli.test_background_tasks import screen
 
 NOW = 1767323045.0  # the virtual clock
 DAY = 86400
@@ -111,7 +112,77 @@ class LocalOverviewTest(OverviewCase):
             "name": "alpha", "root": root, "kind": "home", "crew": ["dev", "rev"], "tab": True,
             "counts": {"idle": 1, "blocked": 1}, "mail": 1, "leader": "working",
             "host": None, "host_name": "local", "label": "alpha · local",
-            "group": "attention", "text": "1 blocked · 1 idle · ✉ 1"})
+            "group": "attention", "text": "1 blocked · 1 idle · ✉ 1", "tasks": 0,
+            "members": [{"name": "leader", "state": "working", "tasks": []},
+                        {"name": "dev", "state": "idle", "tasks": []},
+                        {"name": "rev", "state": "blocked", "tasks": []}]})
+
+    def side_work(self, block):
+        self.rex.blocks[block]["status"] = [
+            {"state": "idle", "app": "claude-code", "updated_at": "2026-01-02T03:04:04Z"},
+            {"id": "b5deyikff", "state": "working", "app": "claude-code", "title": "Run it",
+             "updated_at": "2026-01-02T03:03:20Z"},
+            {"id": "a8f6dcb1eee07e677", "state": "working", "app": "claude-code",
+             "title": "Map the parser", "updated_at": "2026-01-02T02:44:05Z"}]
+
+    TREE = ["  leader             idle",
+            "  dev                idle",
+            "    subagent  Map the parser  20m",
+            "    shell     Run it  45s",
+            "  rev                working"]
+
+    def test_side_work(self):
+        self.init_crew("alpha")
+        self.init_crew("beta")
+        blocks = self.tab("alpha", {"leader": "idle", "dev": "idle", "rev": "working"})
+        self.side_work(blocks["dev"])
+        text = "1 working · 1 idle · 2 tasks"
+        # By default only the count.
+        self.assertEqual(self.overview().lines(), [
+            line("alpha", "local", text), crew_line(["dev", "rev"]),
+            line("beta", "local", "closed"), crew_line(["dev", "rev"])])
+        # --tasks: crew > member > task; a closed crew has no members to ask.
+        tree = [line("alpha", "local", text)] + self.TREE + [
+            line("beta", "local", "closed"), crew_line(["dev", "rev"])]
+        self.assertEqual(self.overview("--tasks").lines(), tree)
+        # With the snapshot `status` and the relay write, too: it has the
+        # count, and Rex is asked for the titles, of dev alone.
+        self.ok("-p", "alpha", "status")
+        self.assertEqual(self.overview("--tasks").lines(), tree)
+        def asked():
+            return len([c for c in self.rex_calls() if "program_status" in c["argv"]])
+        before = asked()
+        self.assertEqual(self.overview().lines()[0], line("alpha", "local", text))
+        self.assertEqual(asked(), before)
+        self.overview("--json")
+        self.assertEqual(asked(), before + 1)
+        # Rex doesn't answer for it: what the snapshot has.
+        self.rex.blocks[blocks["dev"]]["fails"] = ["program_status"]
+        self.assertEqual(self.overview("--tasks").lines()[:5], [
+            line("alpha", "local", text)] + self.TREE[:2] + [
+            "    subagent  (no title)", "    shell     (no title)"])
+
+    def test_a_count_from_the_screen(self):
+        # No task records (an older Claude Code): a waiting restart has the
+        # count from its screen, and every form of overview says the same.
+        self.init_crew("alpha")
+        blocks = self.tab("alpha", {"leader": "idle", "dev": "idle", "rev": "working"})
+        dev = self.rex.blocks[blocks["dev"]]
+        dev["status"] = [{"state": "idle", "app": "claude-code"}]
+        dev["vt"] = screen("22-claude-idle-three-shells.vt")
+        self.edit_state("alpha", lambda st: st.update(recrew_pending={
+            "dev": {"action": "restart"}}))
+        text = "1 working · 1 idle · 3 tasks"
+        for snapshot in (False, True):
+            with self.subTest(snapshot=snapshot):
+                if snapshot:
+                    self.ok("-p", "alpha", "status")
+                self.assertEqual(self.overview().lines()[0], line("alpha", "local", text))
+                self.assertEqual(self.overview("--tasks").lines(), [
+                    line("alpha", "local", text), "  leader             idle",
+                    "  dev                idle", "  rev                working"])
+                row, = json.loads(self.overview("--json").out)
+                self.assertEqual((row["tasks"], row["text"]), (3, text))
 
     def test_a_repo_crew_and_one_whose_config_is_gone(self):
         repo = self.project_dir("repo")
@@ -197,6 +268,27 @@ class HostsOverviewTest(OverviewCase):
         self.assertEqual([c["argv"] for c in self.rex_calls() if "-S" in c["argv"]][0],
                          ["-S", "new.ts.net", "--timeout", "1.5s", "do", "crew_overview",
                           "--origin", "api", "--json"])
+
+    def test_a_hosts_side_work(self):
+        members = [{"name": "leader", "state": "idle", "tasks": []},
+                   {"name": "de\x1bv", "state": "working", "tasks": [
+                       {"title": "Train\nit", "kind": "shell", "since": "2026-01-02T01:04:05Z"},
+                       "junk", {"title": 5}]},
+                   {"state": "idle"}, 7]
+        self.remote("new.ts.net", {"do crew_overview": {"host_id": "h-new", "overview": [
+            {"name": "ml", "crew": ["dev"], "tab": True, "counts": {"working": 1},
+             "leader": "idle", "tasks": 2, "members": members}]}})
+        r = self.hosts("new.ts.net", args=("overview", "--tasks"))
+        self.assertEqual(r.lines()[:5], [
+            line("ml", "new", "1 working · 2 tasks"),
+            "  leader             idle",
+            "  de v               working",
+            "    shell     Train it  2h00m",
+            "    task      (no title)"])
+        # Kept for when the host is away: only how many.
+        row, = self.read_json(self.cache_path())["new.ts.net"]["rows"]
+        self.assertEqual(row["tasks"], 2)
+        self.assertNotIn("members", row)
 
     def test_answers_in_other_shapes(self):
         self.remote("a.ts.net", {"do crew_overview": {"host_id": "h-a", "overview": self.ROWS}})

@@ -11,7 +11,7 @@ use crate::jsonfmt::float_repr;
 use crate::unicode_tables::NOT_PRINTABLE;
 use serde_json::Value;
 
-fn printable(c: char) -> bool {
+pub fn printable(c: char) -> bool {
     let cp = c as u32;
     NOT_PRINTABLE
         .binary_search_by(|&(lo, hi)| {

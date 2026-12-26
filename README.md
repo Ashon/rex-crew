@@ -322,6 +322,7 @@ their state (`open` or `closed`). From a terminal:
 ```sh
 rex-crew overview                 # this machine's crews and their state
 rex-crew overview --all-hosts     # and every host in `rex hosts` (--budget SECONDS, --json)
+rex-crew overview --tasks         # each member too, and its side work (also with --all-hosts)
 ```
 
 Panes that are missing are created, agents that aren't running are started
@@ -463,7 +464,7 @@ The commands:
 | Command | Does |
 | --- | --- |
 | `rex-crew` | From a plain shell in Rex: opens the crew beside it and starts the leader agent there (`up --lead`) |
-| `rex-crew status` | Each member's pane, agent state (`idle`, `working`, `blocked`, `stopped`…), effort and model, and the model a Claude Code pane actually runs (RUNS) |
+| `rex-crew status` | Each member's pane, agent state (`idle`, `working`, `blocked`, `stopped`…), effort and model, and the model a Claude Code pane actually runs (RUNS). `--tasks` adds a line for each background shell and subagent; see [Side work](#side-work) |
 | `rex-crew send NAME "task"` | Types a message into a member's prompt. `a,b` or `all` for several |
 | `rex-crew report "summary"` | A crew member reporting to the leader (into its mailbox) |
 | `rex-crew mail` | The leader's unread mail; `mail next` reads the oldest, see [The leader's mailbox](#the-leaders-mailbox) |
@@ -694,6 +695,32 @@ one. `-` means the agent's built-in default, a plain shell, or an option the
 agent doesn't take (OpenCode has no effort). A setting changed since the pane
 started (by a re-crew, say) reads `high, low until restart`: the new value,
 then the one the running agent still has.
+
+### Side work
+
+A Claude Code member can run shells in the background and send out subagents.
+`rex-crew status` counts them in DETAIL (`[2 tasks]`), and `--tasks` lists
+them under their member: what each one is, its title, and for how long it has
+run. `rex-crew overview` has the count for each crew, and with `--tasks` the
+same lines under every member. The crew status line shows `+2` next to the
+member's state.
+
+```
+dev          claude    open     working   high ...  [2 tasks] Editing the parser
+    subagent  Map the parser's callers  12m
+    shell     Run the targeted tests  45s
+```
+
+- A title is the agent's own words, or the shell's whole command (secrets
+  included) when it was started without a description. Titles appear on
+  screen, in `--json` and in the MCP status tool; the state folder keeps only
+  how many tasks run and their kinds.
+- A subagent that is sent back to work counts from then, and a command that
+  was moved to the background counts from the move. A task whose kind Claude
+  Code's record doesn't tell is listed as `task`. Finished ones aren't kept.
+- Codex and OpenCode report no such tasks to Rex, so nothing is shown for
+  them: no count there doesn't mean that nothing runs.
+- A restart ends them, so `rex-crew restart` refuses, and names the first.
 
 ### A new model
 

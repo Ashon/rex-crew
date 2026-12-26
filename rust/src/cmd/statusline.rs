@@ -351,7 +351,13 @@ fn variants(project: &Project, name: &str, snap: Option<&Map<String, Value>>) ->
         if words && !matches!(st, "idle" | "shell" | "running") {
             text = format!("{} {}", text, st);
         }
-        vec![part(format!("{} ", n), None), part(text, state_color(st))]
+        let mut parts = vec![part(format!("{} ", n), None), part(text, state_color(st))];
+        let tasks = count(record(n).and_then(|m| m.get("background")));
+        if words && tasks > 0 {
+            // Its side work: background shells and subagents.
+            parts.push(part(format!(" +{}", tasks), Some("2")));
+        }
+        parts
     };
     let sep = part(" │ ", Some("2"));
     if name == "leader" {

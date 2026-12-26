@@ -119,6 +119,19 @@ class CrewLineOddFilesTest(CliCase):
                          ["◆ demo · leader · home crew │ dev ! blocked  rev │ 2 queued\n",
                           "◇ demo · dev (crew) │ leader ● working │ ✉ 2 waiting\n"])
 
+    def test_side_work_is_a_count_next_to_the_state(self):
+        members = [{"name": "leader", "state": "idle", "background": 1},
+                   {"name": "dev", "state": "working", "background": 2,
+                    "tasks": [{"title": "x"}, {}]}]
+        self.assertEqual(self.lines(members=members),
+                         ["◆ demo · leader · home crew │ dev ● working +2  rev\n",
+                          "◇ demo · dev (crew) │ leader ○ +1\n"])
+        for bad in ("2", 2.5, [1], None, 0, -1):
+            with self.subTest(count=bad):
+                self.assertEqual(self.lines(members=[{"name": "dev", "state": "idle",
+                                                      "background": bad, "tasks": 5}])[0],
+                                 "◆ demo · leader · home crew │ dev ○  rev\n")
+
     def test_a_time_it_cant_read_is_no_snapshot(self):
         # A 400-digit "time" was an OverflowError traceback in the Python: the strict
         # JSON reader refuses it (past 64 bits), so the snapshot is unreadable.

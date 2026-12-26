@@ -492,10 +492,12 @@ class CellsTest(RowsCase):
                          "[restart pending: background tasks]")
         row = self.rows()["dev"]
         self.assertEqual((row["recrew_pending"], row["background"]), ("restart", 1))
-        self.assertEqual(list(row)[-3:], ["recrew_pending", "shell", "background"])
+        self.assertEqual(list(row)[-4:], ["recrew_pending", "shell", "background", "tasks"])
+        self.assertEqual(row["tasks"], [{"id": "b0", "since": "2026-01-02T03:04:05Z"}])
         self.pane("dev")["status"] = [{"state": "idle", "app": "claude-code"}]
         self.pane("dev")["vt"] = screen("22-claude-idle-three-shells.vt")
         self.assertEqual(self.rows()["dev"]["background"], 3)
+        self.assertNotIn("tasks", self.rows()["dev"])  # the footer has only the count
         self.assertEqual(self.cells(self.table()[0]["dev"])[3],
                          "[restart pending: background tasks]")
         self.pane("dev")["vt"] = screen("20-claude-working-no-background.vt")
@@ -504,6 +506,47 @@ class CellsTest(RowsCase):
         self.edit_state("demo", lambda st: st.update(recrew_pending={}))
         self.pane("dev")["vt"] = screen("22-claude-idle-three-shells.vt")
         self.assertNotIn("background", self.rows()["dev"])
+
+    TASKS = [
+        {"state": "working", "msg": "Editing", "app": "claude-code",
+         "updated_at": "2026-01-02T03:04:04Z"},
+        {"id": "b5deyikff", "state": "working", "app": "claude-code",
+         "title": "Run the\x1b[31m tests\u202e " + "x" * 80,
+         "updated_at": "2026-01-02T12:03:20.5+09:00"},
+        {"id": "bold00000", "state": "done", "app": "claude-code", "title": "over"},
+        {"id": "a8f6dcb1eee07e677", "state": "working", "app": "claude-code",
+         "title": "Map the parser", "updated_at": "2026-01-02T01:59:05.1Z"},
+        {"id": "w1", "state": "working", "app": "claude-code"}]
+
+    def test_side_work(self):
+        self.pane("dev")["status"] = self.TASKS
+        table, _ = self.table()
+        self.assertEqual(self.cells(table["dev"])[3], "[3 tasks] Editing")
+        row = self.rows()["dev"]
+        self.assertEqual(row["background"], 3)
+        title = "Run the [31m tests " + "x" * 80
+        # The longest running first; what isn't known is left out.
+        self.assertEqual(row["tasks"], [
+            {"id": "a8f6dcb1eee07e677", "title": "Map the parser", "kind": "subagent",
+             "since": "2026-01-02T01:59:05Z"},
+            {"id": "b5deyikff", "title": title, "kind": "shell",
+             "since": "2026-01-02T03:03:20Z"},
+            {"id": "w1"}])
+        plain = self.ok("-p", "demo", "status").lines()
+        lines = self.ok("-p", "demo", "status", "--tasks").lines()
+        at = [i for i, l in enumerate(lines) if l.startswith("dev ")][0]
+        self.assertEqual(lines[at + 1:at + 4], [
+            "    subagent  Map the parser  1h05m",
+            "    shell     " + title[:59] + "…  45s",
+            "    task      (no title)"])
+        # The rest is the table as it was; no other member has any.
+        self.assertEqual(lines[:at + 1] + lines[at + 4:], plain)
+
+    def test_another_agents_records_are_no_tasks(self):
+        self.pane("oc")["status"] = [
+            {"id": "ses_a", "state": "working", "app": "opencode", "title": "x"}]
+        self.assertNotIn("tasks", self.rows()["oc"])
+        self.assertNotIn("background", self.rows()["oc"])
 
     def test_the_tab_without_the_leaders_pane(self):
         rex = self.fake_rex()
@@ -752,14 +795,17 @@ class LeaderFolderTest(RowsCase):
 
 class ArgumentsTest(RowsCase):
 
-    USAGE = "usage: rex-crew status [-h] [--json]"
+    USAGE = "usage: rex-crew status [-h] [--json] [--tasks]"
 
     def test_help(self):
         out = self.ok("-p", "demo", "status", "-h").out
         # 3.9 heads them "optional arguments:".
         self.assertEqual(out.replace("optional arguments:", "options:"),
                          self.USAGE + "\n\nshow each member's pane and what its agent is doing\n\n"
-                         "options:\n  -h, --help  show this help message and exit\n  --json\n")
+                         "options:\n  -h, --help  show this help message and exit\n  --json\n"
+                         "  --tasks     also a line for each background shell and subagent a "
+                         "Claude Code\n              member runs: what it is, its title and for "
+                         "how long\n")
         self.assertEqual(self.rex_calls(), [])
 
     def test_usage_errors(self):

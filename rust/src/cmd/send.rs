@@ -19,8 +19,8 @@ use crate::identity::{caller_identity, check_sender};
 use crate::ids::token;
 use crate::mailbox::{mail_message, migrate_log_to_mail, notify_leader, Filing};
 use crate::msglog::{
-    flush_pending, format_message, log_message, os_error_str, outbox_for, try_deliver,
-    write_outbox_at,
+    flush_pending, format_message, log_message, logged_reason, os_error_str, outbox_for,
+    try_deliver, write_outbox_at,
 };
 use crate::out;
 use crate::project::{get_str, NoLock, Project};
@@ -202,7 +202,7 @@ pub fn send_message(
                 json!(if ok { "delivered" } else { "pending" }),
             );
             if let Some(reason) = reason.as_deref().filter(|r| !r.is_empty()) {
-                entry.insert("reason".into(), json!(reason));
+                entry.insert("reason".into(), json!(logged_reason(reason)));
             }
             log_message(&locked, &entry)?;
             results.insert(

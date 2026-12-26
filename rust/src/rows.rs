@@ -263,6 +263,8 @@ pub fn member_rows(
                 row.insert("msg".into(), st.get("msg").cloned().unwrap_or(Value::Null));
                 if let Some(tasks) = st.get("tasks").filter(|t| truthy(t)) {
                     row.insert("background".into(), tasks.clone());
+                    let list = st.get("task_list").cloned().unwrap_or(json!([]));
+                    row.insert("tasks".into(), list);
                 }
             }
             let quiet = st

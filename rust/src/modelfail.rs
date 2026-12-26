@@ -96,16 +96,16 @@ fn names(model: &str) -> Vec<String> {
     out
 }
 
-/// model_error(msg, model): whether an agent's own message (Rex's program
-/// status) says it can't use `model`: a seen text or an extra, and the
-/// model's name.
-pub fn model_error(msg: &str, model: &str) -> bool {
+/// model_error(msg, model): the text by which an agent's own message (Rex's
+/// program status) says it can't use `model`: a seen one or an extra, with
+/// the model's name in the message too. None when it doesn't say so.
+pub fn model_error(msg: &str, model: &str) -> Option<&'static str> {
     let text = squeezed(msg);
-    names(model).iter().any(|n| text.contains(n.as_str()))
-        && SEEN
-            .iter()
-            .chain(EXTRAS.iter())
-            .any(|p| text.contains(&squeezed(p)))
+    if !names(model).iter().any(|n| text.contains(n.as_str())) {
+        return None;
+    }
+    let mut known = SEEN.iter().chain(EXTRAS.iter()).copied();
+    known.find(|p| text.contains(&squeezed(p)))
 }
 
 /// screen_model_error(vt, model): whether a screen (escape sequences) shows
@@ -166,10 +166,12 @@ pub fn check_failed_models(
             continue;
         }
         // Its own message when it has one (Claude Code); the screen only
-        // when it says nothing (Codex).
+        // when it says nothing (Codex). Only the text that matched is passed
+        // on, never the message: this goes to the log and the mailbox, and a
+        // message can hold a command.
         let msg = row.get("msg").and_then(Value::as_str).unwrap_or("").trim();
         let said = if !msg.is_empty() {
-            model_error(msg, &model).then(|| msg.to_string())
+            model_error(msg, &model).map(|p| format!("\"{}\"", p))
         } else {
             match rex.screen_vt(&field("block_id"))? {
                 Some(vt) if screen_model_error(&vt, &model) => Some("on its screen".to_string()),
@@ -254,7 +256,7 @@ mod tests {
                     model,
                 ),
                 (None, Some(text)) if case["as"] == "screen" => screen_model_error(text, model),
-                (None, Some(text)) => model_error(text, model),
+                (None, Some(text)) => model_error(text, model).is_some(),
                 _ => panic!("{}", case["name"]),
             };
             assert_eq!(got, case["want"].as_bool().unwrap(), "{}", case["name"]);
