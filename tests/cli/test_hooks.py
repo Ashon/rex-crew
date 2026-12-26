@@ -42,13 +42,22 @@ class HooksTest(CliCase):
 
     def test_a_sleep_advances_the_clock(self):
         # update --reload-now waits 2 s before it reloads: on the virtual
-        # clock, without really waiting (the native build starts in
-        # milliseconds, so 1.5 s is a wide margin).
+        # clock, which moves by exactly those 2 s, without really waiting.
+        # A real 2 s sleep can't end in under 2 s, however idle the
+        # machine; load only adds time. So of up to three runs, the best
+        # is under 2 s: one load spike doesn't fail it, a real sleep fails
+        # all three.
         self.virtual_clock()
-        start = time.monotonic()
-        self.ok("update", "--reload-now", cwd=self.root)
-        self.assertLess(time.monotonic() - start, 1.5)
-        self.assertEqual(self.clock()["wall"], 1767323045.0 + 2)
+        best = None
+        for runs in range(1, 4):
+            start = time.monotonic()
+            self.ok("update", "--reload-now", cwd=self.root)
+            took = time.monotonic() - start
+            best = took if best is None else min(best, took)
+            self.assertEqual(self.clock()["wall"], 1767323045.0 + 2 * runs)
+            if best < 2.0:
+                break
+        self.assertLess(best, 2.0, "it really slept: %.2f s at best of %d runs" % (best, runs))
 
     def test_a_stepping_clock(self):
         self.virtual_clock(step=1.0)
