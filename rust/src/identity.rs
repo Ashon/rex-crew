@@ -159,6 +159,58 @@ pub fn caller_identity(project: &Project) -> Result<String> {
     Ok("user".to_string())
 }
 
+/// pane_identity(): (project, member) of the crew pane this runs in, from
+/// the pane (REX_BLOCK) or the environment when it can be trusted; None
+/// outside a crew pane, or when the environment names no member.
+pub fn pane_identity() -> Result<Option<(String, String)>> {
+    if let Some(found) = identify_block(var_set("REX_BLOCK").as_deref())? {
+        return Ok(Some(found));
+    }
+    Ok(env_identity()?.and_then(|(project, name)| name.map(|name| (project, name))))
+}
+
+/// From an agent's crew pane, a message goes to its own crew and as itself:
+/// another crew couldn't tell who sent it (it would be filed as "user",
+/// which a leader takes as the user's word), and a --from of another name
+/// would speak for someone else. Outside a crew pane (the user's own shell,
+/// a Rex action), or in a plain-shell pane (the user typing there), anything
+/// goes, as before.
+pub fn check_sender(project: &Project, sender: &str, what: &str) -> Result<()> {
+    let Some((mine, me)) = pane_identity()? else {
+        return Ok(());
+    };
+    // The pane's own crew, to see whether it is a plain shell; one that
+    // can't be read keeps the checks.
+    let loaded;
+    let own = if mine == project.name {
+        Some(project)
+    } else {
+        loaded = crate::project::load_project_by_name(&mine).ok();
+        loaded.as_ref()
+    };
+    if own.is_some_and(|own| crate::msglog::is_plain_shell(own, &me).unwrap_or(false)) {
+        return Ok(());
+    }
+    if mine != project.name {
+        return Err(crew_err!(
+            "{} goes to your own crew: this pane is {} of {}, not of {}",
+            what,
+            me,
+            mine,
+            project.name
+        ));
+    }
+    if !sender.is_empty() && sender != me {
+        return Err(crew_err!(
+            "--from {}: this pane is {} of {}; leave --from out or give your own name",
+            sender,
+            me,
+            mine
+        ));
+    }
+    Ok(())
+}
+
 /// statusline_identity(args): (project, member name) of the pane the status
 /// line is drawn in, or None.
 pub fn statusline_identity(

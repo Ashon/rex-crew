@@ -15,7 +15,7 @@ use crate::cli::Invocation;
 use crate::crew_err;
 use crate::error::Result;
 use crate::fsx::strerror;
-use crate::identity::caller_identity;
+use crate::identity::{caller_identity, check_sender};
 use crate::ids::token;
 use crate::mailbox::{mail_message, migrate_log_to_mail, notify_leader, Filing};
 use crate::msglog::{
@@ -297,6 +297,7 @@ pub fn send(
             .ok_or_else(|| crew_err!("--from isn't valid UTF-8"))?,
         None => "",
     };
+    check_sender(&project, sender, "a message")?;
     let sender = if sender.is_empty() {
         caller_identity(&project)?
     } else {

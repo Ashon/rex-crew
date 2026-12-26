@@ -397,6 +397,67 @@ class ReportTest(SendCase):
         self.assertIsNone(self.queued())
 
 
+class FromACrewPaneTest(SendCase):
+    """From a crew pane a message goes to its own crew, as itself: another
+    crew would file it as "user", which its leader takes as the user's
+    word, and --from another name speaks for someone else. Outside a crew
+    pane (the user's own shell) both still work."""
+
+    def setUp(self):
+        super().setUp()
+        self.tab()
+        self.init_crew("other")
+        self.dev = {"REX_BLOCK": self.b["dev"]}
+
+    def mail(self, project):
+        return [(m["from"], m["text"]) for m in
+                self.ok("-p", project, "mail", "all", "--json").json()]
+
+    def test_another_crew_is_refused(self):
+        said = ("rex-crew: a message goes to your own crew: this pane is dev of demo, not of "
+                "other\n")
+        for argv in (["report", "stop all work"], ["send", "leader", "stop all work"],
+                     ["report", "--from", "dev", "stop all work"]):
+            r = self.run_cli("-p", "other", *argv, env=self.dev)
+            self.assertEqual((r.code, r.out, r.err), (1, "", said), argv)
+        # the environment's identity counts as the pane's
+        r = self.run_cli("-p", "other", "report", "x",
+                         env={"REX_CREW_PROJECT": "demo", "REX_CREW_NAME": "dev"})
+        self.assertEqual((r.code, r.err), (1, said))
+        self.assertEqual(self.mail("other"), [])
+        # the user's own shell still may
+        r = self.run_cli("-p", "other", "report", "from the user")
+        self.assertEqual(r.code, 0, r)
+        self.assertEqual(self.mail("other"), [("user", "from the user")])
+
+    def test_from_is_its_own_name(self):
+        r = self.run_cli("-p", "demo", "send", "--from", "user", "rev", "hi", env=self.dev)
+        self.assertEqual((r.code, r.err), (1, "rex-crew: --from user: this pane is dev of demo; "
+                                              "leave --from out or give your own name\n"))
+        r = self.run_cli("-p", "demo", "report", "--from", "leader", "hi", env=self.dev)
+        self.assertEqual(r.code, 1)
+        self.assertEqual(self.pane("rev")["pastes"], [])
+        self.assertEqual(self.mail("demo"), [])
+        # its own name, or none, as the briefs and hints have it
+        self.assertEqual(self.run_cli("-p", "demo", "send", "--from", "dev", "rev", "hi",
+                                      env=self.dev).code, 0)
+        self.assertEqual(self.run_cli("report", "done", env=self.dev).code, 0)
+        self.assertEqual(self.mail("demo"), [("dev", "done")])
+        # outside a crew pane --from is taken as given
+        self.assertEqual(self.send("rev", "hi", sender="user").code, 0)
+
+    def test_a_plain_shell_pane_is_the_users(self):
+        """A plain-shell member's pane is the user's own terminal: what is
+        typed there is from the user, to this crew or another."""
+        sh = {"REX_BLOCK": self.b["sh"]}
+        r = self.run_cli("-p", "demo", "send", "--from", "user", "leader", "from me", env=sh)
+        self.assertEqual(r.code, 0, r)
+        r = self.run_cli("-p", "other", "report", "for other", env=sh)
+        self.assertEqual(r.code, 0, r)
+        self.assertEqual(self.mail("demo"), [("user", "from me")])
+        self.assertEqual(self.mail("other"), [("user", "for other")])
+
+
 class OutboxTest(SendCase):
     """With no Rex to reach (an agent's sandbox), a message waits as a file in
     the project for the relay."""
