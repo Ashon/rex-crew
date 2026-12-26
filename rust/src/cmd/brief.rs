@@ -145,6 +145,9 @@ fn leader_lines(project: &Project, lines: &mut Vec<String>) {
         "- A task that can't be delivered yet (the agent waits on a permission prompt, or isn't \
          running) is retried by the project's relay; `{cli} log --pending` lists them.",
         "- Restart a stuck member: `{cli} restart NAME` (add --fresh for a new session).",
+        "- A new model is out: `{cli} status` shows each member's RUNS (`*` = stale), and \
+         `{cli} restart --stale` moves them once idle; you are restarted by hand (the \
+         crew-recrew skill's \"A new model is out\").",
         "- The work has shifted, or the user asks to re-crew: propose the new crew (who stays, \
          goes, joins; agent, role, effort and model each) and get the user's approval, then \
          `{cli} recrew --plan FILE --dry-run` and `{cli} recrew --plan FILE` (the crew-recrew \

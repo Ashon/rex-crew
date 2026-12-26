@@ -463,18 +463,18 @@ The commands:
 | Command | Does |
 | --- | --- |
 | `rex-crew` | From a plain shell in Rex: opens the crew beside it and starts the leader agent there (`up --lead`) |
-| `rex-crew status` | Each member's pane, agent state (`idle`, `working`, `blocked`, `stopped`…), effort and model |
+| `rex-crew status` | Each member's pane, agent state (`idle`, `working`, `blocked`, `stopped`…), effort and model, and the model a Claude Code pane actually runs (RUNS) |
 | `rex-crew send NAME "task"` | Types a message into a member's prompt. `a,b` or `all` for several |
 | `rex-crew report "summary"` | A crew member reporting to the leader (into its mailbox) |
 | `rex-crew mail` | The leader's unread mail; `mail next` reads the oldest, see [The leader's mailbox](#the-leaders-mailbox) |
 | `rex-crew peek NAME` | The end of a member's pane |
 | `rex-crew log` | Messages so far; `--pending` for ones not delivered yet |
-| `rex-crew restart NAME` | Restarts a member's agent (`--fresh` for a new session); refuses one that is working or has background tasks running unless `--force` |
+| `rex-crew restart NAME` | Restarts a member's agent (`--fresh` for a new session); refuses one that is working or has background tasks running unless `--force`. `--stale` restarts every member on an older model than its setting, each once idle; see [A new model](#a-new-model) |
 | `rex-crew down` | Closes the crew panes (or just `NAME …`); the leader and the relay keep running |
 | `rex-crew close [PROJECT]` | Parks a quiet project: closes its whole tab and stops its relay; see [Closing a quiet project](#closing-a-quiet-project) |
 | `rex-crew add` / `remove` | Changes the crew; run `up` or `open` afterwards |
 | `rex-crew recrew --plan FILE` | Re-plans the whole crew at once; see [Re-crew](#re-crew) |
-| `rex-crew set effort\|model VALUE` | Sets the crew default (a model per agent: `--agent`), or one member's with `--for NAME` (`--for leader`); see [Effort and model](#effort-and-model) |
+| `rex-crew set effort\|model VALUE` | Sets the crew default (a model per agent: `--agent`), one member's with `--for NAME` (`--for leader`), or this machine's for every crew with `--machine`; see [Effort and model](#effort-and-model) |
 
 A message to a crew member arrives as `[from NAME] …` in its prompt, with a
 line that tells it how to answer. A message to an agent that waits for the
@@ -658,6 +658,28 @@ rex-crew restart backend                   # a running member picks it up
 `set model` without `--agent` is for the leader's agent, and is refused for
 an agent without a model option.
 
+A model Claude Code or Codex doesn't seem to know is refused by `set`, `add`,
+`init` and `recrew` (only for a model the plan changes), with the names the
+agent takes: Claude Code's aliases (`opus`, `sonnet`, `haiku`, `fable`,
+`opusplan`, each may end in `[1m]`) or a model id (`claude-…`, a Vertex or
+Bedrock id), and Codex's OpenAI ids (`gpt-…`, `o3`, `o4-mini`, `codex-…`).
+`--force` takes it as it is (a gateway's own name, say). Other agents' models
+aren't checked.
+
+This machine can have its own defaults, for every crew on it, in rex-crew's
+`config.json` (`~/.config/rex-crew/config.json`):
+
+```sh
+rex-crew set model opus --machine            # crew members on claude, in every crew
+rex-crew set effort high --machine           # crew members' effort, in every crew
+rex-crew set effort max --machine --for leader   # leaders, in every crew
+```
+
+They apply where the crew and the member set nothing: a member's own
+setting, then the crew's `"defaults"`, then the machine's `"defaults"`. A
+leader takes its own, then the machine's `"leader"` (a crew's defaults never
+reach the leader). Status shows them as `(machine)`.
+
 A member's change applies on `rex-crew restart NAME`; the leader's applies
 the next time rex-crew starts the leader. `rex-crew config` prints each pane's
 effective effort and model on stderr, and where each comes from, including
@@ -672,6 +694,43 @@ one. `-` means the agent's built-in default, a plain shell, or an option the
 agent doesn't take (OpenCode has no effort). A setting changed since the pane
 started (by a re-crew, say) reads `high, low until restart`: the new value,
 then the one the running agent still has.
+
+### A new model
+
+RUNS, in `rex-crew status`, is the model a Claude Code pane actually runs, as
+its status line reports it. An alias such as `opus` starts whatever is newest
+when the agent starts, so a member started before a new model came out keeps
+the older one. RUNS marks it `*` (stale) once an agent with the same setting
+has started on the newer one on this machine, which is how rex-crew learns
+what the setting starts now; a note under the table names it. Until then
+nothing is marked: restart one member with that setting (`rex-crew restart
+NAME`) to find out. A pane switched to another model inside its session
+(`/model`) is marked `~` and left as it is.
+
+```sh
+rex-crew restart --stale --dry-run   # who would restart
+rex-crew restart --stale             # each once idle, its session resumed
+rex-crew restart --stale --all-projects   # every crew on this machine
+rex-crew restart --stale --all-hosts      # and every host in `rex hosts`
+```
+
+`--stale` also picks a member whose effort or model setting changed since it
+started; `--all` takes every running agent. Each member is restarted once it
+is idle with no background tasks, through the re-crew's pending list, which
+the relay works through. `--leaders` adds the leaders, but only right then,
+when a leader is idle with an empty prompt and the command doesn't run in its
+own pane; otherwise it prints the command to restart it by hand. A leader's
+pane is yours, so it is never restarted behind your back. Leading from that
+pane, switch with `/model` or run the printed command from another shell.
+
+If an agent can't use its model (a typo taken with `--force`, a model the
+account doesn't have), Claude Code and Codex don't exit: they fail the first
+turn and wait. The relay notices, restarts that member once without the
+model (resumed, or a new session if its failed start was one) and tells the
+leader. Status shows `[model failed: MODEL]`, and starts leave the model out
+until the setting changes. Setting the same model again for the crew or the
+member tries it once more (a machine default isn't tied to any crew: retry it
+with a crew-level `set model`).
 
 ### Re-crew
 

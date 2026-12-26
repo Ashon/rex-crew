@@ -1,6 +1,6 @@
 ---
 name: crew-recrew
-description: Re-plan a running rex-crew crew from the leader pane - read where the project stands and what each member does, propose a new crew (who stays, changes role, joins or leaves, with agent, effort and model each), get the user's approval, then apply it with `rex-crew recrew` without interrupting anyone mid-task. Use it when the user asks to re-crew, reshape, resize or rebalance the crew, change members' effort or model, or when the work has clearly shifted away from what the crew was set up for.
+description: Re-plan a running rex-crew crew from the leader pane - read where the project stands and what each member does, propose a new crew (who stays, changes role, joins or leaves, with agent, effort and model each), get the user's approval, then apply it with `rex-crew recrew` without interrupting anyone mid-task. Use it when the user asks to re-crew, reshape, resize or rebalance the crew, change members' effort or model, move the crew onto a new model, or when the work has clearly shifted away from what the crew was set up for.
 ---
 
 # Re-crew a rex-crew crew
@@ -123,3 +123,40 @@ unchanged. If it differs from what the user approved, stop and ask.
   it. Use `--close` in the first place if nobody needs the pane.
 - Give new members their first task; a member whose role changed has been told,
   so follow up only with the task.
+
+## A new model is out
+
+When a new model comes out, or the user asks to move the crew onto one:
+
+1. See who runs what: `rex-crew status`. RUNS is the model each Claude Code
+   pane actually runs. `*` marks one started before its model setting moved
+   on (stale). `~` marks one switched inside its session with `/model`; that
+   was someone's choice, so it is left alone.
+   rex-crew learns what a setting starts now only from an agent started with
+   it on this machine. If nothing is marked yet (release day), restart one
+   member with that setting, with the user's OK: `rex-crew restart NAME`.
+   Its start shows what the setting gives now, and the others are then
+   marked `*`.
+2. A setting that names an alias (`opus`, `sonnet`, ...) already starts the
+   new model; nothing to change. Otherwise, with the user's OK, change the
+   setting: `rex-crew set model NAME --for MEMBER`, or the crew's default
+   with `rex-crew set model NAME --agent AGENT`. Use `rex-crew set model NAME
+   --machine` (add `--for leader` for leaders) for every crew on this
+   machine. A crew's own default and a member's own setting win over the
+   machine's. A model Claude Code or Codex doesn't seem to know is refused;
+   check the name, and pass `--force` only if the user is sure.
+3. Move the members, with the user's OK: `rex-crew restart --stale --dry-run`
+   says who, and `rex-crew restart --stale` restarts each once it is idle,
+   with its session. `--stale` also picks members whose effort or model
+   setting changed since they started. `--all-projects` does every crew on
+   this machine, and `--all-hosts` every host in `rex hosts` too.
+4. Yourself: `--leaders` restarts a leader only when it is idle with an empty
+   prompt and the command doesn't run in its own pane. So from your own pane
+   it lists you with the command to run by hand. Ask the user to type
+   `/model NAME` in your pane, or to run that command from another shell
+   while you are idle.
+5. If an agent can't use its model, the relay restarts that member once
+   without it, as it was started (resumed or new), and tells you. Status
+   shows `[model failed: MODEL]`. Fix the setting with `rex-crew set model`;
+   setting the same model again for the crew or the member (not `--machine`)
+   tries it once more at its next restart.
